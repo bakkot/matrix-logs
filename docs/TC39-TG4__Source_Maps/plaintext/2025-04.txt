@@ -1,0 +1,283 @@
+2025-04-01
+[06:26:53.209] <Simon Zünd>
+Holger Benl: FYI, I updated the scopes codec library with the most recent proposal changes
+
+
+2025-04-07
+[17:27:15.367] <James>
+hello 👀 one thing I was talking about recently as part of e18e.dev efforts was the idea of a sourcemaps server (like how c#/.net has symbol servers)
+maybe its worth bringing up here and seeing what people think
+
+something like npm but which hosts sourcemaps and nothing else. at build time we point all of our sources at that server (inject the domain into the sourcemaps url) rather than shipping sourcemaps
+
+has anyone ever thought about that?
+
+[17:27:59.055] <James>
+could we build that today with existing sourcemaps or would we not be able to reference another host?
+
+[20:00:12.210] <Nic>
+I have no knowledge about .net and c# — what would that be? Like a CDN for source maps?
+
+[20:00:35.378] <Nic>
+Or a package registry for them?
+
+[20:00:49.790] <Nic>
+What are the advantages/disadvantages over the current approaches?
+
+
+2025-04-08
+[04:18:20.169] <Simon Zünd>
+To answer the last question first: You'd be able to achieve this already with the current source map format. The sourceMappingURL is allowed to be cross-origin.
+
+The closest thing I can think of are artifact servers for cloud providers. E.g. MS Azure allows you to host source maps (and original source files) for you behind some OAuth, so you can securely debug an app without making the source/source maps publicly available (https://learn.microsoft.com/en-us/microsoft-edge/devtools-guide-chromium/javascript/consume-source-maps-from-azure).
+
+AFAIK there is no package registry purely for source maps yet.
+
+[12:01:46.008] <littledan>
+should we work together to build one? It could make source maps available in practice more of the time, reduce the incentive for doing a data URL for the source map (which slows down loading time), and reduce the size of npm packages (for installation time)
+
+[13:15:16.499] <James>
+ah nice! i didn't realise map URLs can be cross-origin
+
+[13:16:44.607] <James>
+Nic: the benefit .net and various other languages doing this have is that they don't need to ship debug symbols
+think of a compiled language, you want to ship the cut down production binary with no debug symbols etc. 
+you then pull those symbols from a separate source if you want to debug said binary
+
+we could do the same by having a sourcemap registry and pull sourcemaps from there instead of shipping them in our packages
+
+[13:17:25.272] <James>
+e.g. cloudflare recently removed sourcemaps and halved their package size. great for everyone except the couple of people who want to debug it nicely. but if they could pull those maps from some other source, that'd solve it for both sides
+
+[13:19:05.900] <James>
+we could do this now by having a build-time transform which sets the sourcemap URL to a remote one and uploads them to the server
+
+[13:34:48.587] <Nic>
+Could it be something like we have `@types/foo`, e.g. `@source-map/foo`?
+
+[13:41:45.040] <James>
+i think so yes
+
+[13:43:14.872] <James>
+though maybe its more like unpkg or something. as it isn't something you'd pull from npm. if you did host it on npm though, i suppose you could use something like unpkg/jsdelivr/etc to retrieve it
+
+[13:43:52.654] <James>
+i.e. if we publish our map to `@source-map/foo`, our sources link to `somecdn.com/@source-map/foo/lib/index.js.map`
+
+[13:44:10.873] <James>
+maybe thats how you avoid needing a whole new registry/host
+
+[16:17:32.179] <ljharb>
+`@types` works because DT manages all those packages - i don't think you'd want to have to manage everyone's source maps and keep them in sync
+
+[18:43:54.498] <littledan>
+yeah having your source maps centralized on some cdn seems less risky than actually loading your source from there
+
+[18:58:56.211] <kriskowal>
+I would like to see it to become common for the stock source map URL to be a content address of the preceding text, and eventually, implicit, so an IDE could be configured to find the sourcemap in whatever storage. At Agoric, we’ve been working toward a solution where our bundler drops source maps in a conventional XDG caches directory, keyed on content address. We believe there’s a solution you can rig up WebPack this way and, in a VSCode launch.json, map content addresses to local physical files, but I simply haven’t found credible documentation for it.
+
+[18:59:11.544] <kriskowal>
+Consider `source-map://${hash}.map.json`.
+
+[20:27:45.104] <rbuckton>
+Do you mean using `"sourceMapPathOverrides"`? https://code.visualstudio.com/docs/nodejs/nodejs-debugging#_overriding-source-map-paths
+
+[20:32:18.198] <kriskowal>
+There it is!
+
+[20:35:29.570] <kriskowal>
+So, I believe this is the thing we would use to make `source-map://${hash}.map.json` just work. It doesn’t look particularly fancy, so it’d probably look more like `source-map://b0/b5c0ffeefacade.map.json` so we don’t end up with intractable `readdir` expenses.
+
+[20:36:31.852] <kriskowal>
+If that practice became the norm, bundlers, LSP, and registries could conspire to their hearts’ content.
+
+[20:44:12.046] <rbuckton>
+IIRC, there was an internal hackathon to make sure VSCode supported remote sourcemaps and this kind of wire up so it could use them somewhat like a symbol server. In lieu of a bundler, even tsc lets you specify a URL as the base to use for `sourceMappingURL=` via the `"mapRoot"` option, as well as a URL for sources using the `"sourceRoot"` option, assuming you don't just use `"inlineSources": true`
+
+[20:57:15.349] <kriskowal>
+We find that we have to tolerate certain compromises in order to ensure that our bundles produce consistent content regardless of the parent path and as insensitive as possible to the layout of the node_modules tree. We tend to inject a source URL like `.../${nameOfPackageParentDirectory}/${pathWithinPackage}` and tolerate the occasional collision due to “eval twin” packages under `node_modules` or the occasional divergence between the name of the package and the name of the directory containing the package. And, consistent hashes have their own vagaries.
+
+[21:04:23.966] <littledan>
+kriskowal: Is that a content hash of the source map you're referencing?
+
+[21:08:03.532] <kriskowal>
+That’s an open design question. That probably wouldn’t work for our case, because of fully qualified file URLs in the source map varying between users and host systems, which would frustrate the consistency of the hash of the bundle.
+
+[21:10:54.021] <kriskowal>
+Hash of the original source works in many but not all cases, and we can safely carry that in-band (embedded in the sourceMapURL comment of the bundled code).
+
+[21:11:41.489] <kriskowal>
+The original source hash tends to converge when you get close to empty, and everything about an empty sourcemap is fine except the `sources` array being different for each.
+
+[21:15:20.089] <kriskowal>
+At the end of the day, the protocol just requires a consistent, collision-free, decentralized namespace that the bundler and the IDE can converge into, so the specifics of how the hash get generated can vary. Like, a probably sufficient mitigation for collisions is to hash the package name and version, the module specifier within the package, and the content of the original sources. You could certainly go so far as to use the path names through the package dependency tree to obviate node_modules twins and discrepancies between the package name and package parent directory name.
+
+[21:15:41.369] <littledan>
+content hashes are pretty cool
+
+[21:15:51.442] <littledan>
+I mean content hash-based addressing
+
+[21:16:22.973] <kriskowal>
+They’re a sort of big deal :-)
+
+
+2025-04-09
+[04:02:59.362] <Simon Zünd>
+kriskowal: Wouldn't the debug ID / build ID solve a similar problem. As proposed now it would add a `//#sourceMapDebugId` field alongside the url in bundles.
+
+[04:41:17.580] <Simon Zünd>
+Then you can load source maps via URL + debug ID. On top you can actually verify after that you loaded the right source map (without rehashing)
+
+[10:01:43.555] <Simon Zünd>
+Lets get this started https://github.com/tc39/ecma426/pull/196 :)
+
+[16:01:15.057] <asumu>
+TG4 meeting starting now!
+
+[22:45:14.216] <kriskowal>
+Having a bundler generate only a `//#debugId` with a UUID v5 (SHA1 of whatever combination of relevant, convergent things) instead of hacking the `//#sourceMappingURL` with a consistent hash seems like the way to go, to me. Thanks for the link. Hope that goes well.
+
+
+2025-04-10
+[14:29:00.446] <littledan>
+IMO it'd be best to work on standing up a service which handles things well within the current URL-based system (but integrating hashes for this next step), and then we can consider conventions to make this independent of a particular host
+
+[14:29:21.352] <littledan>
+jumping straight to content-addressed hashes is kind of a lot
+
+
+2025-04-13
+[11:47:04.211] <James>
+tiny update on where i got to with my sourcemap publishing/externals idea. it seems chrome does have some trouble requesting external sourcemaps
+do any of you know if there's any particular rules browsers follow when loading a sourcemap url?
+
+[11:47:07.202] <James>
+cross origin stuff etc
+
+[23:13:43.772] <Chris de Almeida>
+NRO is down for 5m TG4 report tomorrow.  lmk if delta
+
+[23:16:05.365] <jkup>
+I'll be doing the update! 5m is good though it's a short one
+
+
+2025-04-14
+[04:00:00.432] <Simon Zünd>
+Chrome attempts to load the source map via the inspected page itself at first. So if the page fails to `fetch` the source map, so will Chrome DevTools
+
+[07:52:38.664] <James>
+interesting. the error isn't of any use really ("unexpected error" or some such thing). but im guessing its a cross-origin thing then
+
+[07:54:40.747] <James>
+in this case im also using devtools for node, so there is no 'page'. not sure what the rules are then, i.e. what is the origin etc
+
+[07:58:30.103] <James>
+i imagine debug IDs will make this a lot easier one day if someone hosts a server to look them up 😅
+
+[08:03:51.371] <Nic>
+The problems that debug IDs are solving is distinguishing two different source maps that are hosted at the same URL (for example, because you updated your code and rebuild the source map). With the default devtools behavior, if you are already including the version of the file in the URL you are fetching then also having the ID is probably not super helpful.
+
+[08:04:18.838] <Nic>
+If Chrome devtools have problems fetching those source maps however, you might take a look at the extensions API mentioned in https://github.com/tc39/ecma426/issues/185
+
+[08:04:32.292] <Nic>
+It's possible you might just do the fetching by yourself through a browser extension 
+
+[08:05:04.413] <Nic>
+What's asked in the last question there seems to be exactly what you are trying to do
+
+[08:10:31.664] <James>
+pretty much. we have a tool now which transforms sourcemap urls to CDN hosted ones. if devtools were capable of loading them, all would be solved (and made easier one day by standards ideally)
+
+[08:12:06.305] <James>
+ill see if i can pester someone who knows more about node devtools than i do. i.e. any limits on requests etc, what origin it is
+
+[08:55:06.575] <Simon Zünd>
+DevTools basically first attempts to call the `Network.loadNetworkResource` CDP method https://chromedevtools.github.io/devtools-protocol/tot/Network/#method-loadNetworkResource
+
+[08:55:14.537] <Simon Zünd>
+So it depends whether Node implements that or not
+
+[08:55:43.477] <Simon Zünd>
+If that fails, we try a different approach by attempting to fetch it ourselves but with some of the target permissions applied
+
+[08:55:49.222] <Simon Zünd>
+Let me dig up the code
+
+[08:56:37.101] <Simon Zünd>
+https://source.chromium.org/chromium/chromium/src/+/main:chrome/browser/devtools/devtools_ui_bindings.cc;l=1116;drc=e005c381337ad6a2312cafa0202f80b7950afbe1
+
+[08:56:48.843] <Simon Zünd>
+That is the fallback if going through the inspected page fails
+
+[08:57:03.656] <Simon Zünd>
+e.g. DevTools can load source maps from `file:///` URLs and it uses the fallback for that
+
+[08:57:27.952] <Simon Zünd>
+I imagine that because Node.js only recently started implementing the CDP `Network` domain, we always used the fallback for node.js debugging
+
+[09:01:27.244] <Simon Zünd>
+Note that cross-origin source maps are somewhat common, but the server serving the source maps needs to have CORS configured to allow fetching from cross-origins
+
+[09:04:11.524] <James>
+so its possible node/devtools just never attempts to load external maps? thanks so much for the info too. was looking for that c file for a while 😅
+
+[09:06:44.504] <James>
+i basically get the same error as these folks:
+https://github.com/Adobe-CEP/CEP-Resources/issues/448
+
+and yes im currently using jsdelivr which has the right CORS headers, content type, etc. but this error makes it seem more like devtools just isn't even trying to request it in the first place
+
+[09:09:00.931] <James>
+once i get this working, longer term it does feel like we should have a standard symbol server some day. one of the various orgs would need to own/host it, but it'd get rid of the need for anyone shipping sourcemaps anymore
+
+[09:09:25.137] <James>
+im kinda hacking around it by hosting them on npm under a special tag, but i can see a future where there's an actual sourcemap server somewhere
+
+[10:40:49.414] <Simon Zünd>
+If you have a small repro, feel free to file a bug on crbug.com. I can take a look at why DevTools fails to fetch the source map.
+
+[10:43:38.309] <Simon Zünd>
+Ah, note that remote debugging is different depending on how DevTools is opened. The fallback path only exists if you use a "real" Chrome DevTools opened either via right-click "inspect" or via `chrome://inspect`. Otherwise the fallback path doesn't exist.
+
+[11:24:19.778] <James>
+no worries, ill open a bug 👍️ it may just be something im doing wrong but we will see (i am using `chrome://inspect`)
+
+[11:35:37.079] <jkup>
+Here are my slides for the 5m update we have to give today https://docs.google.com/presentation/d/12LqxqhbA006bDruaTle-FOjD8L_DqD9Q_L8GqL0O_Lg/edit?usp=sharing
+
+Let me know if you have any feedback or additions!
+
+
+2025-04-17
+[00:10:21.529] <rbuckton>
+FYI, I will not be able to attend the Scopes meeting next week
+
+
+2025-04-23
+[11:27:03.231] <Luca Forstner>
+@szuend:matrix.org you think this is fine to merge? https://github.com/tc39/ecma426/pull/204
+
+[11:28:15.197] <Simon Zünd>
+yeah should be fine. I just normally like to keep PRs open for a bit so others also have some time to respond
+
+[11:28:37.985] <Simon Zünd>
+but in this case should be good to merge
+
+[11:31:30.371] <Luca Forstner>
+Since Simon and I have been cooking a bit on the Debug ID proposal and found a lot more use-cases where debug IDs would be useful even without changes in ecma262, I think it would be cool to move forward a bit.
+
+Is it a good idea to start working on a PR to the spec itself? Or should there be more bikeshedding around the proposal first?
+
+[16:11:27.674] <jkup>
+That’s great! The proposal is stage 2 now so I think experimentation and getting started on implementations is a good next step! 
+
+[16:12:15.012] <jkup>
+To get to the next stage we’ll need consensus at a meeting plus the criteria in https://github.com/tc39/ecma426/blob/main/PROCESS.md
+
+
+2025-04-24
+[16:00:21.803] <asumu>
+Scopes meeting is starting now!
+

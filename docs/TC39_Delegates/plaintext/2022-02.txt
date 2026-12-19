@@ -1,0 +1,654 @@
+2022-02-02
+[17:21:16.351] <ljharb>
+bakkot: i wonder if it might be web compatible to remove the add/set calling in the Set/Map constructors, considering that anyone trying to override those in their subclass would throw (`class X extends Set { #x = []; add(v) { this.#x.push(v); } } new X(['a'])` throws, eg)
+
+[17:26:45.276] <Ashley Claymore>
+I should of added unit tests to the deck https://docs.google.com/presentation/d/1-Hp4Qd0mmdufYCwI9fTdCxgt4xEHqE1mPfqRxzuzMvc/edit#slide=id.g10d8b1925be_0_0
+
+[17:28:47.347] <bakkot>
+ljharb: possibly; michael and I looked into it and even people who are subclassing Map usually also override the ctor
+
+[17:29:10.415] <ljharb>
+seems like it'd be a win for normal collection usage as well as potential future methods/subclassing
+
+[17:29:43.786] <bakkot>
+and it's not just private fields; even in plain es6 style, if your `add` method depends on fields added by the constructor it's not going to work
+
+[17:29:52.124] <bakkot>
+no idea why we thought this was a good idea
+
+[17:38:58.057] <Ashley Claymore>
+https://twitter.com/basarat/status/557680386042765312
+
+[17:42:32.151] <Ashley Claymore>
+I upset shu when I found out about this https://twitter.com/_shu/status/1362579124246646784 😅
+
+[18:43:19.691] <bakkot>
+> even people who are subclassing Map usually also override the ctor
+
+just to back that up, here's
+- a WPT test: https://github.com/chromium/chromium/blob/596d50e6bfa4ec7824664645fc5422728092658e/third_party/blink/web_tests/external/wpt/webrtc/RTCPeerConnection-helper.js#L661
+- some code from w3c (respec): https://github.com/w3c/respec/blob/971a29796becb27759bd958c89aedba08ac2e222/src/core/utils.js#L725-L730
+
+and conversely, here's various bits of code which are _currently_ broken because of this behavior
+- in Firefox: https://github.com/mozilla/gecko-dev/blob/489e82dcc1e5afbe691ff3b1c982382914637e38/toolkit/components/extensions/ExtensionUtils.jsm#L142-L168
+- in moodle: https://github.com/moodle/moodle/blob/8885e22a0b56f503b685313d0ae3e581ecf0665b/lib/amd/src/local/reactive/statemanager.js#L673-L702
+- https://github.com/cowlicks/privacypossum/blob/a328104217e6bebc35ee48f9561255ef83c51c41/src/js/fakes.js#L7-L29
+
+and here's some which have explicitly had to work around it:
+- https://github.com/Katello/katello/blob/438351af3352088f3a8347ed1aaaf84dc3d2ae69/webpack/components/Table/TableHooks.js#L8-L9
+- https://github.com/Mintnoii/Vue-MintShop/blob/8f98a5258658c953d92d03ace4b0c199bd763b72/mintshop-server/node_modules/_mongoose%405.4.22%40mongoose/lib/types/map.js#L42-L50
+- https://github.com/peer-base/peer-base/blob/35166484f71e67c668f39982a8333099f2fd1b9e/src/common/peer-set.js#L4-L13
+
+[18:43:54.939] <bakkot>
+that said, this doesn't mean it would necessarily be web-compat to change the behavior at this point, since you _can_ make something which depends on it (e.g. a Set subclass which just filters out a particular kind of value)
+
+[18:56:20.731] <Michael Ficarra>
+btw we looked through examples of subclassing Set/Map for probably like 3 hours and I don't think we found a single example where the default constructor behaviour was useful
+
+[19:09:22.626] <bakkot>
+the first two links above are places it _would_ have been useful, they just didn't know it existed so they re-implemented it
+
+
+2022-02-03
+[02:53:53.096] <bakkot>
+shu: you should put https://github.com/tc39/ecma262/pull/2646 on the agenda probably
+
+[02:53:58.617] <bakkot>
+for I guess march, wow
+
+[02:54:06.663] <bakkot>
+lots of time to get stuff ready for the next meeting
+
+[19:20:50.849] <shu>
+bakkot: yes, i was planning on it
+
+[19:21:12.098] <shu>
+i was just going to do a batch later since end of march is still a ways away
+
+
+2022-02-05
+[00:53:15.552] <jschoi>
+What would be the best repository to publish last month’s post-plenary ad-hoc dataflow meeting’s notes in? tc39/notes, tc39/incubator-agendas, or somewhere else…?
+
+[00:58:11.476] <shu>
+hm, could do incubator-agendas since it was explicitly not part of plenary
+
+[00:58:15.627] <shu>
+feel free to PR
+
+[21:55:11.510] <jschoi>
+Someone named Liu Tao from Bytedance left their attendance in the notes for that ad-hoc meeting…but I can’t find their abbreviation in https://github.com/tc39/notes/blob/master/delegates.txt. What is Liu Tao’s abbreviation? (HE Shi-Jun, would you happen to know?)
+
+
+2022-02-06
+[05:09:24.650] <Jack Works>
+reviewing accessor in the decorator proposal
+
+[05:10:15.424] <Jack Works>
+I have a question. In the `@logged accessor x` example, is it possible to use `this.#x`  to access the derived private field to bypass the decorated accessor and access the original value?
+
+[06:56:10.469] <ljharb>
+it should not be possible to access a private field inside the class body that was declared by the decorator
+
+[06:56:18.721] <ljharb>
+iow, `this.#x` should only work if the class body declares `#x`, statically
+
+[07:06:32.661] <Jack Works>
+Then what happened if I write: `#x; @logged accessor x = 1`
+
+[09:45:50.721] <nicolo-ribaudo>
+The accessor uses a different private name; `#x` is a name chosen just to show that they are related in the example.
+
+[10:32:18.899] <Jack Works>
+> <@nicolo-ribaudo:matrix.org> The accessor uses a different private name; `#x` is a name chosen just to show that they are related in the example.
+
+this is good /
+
+[16:57:49.767] <devsnek>
+decorators on functions when 😭
+
+[17:58:25.465] <ljharb>
+indeed, like symbols, each #x is a different one
+
+[18:40:42.165] <rbuckton>
+> <@devsnek:matrix.org> decorators on functions when 😭
+
+There's a proposal for function expressions/arrows already
+
+[18:42:30.124] <rbuckton>
+Function decls is trickier since decorating a function decl probably means that function isn't hoisted. 
+
+[19:34:13.260] <devsnek>
+imo that doesn't matter in practice but if we get function expressions that's good enough i suppose :(
+
+[20:07:16.274] <Ashley Claymore>
+decorators on nested destructures  bindings could be handy
+
+[20:43:16.408] <rbuckton>
+> <@devsnek:matrix.org> imo that doesn't matter in practice but if we get function expressions that's good enough i suppose :(
+
+It would matter to the TS code base, at least (that is, if we wanted to decorate a function). Quite a bit of the code base is structured like this:
+
+```js
+function f() {
+  return {
+   g,
+   h,
+  }
+  function g() {}
+  function h() {}
+}
+```
+
+
+[20:43:27.775] <rbuckton>
+> <@aclaymore:matrix.org> decorators on nested destructures  bindings could be handy
+
+For what purpose? 
+
+[20:44:18.554] <devsnek>
+> <@rbuckton:matrix.org> It would matter to the TS code base, at least (that is, if we wanted to decorate a function). Quite a bit of the code base is structured like this:
+> 
+> ```js
+> function f() {
+>   return {
+>    g,
+>    h,
+>   }
+>   function g() {}
+>   function h() {}
+> }
+> ```
+
+they aren't decorated though
+
+[20:44:33.118] <devsnek>
+its opt in, that's the nice part
+
+[20:44:54.032] <devsnek>
+anyway i don't wanna get into an argument about it, expressions sound "good enough" probably
+
+[20:45:04.863] <devsnek>
+although you'd have to opt into expressions too
+
+[20:49:57.154] <rbuckton>
+> <@devsnek:matrix.org> its opt in, that's the nice part
+
+My point is that opting in would require breaking from an established convention. In a few small places that's fine, but if it happens more and more often then it's likely the convention would need to change. That leads to huge code moves to conform and would then complicate git history operations like blame, bisect, etc. 
+
+[20:50:22.040] <devsnek>
+sure but you need the same changes to use it with expressions 🤷
+
+[20:50:43.624] <rbuckton>
+That's probably a big enough reason we *wouldn't* use function decorators if they were available
+
+[20:51:05.111] <rbuckton>
+> <@devsnek:matrix.org> sure but you need the same changes to use it with expressions 🤷
+
+Or we just don't use them. 
+
+[20:52:19.696] <rbuckton>
+My point is that, while breaking hoisting seems like a sensible choice on the surface, there's a lot more to the iceberg
+
+[20:53:28.574] <devsnek>
+i don't see the difference, both turn the function into a tdz
+
+[20:54:17.243] <devsnek>
+same iceberg 
+
+[21:35:07.596] <Ashley Claymore>
+> <@rbuckton:matrix.org> For what purpose? 
+
+I was thinking of a niche case, but will try and find a more mainstream use case for when this pattern:
+
+```
+const { x: { a: _a }, b: _b } = y;
+const a = f(_a);
+const b = f(_b);
+```
+
+Would benefit from this style:
+
+```
+const {
+  x: { @f a }, @f b
+} = y;
+```
+
+[21:49:46.356] <devsnek>
+> <@aclaymore:matrix.org> I was thinking of a niche case, but will try and find a more mainstream use case for when this pattern:
+> 
+> ```
+> const { x: { _a }, _b } = y;
+> const a = f(_a);
+> const b = f(_b);
+> ```
+> 
+> Would benefit from this style:
+> 
+> ```
+> const {
+>   x: { @f a }, @f b
+> } = y;
+> ```
+
+`const { @debounce(500) a } = y;`
+
+
+2022-02-07
+[01:42:34.688] <Jack Works>
+I think the powerful follow on is the decorated block
+
+[02:42:03.457] <rbuckton>
+I have been considering proposing something like Scala's extractor objects to pair with ADT enums. That would let you invoke logic during destructuring:
+
+```js
+const obj = Option.Some(1);
+const Option.Some(x) = obj;
+```
+
+Also, 
+```js
+const { extractor(x) } = obj;
+```
+
+[02:44:02.774] <rbuckton>
+Rough outline here: https://gist.github.com/rbuckton/ae46b33f383ba69880c7138c49b5e799
+
+[18:00:49.772] <shu>
+bakkot: Michael Ficarra the usage of Symbol.species in https://tc39.es/ecma262/#sec-initializetypedarrayfromtypedarray was pointed out to me to be very strange
+
+[18:01:56.075] <shu>
+what the hell is going on there? we get `@@species` for the underlying ArrayBuffer, but then don't ever call `Construct` on it, instead only pulling the prototype off via `OrdinaryCreateFromConstructor`
+
+[18:02:23.545] <shu>
+i don't remember the history here, but if that's not a bug, that's gotta be the worst usage of `@@species` in the spec
+
+[18:25:11.000] <bakkot>
+that's pretty weird, yes
+
+[18:27:29.944] <bakkot>
+that _has_ to be possible to rip out
+
+[18:27:46.777] <bakkot>
+i will be so sad if someone is actually depending on that in a serious way
+
+[18:28:03.085] <bakkot>
+(by "that" I mean the use of species in TypedArrays and ArrayBuffers)
+
+[18:32:05.269] <bakkot>
+this definitely seems like a bug, though not one I'm inclined to try to fix
+
+[19:01:18.333] <shu>
+i agree, this has to be possible to rip out
+
+[19:01:21.694] <shu>
+i have to believe
+
+
+2022-02-08
+[15:34:05.259] <Jack Works>
+hello I have a question
+
+[15:34:38.299] <Jack Works>
+In section 13.15. https://tc39.es/ecma262/multipage/ecmascript-language-expressions.html#sec-assignment-operators-runtime-semantics-evaluation
+
+[15:34:54.137] <Jack Works>
+it writes: "Let lref be the result of evaluating LeftHandSideExpression."
+
+[15:35:55.198] <Jack Works>
+but why it doesn't trigger my code when evaluating LHS?
+
+[15:36:10.754] <Jack Works>
+what does it mean by "evaluating"?
+
+[15:57:36.191] <bakkot>
+"evaluating" means "invoking the Evaluation abstract operation"
+
+[15:58:36.736] <bakkot>
+the Evaluation semantics for `a.x` are here: https://tc39.es/ecma262/multipage/ecmascript-language-expressions.html#sec-property-accessors-runtime-semantics-evaluation 
+
+[15:59:00.429] <bakkot>
+you will note that it returns a Reference Record
+
+[15:59:26.335] <bakkot>
+which just holds a reference to the property; it does not actually trigger getters/setters
+
+[16:00:18.842] <bakkot>
+accessors get triggered by GetValue or PutValue, depending on whether you're reading or writing the property
+
+[16:01:18.504] <bakkot>
+that is, GetValue and PutValue actually unwrap the reference record and call [[Get]] or [[Set]] respectively. but that happens as part of evaluating the thing containing `a.x`, and depends on whether `a.x` is on the left-hand side of a `=` or not.
+
+[16:13:47.711] <Jack Works>
+> <@rbuckton:matrix.org> Rough outline here: https://gist.github.com/rbuckton/ae46b33f383ba69880c7138c49b5e799
+
+I love this
+
+[16:15:20.365] <Jack Works>
+> <@bakkot:matrix.org> that is, GetValue and PutValue actually unwrap the reference record and call [[Get]] or [[Set]] respectively. but that happens as part of evaluating the thing containing `a.x`, and depends on whether `a.x` is on the left-hand side of a `=` or not.
+
+thanks I understand it now
+
+[21:22:30.666] <leobalter>
+bakkot: do you already have any opened issue for the extending built-ins? I don't have any concerns but the 120min timebox caught my attention.
+
+[21:56:45.752] <bakkot>
+leobalter: no; we're going to put something together in the next couple weeks
+
+[21:57:04.611] <leobalter>
+thanks! I'm looking forward to see it!
+
+
+2022-02-09
+[23:37:49.788] <Michael Ficarra>
+leobalter: you will probably remember some earlier discussions around extending built-ins, particularly during the Set.prototype.{union,intersection,difference,etc} proposal
+
+[23:39:32.585] <Michael Ficarra>
+the question is essentially: do we have these new methods defer (via virtual calls) to the existing methods so that existing subclasses do not break, or do we have the new methods reach into the internal slots directly?
+
+[23:40:34.992] <Michael Ficarra>
+there are possibly also other design strategies, but we need to pick one, and it will have a large impact on how people subclass built-ins in a forward-compatible way (if they can at all)
+
+[23:41:13.885] <Michael Ficarra>
+we're hoping we can actually make this decision as a committee and unblock the proposals that are currently blocked on it
+
+[23:59:42.201] <shu>
+virtual stuff increases security risk, so maybe put it on the security TG's agenda as well?
+
+
+2022-02-10
+[00:38:52.421] <Michael Ficarra>
+do we want to just talk about all the virtual calls in built-ins?
+
+[00:39:56.128] <shu>
+i figured you'd want to talk about future designs informed by past experience. i suppose we can also talk about mitigation of existing stuff but i think that's less interesting
+
+[00:40:18.982] <Michael Ficarra>
+one of my favourites is Array.prototype.toString (https://tc39.es/ecma262/#sec-array.prototype.tostring) calls "join" virtually, meaning replacing Array.prototype.join changes Array.prototype.toString behaviour
+
+[00:46:30.809] <Michael Ficarra>
+shu: I started a thread for TG3 folks here: https://github.com/tc39/security/issues/7
+
+[00:46:44.756] <Michael Ficarra>
+I don't personally think it's of much concern, but I'm open to hearing from others who do
+
+[00:49:37.026] <shu>
+it's the same shape of risk as adding extra hook points, which as a general category has been responsible for security bugs due optimizing JITs making incorrect assumptions
+
+[10:35:15.347] <Ashley Claymore>
+Looks like there is an issue with: https://tc39.es/ - getting "github page not found"
+
+[10:59:26.777] <yulia>
+Ashley Claymore: hmm that happened 2 days ago and then it went up again..
+
+[10:59:43.118] <yulia>
+we keep getting invalid domain name for it
+
+[10:59:43.720] <yulia>
+https://www.whois.com/whois/www.tc39.es
+
+[11:00:25.396] <yulia>
+i am not sure why it is doing this. might be an issue with our dns provider
+
+[11:02:18.978] <yulia>
+I wrote the chairs, hopefully we can figure out what is going on
+
+[11:02:29.247] <Ashley Claymore>
+thank you!
+
+[11:05:44.193] <yulia>
+this is up though: https://tc39.github.io/
+
+[11:08:59.779] <Ashley Claymore>
+ah good point, direct to source. good idea
+
+[12:24:12.733] <Jack Works>
+https://tc39.es/ecma262/ is 404
+
+[12:24:39.881] <ryzokuken>
+Jack Works: on it 👍️
+
+[12:37:29.652] <ryzokuken>
+Ashley Claymore: Jack Works it's fixed
+
+[12:37:59.386] <Jack Works>
+thanks
+
+[17:54:41.408] <leobalter>
+> <@michaelficarra:matrix.org> we're hoping we can actually make this decision as a committee and unblock the proposals that are currently blocked on it
+
+Thanks for the info! I'm +1 to unblock with a pragmatic decision, as you seen to be working on it.
+
+I'm interested in learning more about the topic.
+
+[17:56:48.454] <leobalter>
+I'm glad this topic is being brought to the security team. I'll ping my team to have eyes on it as well.
+
+[23:13:59.522] <bakkot>
+in `null[{ toString: () => { console.log('hit') } }] += 1`, does it hit the `toString` or not? SM and ChakraCore think yes; JSC, V8, and engine262 think no
+
+[23:14:20.155] <bakkot>
+I am pretty sure this changed in https://github.com/tc39/ecma262/pull/2267, but test262 still has tests for the old behavior
+
+[23:18:14.161] <bakkot>
+test262 test e.g. https://github.com/tc39/test262/blob/df873eed1a717bb59ac8b40f20cf23f19bafb429/test/language/expressions/compound-assignment/S11.13.2_A7.4_T1.js
+
+[23:19:27.715] <bakkot>
+same question for `null[{ toString: () => { console.log('hit') } }]++`
+
+[23:19:50.819] <bakkot>
+except in that case SM agrees with everyone else in not evaluating the property
+
+[23:20:37.210] <bakkot>
+or, for that matter, just a plain `null[{ toString: () => { console.log('hit') } }]`, with no assignment at all
+
+[23:22:57.936] <bakkot>
+the RequireObjectCoercible happens at the GetValue, which happens only when actually trying to get the value, whereas the ToString happens during the Evaluation semantics of `a[b]`: https://tc39.es/ecma262/multipage/ecmascript-language-expressions.html#sec-property-accessors-runtime-semantics-evaluation
+
+[23:32:26.704] <bakkot>
+opened an issue on test262 about this: https://github.com/tc39/test262/issues/3407
+
+[23:36:59.821] <bakkot>
+and ecma262 I guess: https://github.com/tc39/ecma262/issues/2659
+
+
+2022-02-11
+[18:02:50.291] <justingrant>
+When proposing a new built-in method that returns a list of things, what's the latest guidance about when the list should be an array vs. an iterator? Iterators seem obviously better in the cases where the results can be a long list and/or where the result comes from an async/streaming source. But if the result is short and comes from an immutable native array that's already in memory, then is it OK to return an array to get better ergonomics (`filter`/`map`, `[0]`, etc.) ?  Context: https://github.com/tc39/ecma402/issues/598#issuecomment-1035916876
+
+[18:04:20.069] <bakkot>
+there is no guidance, we're just gonna fight about it every time probably
+
+[18:06:47.096] <bakkot>
+though I think for short collections people are happy with arrays, generally
+
+[18:07:17.129] <bakkot>
+temporal has a couple new array-returning methods, e.g.
+
+[18:07:55.780] <bakkot>
+it only really makes sense to have an iterator when you might have a lot of elements
+
+[18:10:13.696] <ptomato>
+I think all the Temporal methods were changed to return iterators as a result of pre-stage3 review
+
+[18:13:12.888] <TabAtkins>
+We are probably gonna fight about it, but yes, return arrays when the values are short and/or fast to produce. Nothing wrong with them, lots right with them. The web platform uses arrays all over the place.
+
+[18:14:19.953] <jschoi>
+> <@tabatkins:matrix.org> We are probably gonna fight about it, but yes, return arrays when the values are short and/or fast to produce. Nothing wrong with them, lots right with them. The web platform uses arrays all over the place.
+
+Imagine when tuples get standardized and we need to talk about whether to return tuples.
+
+[18:14:51.296] <TabAtkins>
+I'm annoyed every time Python returns a tuple rather than a list, so yeah, I anticipate those being fun.
+
+[18:22:54.877] <bakkot>
+> I think all the Temporal methods were changed to return iterators as a result of pre-stage3 review
+
+pretty sure nothing in the temporal spec right now returns an iterator and both `Temporal.Calendar.prototype.fields` and `Temporal.TimeZone.prototype.getPossibleInstantsFor` return arrays
+
+[18:23:04.709] <bakkot>
+unless the rendered spec is out of date
+
+[18:23:14.396] <bakkot>
+lots of things _consume_ iterables, which is right and proper
+
+[18:24:38.490] <ptomato>
+oh, you're right, I was thinking of changing things to consume iterables
+
+[18:24:40.650] <ptomato>
+carry on then
+
+[18:25:54.481] <TabAtkins>
+ah yeah anything that takes an array should take an iterator, definitely. (webidl makes this automatic with the `sequence<>` argument type, but I guess you have to be a little more explicit in JS specs)
+
+[20:20:46.186] <justingrant>
+> though I think for short collections people are happy with arrays, generally
+
+Cool. Sounds like the guidance is:
+1. Input parameters that are lists should be`Iterable`
+2. Return values that are long lists or are lists populated from an async or streaming source should be`Iterable`
+3. Return values that are short lists from a synchronous source should be`Array`
+
+Is that right?
+
+FWIW, Temporal has an interesting corner case for (1) above: the `CalendarProtocol.fields` method currently accepts an `Iterable<string>`, as must the equivalent method in the builtin `Temporal.Calendar` class that implements that protocol. But the only callers of that method pass a <10-element array of static, immutable values. We've gotten implementer feedback that using an Iterable here makes the implementation harder. 
+
+What's the benefit of accepting an `Iterable` in this case if the only callers of this method are expected to come from inside ECMAScript where we can guarantee that only `Array` is passed?  FYI https://github.com/tc39/proposal-temporal/issues/2053
+
+[20:23:15.554] <ptomato>
+I think we had gotten the feedback during stage 3 review that we should accept an iterable there because a userland implemenation of fields() might want to return one?
+
+[20:25:24.369] <bakkot>
+If it's actually only supposed to be called internally then it shouldn't be exposed
+
+[20:25:43.601] <bakkot>
+if it's exposed then you have to design it as if it's going to be used
+
+[20:26:47.928] <bakkot>
+anyway for that specific question see https://github.com/tc39/proposal-temporal/issues/1610
+
+[20:27:01.262] <bakkot>
+this was also discussed in plenary IIRC so you can probably find it in the notes as well
+
+[20:32:57.788] <ptomato>
+it's exposed because it's necessary for writing a custom calendar, so indeed we have to assume it's going to be used
+
+[20:43:46.198] <jschoi>
+Let’s say I have a syntax-directed operation associated with the production ConditionalExpression : ShortCircuitExpression `?` AssignmentExpression `:` AssignmentExpression.
+
+How do I refer in the algorithm to either particular AssignmentExpression, since |AssignmentExpression| is ambiguous?
+
+[20:45:46.377] <bakkot>
+`the first |AssignmentExpression|`
+
+
+2022-02-13
+[15:40:38.255] <Jack Works>
+> <@bakkot:matrix.org> there is no guidance, we're just gonna fight about it every time probably
+
+* and it even blocks the proposal from moving 😭
+
+
+2022-02-14
+[18:58:32.831] <TabAtkins>
+justingrant: More specifically for inputs, they should not only be iterators but should *eagerly consume* those inputs, in argument order, unless there's a good reason to not do so (like the iterator combinators). Again, WebIDL has a nice consistent model here so all web platform APIs get consistency for free.
+
+[18:59:41.598] <TabAtkins>
+Curious that you have impl feedback that accepting an iterator in one part makes impl harder, since literally every single array-accepting function defined in webidl does it.
+
+[20:34:05.206] <justingrant>
+> <@tabatkins:matrix.org> Curious that you have impl feedback that accepting an iterator in one part makes impl harder, since literally every single array-accepting function defined in webidl does it.
+
+Yep, I don't have context about the reason, just forwarding what I heard from Frank: 
+
+> It is much more complex to implement a function which take an iterable than take an arraylike, at least in v8.
+
+[21:22:20.887] <TabAtkins>
+I mean I'm sure it is more complicated, it's just also omnipresent among web APIs already
+
+
+2022-02-21
+[18:38:37.782] <bakkot>
+ljharb: random q, what's the status of https://github.com/tc39/proposal-regex-escaping?
+
+[18:38:49.568] <bakkot>
+I ask because I wanted it today and remembered there was a proposal for it
+
+[18:39:56.698] <bakkot>
+michael had the thing about wanting the result to work in character classes also, which I think is straightforward enough, cf https://github.com/tc39/proposal-regex-escaping/issues/48#issuecomment-769450691
+
+[19:13:10.168] <ljharb>
+bakkot: i mean, basically nothing's changed. there continues to be an overwhelming need in the ecosystem for a naive RegExp.escape, and virtually zero appetite outside the committee for a template tag, nor any shared concern about the potential hazards of escaping pieces of regexes
+
+[19:13:42.365] <ljharb>
+so at some point we need to come back to the committee with a presentation that will convince those who offered pushback before
+
+[19:20:42.631] <bakkot>
+the only concerns I recall were a.) mark wants a template tag and b.) michael wants it the result to work in character classes
+
+[19:20:54.674] <bakkot>
+I suspect Mark can be convinced and Michael's concern is easy to address/meet
+
+[19:21:19.106] <bakkot>
+I'd offer to help but I have too many things going on
+
+[19:21:26.335] <bakkot>
+will make a note though
+
+[19:21:43.374] <bakkot>
+might be something to bring up with Mark in the hallway track next meeting
+
+[20:13:45.797] <ljharb>
+yeah that sounds like a good idea
+
+
+2022-02-24
+[06:21:19.582] <ablert_>
+Hi, where can I subscribe to the event calendar?
+
+[07:38:56.366] <legendecas>
+Do you mean this one? https://github.com/tc39/Reflector/issues/290
+
+[07:41:42.428] <ryzokuken>
+Perhaps it should be on the README of the Reflector? 
+
+[13:49:02.849] <ablert_>
+Yes, thanks!
+
+[17:17:54.830] <Michael Ficarra>
+see https://github.com/tc39/how-we-work/issues/94
+
+[18:41:51.253] <shu>
+i've found some time to finally schedule an incubation call. linking here for added visibility for folks interested in function helper functions: https://github.com/tc39/Reflector/issues/421
+
+[19:43:23.096] <Michael Ficarra>
+@shu does it have to be March 7?
+
+[19:43:46.272] <Michael Ficarra>
+I ask because it's a day off for F5, which employs 2/5 of the listed stakeholders
+
+[21:25:43.841] <shu>
+Michael Ficarra: there is a doodle
+
+[21:26:16.820] <shu>
+i've listed the 7th, 8th, and 10th as dates that i can facilitate: https://docs.google.com/spreadsheets/d/1Mz9iif1XkVPhAQR7zl9o1yGTvKwFRAONvLKIobuDt-k/edit#gid=0
+
+[21:26:26.878] <shu>
+note the topic says "week of the 7th"
+
+[22:36:54.456] <shu>
+lol @ matrix trying to generate preview for sheets by listing out cell values
+
+
+2022-02-25
+[00:50:12.889] <devsnek>
+> <@shuyuguo:matrix.org> lol @ matrix trying to generate preview for sheets by listing out cell values
+
+that one is on google sheets actually, its just the og:description lol
+
+[18:52:07.439] <shu>
+devsnek: lol amazing
+

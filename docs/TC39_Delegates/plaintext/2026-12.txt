@@ -1,0 +1,1257 @@
+2026-12-01
+[00:01:10.160] <bakkot>
+to be clear, I regard conflating them as desirable; state transitions should be as close to atomic as possible. but I don't actually see how it prevents a future option except in the sense that people could come to rely on it being atomic, which is a thing they can already rely on.
+
+[00:54:52.936] <Richard Gibson>
+it's totally doable in userland: capture outbound dependencies in a WeakMap with Array<{ ref: WeakRef<AbortSignal>, callbacks: AbortAlgorithmList }> values, implement `AbortSignal.any` to push a record for its signal under construction to the array of each root source (_i.e., each non-dependent leaf found in a transitive source traversal as already specified for DOM [`AbortSignal.any`](https://dom.spec.whatwg.org/#dom-abortsignal-any)_), and implement `abort` to iterate over those records for the signal being aborted (_unconditionally enqueueing `callbacks`, and marking the signal wrapped by `ref` as aborted unless it is already gone or aborted_)
+
+[01:54:19.408] <Mathieu Hofman>
+putting aside for a minute the "how" can you clarify the "why", aka:
+
+> But if not, then it should be GC'd
+
+Why shouldn't the dependent signal object be GCed if no user references it? Its already registered callbacks will execute regardless since they're help by the not-dependent source. I had a requirement for something similar in my promise experiments, but it was very esoteric, so I'm curious how this came up for abort signal
+
+[02:26:00.266] <bakkot>
+Ah, so, another detail is that the abort event listeners can observe the signal, with the addEventListener machinery. (And for dependent signals, it can observe both the dependent and the source.) I agree that if we are in a world without addEventListener there are more options, but we're not in that world.
+
+[02:28:28.830] <Mathieu Hofman>
+I don't think that changes anything, that just adds a case of direct liveness observation.
+
+[02:29:57.427] <bakkot>
+That was mostly in re the
+
+> WeakMap with Array<{ ref: WeakRef<AbortSignal>, callbacks: AbortAlgorithmList }> 
+
+bit; if there are any event listeners in the callbacks then you can't get away with a WeakRef because the signal needs to be alive at the time the event listeners are invoked
+
+[02:29:59.253] <Mathieu Hofman>
+Trying to dig into the requirements, it seems like a simple "make sure my dependent callbacks are called, even if the signal itself goes out of scope". It doesn't strictly require that the signal object itself be retained, just that its internal "aborted + callbacks state" survives it
+
+[02:31:27.068] <bakkot>
+The signal itself does need to be retained if any of the callbacks are event listeners, because the event listeners can observe the signal. But that's right in the absence of event listeners, I think.
+
+[02:32:37.354] <Mathieu Hofman>
+right, the event stuff creates a liveness barrier on its own. well technically if the event handler doesn't look at the event target the engine is free to collected the signal there too
+
+[02:33:56.492] <Mathieu Hofman>
+anyway, while Richard's suggestion isn't quite right, that's definitely the kind of stuff that can be written in userland with a combination of WeakRef/FinalizationRegistry and WeakMap.
+
+[02:35:28.211] <Mathieu Hofman>
+And the DOM GC constraint is a little too prescriptive for what it's trying to accomplish
+
+[02:38:09.665] <Richard Gibson>
+the requirement for event listeners is just strong references in those records corresponding with use of that machinery
+
+[02:41:39.716] <bakkot>
+How do you know when there is "use of that machinery" in userland? `EventTarget.prototype.addEventListener.call(yourThing)` does not give you anything you can hook
+
+[02:47:25.666] <Richard Gibson>
+that's just saying that EventTarget integration cannot be perfectly polyfilled, which seems like an issue independent of AbortSignal
+
+[02:51:24.760] <bakkot>
+The reason I brought up GC is to justify why I think `AbortSignal.any` needs to be be in the language. I guess it's true that we could leave it out and accept that you could do something complicated with WeakRefs and so on, as long as your platform also doesn't have EventListener? But I don't know why we would want to do that.
+
+[02:51:42.027] <bakkot>
+What is the thing you are asking for here?
+
+[02:52:38.141] <Richard Gibson>
+oh, I've been speaking from a specifier point of view. I agree that `AbortSignal.any` belongs.
+
+[02:53:01.895] <Mathieu Hofman>
+I'm wondering if the steps as currently specified in the PR, without any GC requirement are not sufficient. The spec does iterate the callbacks associated with a dependent signal, using an internal reference from the source signal to the dependent signal. It would be quite unreasonable to consider that lookup as "weak" such that the callbacks are not executed if the signal is not reachable by user code. On the flip side, this lookup does not cause the dependent signal object itself to be observed by user code, and especially if the signal has been marked as aborted / all callback are empty. To make it more obvious the dependent signal can be collected, I think it should be possibly to "remove" a dependent signal from all its SourceSignals's DependentSignals lists when running its abort steps.
+
+[02:55:03.106] <bakkot>
+The spec doesn't say anything about any of this except "make sure GC doesn't observably prevent any abort callbacks or event listeners from running" basically. Do you want it to say something else?
+
+[02:55:45.159] <Richard Gibson>
+no, that's good for me
+
+[02:57:48.701] <Mathieu Hofman>
+FYI my comment was about the over prescriptive requirement from DOM that the signal itself remains uncollected, and the following sentence in a note of the PR which reads like a requirement, but should probably be worded as a clarification of what is actually permitted:
+
+> If a signal can still be aborted, the implementation must preserve every observable effect of that abort
+
+[02:57:51.512] <bakkot>
+Yeah we could do that I think. IIRC some people have objected to adding steps that are unobservable just as a hint to engines but I personally am happy to give hints to engines (technically the draft spec already has an instance of such a thing in the `entry.[[Algorithm]] to empty`, though it's very minor)
+
+[02:58:39.617] <bakkot>
+>  a note of the PR which reads like a requirement, but should probably be worded as a clarification of what is actually permitted
+
+Well, it is in a NOTE, which is definitionally only a clarification. but I can try tweak the wording to make that clearer certainly.
+
+[02:58:47.621] <Mathieu Hofman>
+aka "must" in a note is a smell
+
+[03:00:40.391] <bakkot>
+not entirely sure how to word a note that is explaining an existing requirement without saying "must", but I'll see what I can come up with
+
+[03:00:46.598] <Mathieu Hofman>
+Yeah we kinda need "note steps" for these. An actual implementation will want to do it, but it's unobservable whether they do
+
+[03:01:25.626] <bakkot>
+Most actual implementations are probably going to just continue use the DOM algorithm and ignore all this stuff
+
+[03:01:56.019] <Mathieu Hofman>
+stating it as a fact? "aborting one of its sources must still invoke that callback" -> "aborting one of its sources still invokes that callback"
+
+[03:03:26.237] <bakkot>
+sgtm, will push in a sec
+
+[03:13:16.878] <bakkot>
+pushed
+
+[03:28:16.925] <bakkot>
+also did this: https://github.com/tc39/proposal-cancellation/pull/35/changes/5eaa281df97ef18c398057785725e6c5cfadfe17
+
+[03:28:41.860] <bakkot>
+(in both directions, since we might as well)
+
+[14:32:16.693] <James M Snell>
+Just want to confirm what time we're starting today.  (given the scheduling snafu yesterday)
+
+[15:13:08.647] <Chris de Almeida>
+16:00 UTC
+
+[15:15:07.101] <Chris de Almeida>
+btw, whoever suggested that we post times in UTC to avoid what happened, that would not have helped.  we originally had it for one timezone and then later switched the timezone.  we forgot to update it on the agenda itself, and then the agenda time got copied to the Reflector post.  if we had the UTC on there, it would have been the same problem -- one place would have said 16:00 and the other two would have had 15:00
+
+[16:07:58.272] <Caio Lima>
+Isn't Annex-B part of spec that new non-web implementations might choose not to implement? If so, keeping it legacy and removing form Annex-B would force new implementations to implement that to be spec compliant, but also recommend to not support its use. So why implement it in the first place? May this was the motivation to place on Annex-B (just a guess, I don't have history).
+
+[16:08:58.931] <Michael Ficarra>
+seriously, who uses *either* `substr` or `substring`? `slice` always
+
+[16:10:33.495] <nicolo-ribaudo>
+Counter-proposal: move `substring` to Annex B
+
+    [thread: 1 message, see threads/2026-12-01-01.txt]
+
+[16:10:47.611] <Chris de Almeida>
+wow... looking at my own code in our largest project, I am using mostly slice, substr, and substring .. in that order
+
+[16:11:46.783] <Chris de Almeida>
+although the last two only amount to a handful of instances
+
+[16:15:58.195] <Michael Ficarra>
+@jridgewell:matrix.org RTL languages, whose start is not on the left and whose end is not on the right
+
+[16:19:28.656] <Michael Ficarra>
+personally, I don't think we've made any progress unless we move it into the main body without a legacy marker
+
+[16:22:10.364] <Justin Ridgewell>
+I do agree `substr` is an absolutely awful name due to `substring`
+
+[16:22:26.198] <Justin Ridgewell>
+It is confusing, but it is also used in the wild.
+
+[16:24:45.292] <Richard Gibson>
+if we need to conserve legacy status for one of the three, `substring` is the best candidate
+
+[16:26:05.284] <nicolo-ribaudo>
+ljharb: .substr takes the length; .slice takes the end. It's not the same API shape.
+
+[16:26:28.837] <nicolo-ribaudo>
+It's .substring that kind of has the same API shape as .slice, except for how it does clamping
+
+[16:27:06.751] <Chris de Almeida>
+we should have known 30 mins would be insufficient for this topic  😄
+
+[16:27:39.317] <Michael Ficarra>
+seriously, anything Annex B related needs more than that
+
+[16:27:54.443] <nicolo-ribaudo>
+Omitting semicolons is not legacy!
+
+[16:28:16.848] <ljharb>
+it should be though
+
+    [thread: 2 messages, see threads/2026-12-01-02.txt]
+
+[16:28:59.137] <Michael Ficarra>
+unfortunately, we are only like 80-20 in agreement with that somehow
+
+[16:33:15.336] <ljharb>
+tbc anything in annex B already has normative optional and legacy and can be editorially inclined in the spec if it retains those labels. Consensus is only required to remove one of those labels.
+
+[16:35:58.475] <jmdyck>
+s/inclined/inlined/ ?
+
+[16:37:14.610] <Michael Ficarra>
+to be clear about the difference here, we were making it clear that json/text modules *without* a `type` attribute are okay, but a JSON module with `type: "text"` and a text module with `type: "json"` are *not* okay
+
+[16:37:41.644] <Michael Ficarra>
+which is what we *think* the intent was, but it wasn't exactly what the text said when it was agreed to for 2.7/3
+
+[16:38:18.826] <Michael Ficarra>
+so we wanted to make sure nobody objected to that
+
+[16:38:19.729] <nicolo-ribaudo>
+And this was just a clarification in the note for something already reuqired by the normative text right above
+
+[16:39:03.956] <nicolo-ribaudo>
+This is the normative text that the note refers to
+
+[16:56:09.497] <Ashley Claymore>
+guybedford: btw, agenda needs link to slides
+
+[16:57:37.372] <eemeli>
+Michael Ficarra: I've updated the `.substr` PR: https://github.com/tc39/ecma262/pull/4087
+
+[17:00:38.157] <Michael Ficarra>
+okay, so my understanding is "there's a lot of code that uses this, both web and non-web" is the motivation for making it non-optional, which requires moving it out of Annex B, but we still think it's gross and shouldn't be used by new code so we're going to continue marking it as legacy
+
+[17:00:45.149] <Michael Ficarra>
+is that also your understanding, @eemeli:mozilla.org?
+
+[17:01:50.556] <Michael Ficarra>
+the consequence of that would be that your editor still yells at you for doing it, which was one of your points of motivation
+
+[17:01:57.538] <eemeli>
+That's my understanding of what we can agree on. I personally would prefer it not to be considered legacy either, but I don't believe that's an opinion the committee is likely to reach.
+
+[17:02:46.682] <Chris de Almeida>
+"we still think it's gross" is really "we couldn't all agree that it wasn't gross"
+
+[17:02:54.725] <eemeli>
+Of the three functions, I think `.substring` is the one that ought to be left out, if any.
+
+[17:03:54.166] <eemeli>
+Yes, but it's pretty clear that there's sufficient opposition to make asking for it to be non-legacy to not be successful, so I'm happy to improve things at least a little bit.
+
+[17:03:58.032] <Michael Ficarra>
+We don't get to write that in the spec. We have a consensus opinion and the consensus atm is that it's gross.
+
+[17:04:19.615] <Chris de Almeida>
+I ... do not disagree
+
+[17:04:42.433] <Michael Ficarra>
+personally, I would mark both substring and substr as legacy, there's no reason not to use slice
+
+[17:04:48.114] <eemeli>
+I don't think we have a consensus for it being gross. We have a state of affairs that predates pretty much all of us.
+
+[17:04:55.256] <Chris de Almeida>
+I would support you
+
+[17:05:22.833] <eemeli>
+well, I had not considered that.
+
+[17:05:43.990] <Michael Ficarra>
+we also have committee consensus for PTCs 😉
+
+[17:05:45.527] <eemeli>
+I'd be fine also marking `.susbtring` as legacy.
+
+[17:08:08.703] <eemeli>
+The further change to the PR would be
+```
+
+--- i/spec.html
++++ w/spec.html
+@@ -36701,3 +36701,3 @@ THH:mm:ss.sss
+
+-      <emu-clause id="sec-string.prototype.substring" type="built-in function">
++      <emu-clause id="sec-string.prototype.substring" type="built-in function" legacy>
+         <h1>String.prototype.substring ( _start_, _end_ )</h1>
+```
+
+[17:08:10.248] <nicolo-ribaudo>
+Was waldemar's comment about value judgement only about substr vs substring, also also vs slice?
+
+[17:09:17.072] <eemeli>
+Tbh, having both `.substr` and `.substring` as legacy would be clearer, as we do have `.slice`.
+
+[17:10:30.333] <Michael Ficarra>
+I was on the queue to ask for that clarification, but we ran out of time 😞
+
+[17:10:55.765] <eemeli>
+Does this rub anyone up the wrong way? Should we actually consider this?
+
+[17:11:21.741] <Richard Gibson>
+immutable ArrayBuffer web integration start point: https://github.com/tc39/proposal-immutable-arraybuffer/issues/43
+
+[17:13:49.397] <Chris de Almeida>
+see also: Decorators
+
+[17:14:47.942] <bakkot>
+wasn't gonna say it
+
+[17:15:19.755] <dminor>
+We already have an implementation in SpiderMonkey, but it's not shippable if the web integration isn't done
+
+[17:15:54.852] <James M Snell>
+fwiw, I never said anything about forcing them to do anything. I'd want us to see about fixing the process on both sides so that things don't get blocked through inaction.
+
+[17:17:54.409] <Chris de Almeida>
+I'm not sure how we can fix that via our processes, but I will keep an open mind
+
+[17:40:27.163] <Michael Ficarra>
+I'm confused, is that Apple's position or just Anne's?
+
+[17:43:37.684] <Ashley Claymore>
+pre-point of order. I'll need to drop in a min and stop note taking. Planning on getting train over the break
+
+[17:45:44.408] <peetk>
+i gotchu
+
+[17:49:45.150] <nicolo-ribaudo>
+keith_miller this shows that most code that reads `.code` uses strings: https://github.com/search?q=%22.code+%3D%3D%3D%22+language%3AJavaScript&type=code&p=1
+
+[19:00:29.765] <Olivier Flückiger>
+Hmm, does zoom want a passcode for anybody else?
+
+[19:00:59.139] <Chris de Almeida>
+on the web yes
+
+[19:01:45.209] <Olivier Flückiger>
+ok, can we change that? I can't join...
+
+[19:01:53.655] <nicolo-ribaudo>
+It should be encoded in the URL. Use the original URL rather than reloading
+
+[19:02:02.483] <nicolo-ribaudo>
+The one from the form
+
+[19:02:17.263] <Chris de Almeida>
+the form will give the code as well but I will DM
+
+[19:02:56.496] <Olivier Flückiger>
+ok, weird. it worked the last two times when I reloaded the page
+
+[19:03:03.952] <Olivier Flückiger>
+and then suddenly stopped
+
+[19:03:09.471] <Olivier Flückiger>
+all good thanks
+
+[19:03:18.212] <Olivier Flückiger>
+I am now registered twice I guess :)
+
+[19:03:46.606] <chipmorningstar>
+You must be beside yourself with that.
+
+[19:06:45.243] <Mathieu Hofman>
+My trick is to go back to the history and find the "Google redirect" page the form sends you to first. That has the full link that can be reused
+
+[19:07:04.100] <Olivier Flückiger>
+Just need to make sure my identity is not observable.
+
+[19:12:01.444] <nicolo-ribaudo>
+I feel like we might want to do a temp check
+
+[19:13:54.533] <Michael Ficarra>
+💯 Nicolò, people who are looking for this are searching for `fma`
+
+[19:14:41.416] <Justin Ridgewell>
+Isn't product sum a Matrix function?
+
+[19:15:12.524] <nicolo-ribaudo>
+A number is just a very tiny matrix
+
+[19:17:56.861] <Michael Ficarra>
+also, the proposed name for WebAssembly (not final) is `fma`: https://github.com/WebAssembly/relaxed-simd/issues/27
+
+[19:18:46.680] <nicolo-ribaudo>
+Wow really nice temp checks with proper labels
+
+[19:18:52.735] <bakkot>
+I agree that it's not used much but in the places it _is_ used it can be used a lot
+
+[19:19:01.477] <bakkot>
+especially since we're not providing a vectorized version
+
+[19:32:51.110] <Michael Ficarra>
+"not as fast as something that is unfit for purpose" is not a demerit
+
+[19:33:08.884] <Michael Ficarra>
+why would we be comparing perf against `JSON.stringify` other than for curiosity?
+
+[19:35:45.637] <Richard Gibson>
+JSON.stringify often _is_ functionally correct, given relevant application-specific constraints. The speed comparison matters.
+
+[19:37:31.741] <Michael Ficarra>
+then compare against a version of Composites that is just as functionally correct, which will be more favourable for Composites
+
+[19:39:18.291] <Michael Ficarra>
+comparing against `json-stable-stringify` would be ~fair
+
+[19:39:26.066] <mgaudet>
+We're getting perilously close to [revisiting value types](https://github.com/tschneidereit/typed-objects-explainer/blob/master/valuetypes.md#the-valuetype-meta-type-definition). Which... I _personally_ am not uninterested in but there's a _long_ history of (personal blog post in drafting...) 
+
+[20:08:42.682] <Michael Ficarra>
+> it's JavaScript, everything's full of cliffs
+THANK YOU! YES!
+
+[20:09:03.316] <Michael Ficarra>
+we're being so weird about perf here
+
+[20:23:26.252] <Richard Gibson>
+did something just change with transcription? It's suddenly very heavy on em-dashes
+
+[20:24:00.109] <bakkot>
+no but it's probably kind of an LLM and therefore tends to keep doing anything that it has just started doing
+
+[20:24:55.940] <bakkot>
+I think they're actually an improvement over having all the same words but without emdashes for stutters, which is what it was before
+
+[20:25:06.530] <bakkot>
+(well, maybe)
+
+[20:25:25.669] <Richard Gibson>
+I agree, it's still flawed but overall better
+
+[20:25:35.693] <Richard Gibson>
+just weird that we got into this mode mid-stream
+
+[20:25:49.582] <nicolo-ribaudo>
+It varies a lot by speaker
+
+[20:26:07.708] <nicolo-ribaudo>
+But yeah both Ashley and James are full of dashes
+
+[20:30:26.076] <Michael Ficarra>
+I feel like the transcription has been worse this meeting than in the recent couple of meetings
+
+[20:30:42.961] <Michael Ficarra>
+especially for non-native speakers
+
+[20:32:58.637] <ljharb>
+i would fully support marking that legacy, ftr, it also sucks
+
+[20:33:19.380] <bakkot>
+hm, there is a new STT model from the provider, but it claims it's not supposed to automatically switch over until December 15
+
+[20:33:53.980] <bakkot>
+so it should be the same as at least the last two meetings
+
+[20:34:18.917] <bakkot>
+I could explicitly switch it over to the new model to see if it's better tomorrow, if we think it's worth running the experiment
+
+[20:37:38.942] <Michael Ficarra>
+oh my, em dashes everywhere!
+
+[20:38:14.611] <Michael Ficarra>
+okay, it was not like this yesterday or even this morning, what is going on?
+
+[20:38:19.635] <waldemar>
+— — — — — — —
+
+[20:38:35.532] <bakkot>
+oh, the other problem here is that I have a regex that replaces like `the the` and it's not triggering when there's emdashes, I can probably fix that specific thing
+
+[20:39:22.784] <waldemar>
+Transcription AIs are evolving very quickly now.
+
+[20:40:46.951] <Richard Gibson>
+it literally happened inside a single agenda topic
+
+[20:41:27.243] <bakkot>
+ok I cannot fix it because the fscking remote desktop software is too garbage, sorry
+
+[20:41:34.969] <mgaudet>
+Wow. I'll try helping to clean up a bit too 
+
+[20:43:20.197] <rbuckton>
+It's technically feasible to support userland generators via a wrapper, i.e. `new Iterator.Transferable(myIterator)`, which would delegate `next`/`return`/`throw` until `.transfer()` is invoked.
+
+[20:47:09.571] <Michael Ficarra>
+lol yeah might as well put it on `Object.prototype`, it's just as unenforceable
+
+[20:48:12.324] <rbuckton>
+Or, if only built-in iterators supported it, you could just do `Iterator.from(myIter)` to gain support.
+
+[20:51:44.518] <Michael Ficarra>
+again, that's the author opting in
+
+[20:51:56.089] <Michael Ficarra>
+there's a thousand ways we could allow the author to opt in
+
+[20:52:14.874] <rbuckton>
+Yeah. The only way I think this could work for user-defined iterators is to opt-in.
+
+[20:52:52.692] <Richard Gibson>
+I see **HE Shi-Jun** on the queue... is that Hax (JHX)?
+
+[20:55:30.954] <Mathieu Hofman>
+Only if you trust that no-one kept the myIterator or whatever custom data backing it has
+
+[20:57:36.058] <ljharb>
+btw, i wasn't here during the CoC update, but regarding the discourse, i've started autoblocking link patterns that the spammers are using. thanks to everyone who's been flagging posts as spam as well, that helps
+
+[20:57:47.422] <Mathieu Hofman>
+It's all variations of "I pinky swear no one else has agency over the data being iterated"
+
+[20:59:42.709] <Michael Ficarra>
+@mhofman:matrix.org to me, it necessarily requires author opt-in, in which case the author can just use typical encapsulation mechanisms to achieve this goal
+
+[20:59:53.091] <Michael Ficarra>
+a `transfer` on `Iterator.prototype` doesn't help that
+
+[21:02:32.522] <Olivier Flückiger>
+I am not sure if we did the proposal any good by advancing it in the current state with a half open queue. I am pretty sure anything that involves invalidating iterator state post-hoc will be blocked by implementers at stage 2. Detaching array buffers is such a nightmare to implement, I do not wanna repeat it.
+
+[21:02:44.535] <Mathieu Hofman>
+Right, you basically have to trust/known the source implements transfer, and be able to request the transfer from the source through a trusted channel to the source. The AB equivalent is that user code knows by spec AB implements transfer truthfully (by invalidating/detaching other instances), and I can request the transfer through a trusted `ArrayBuffer.prototype.transfer()`
+
+[21:03:04.572] <Chris de Almeida>
+forwarding you an email.  I have no idea if it's genuine (e.g. they aren't themselves a spammer) but they did go through the trouble to write that email
+
+[21:03:18.276] <Mathieu Hofman>
+All that works because AB encapsulates the backing buffer
+
+[21:04:58.546] <Olivier Flückiger>
+Yeah, 10 spec bugs and 100 implementation bugs later it mostly does
+
+[21:05:59.006] <Michael Ficarra>
+welp, I look forward to the Stage 2 presentation if that day ever comes
+
+[21:06:04.624] <Michael Ficarra>
+I will either be very impressed or very smug
+
+[21:07:00.206] <iain>
+Another point to note is that ArrayBuffer transfer, while complicated, happens in one place, while it seems likely that each builtin iterator will require its own work to support transfer.
+
+[21:07:26.232] <iain>
+("happens in one place" overstates it, but you get what I mean)
+
+[21:12:54.041] <Mathieu Hofman>
+My anticipation is:
+- each "class" that wants to support transfer semantics needs to implement it itself, with ad-hoc usage. There is nothing the language itself provides to help with this.
+- we come up with some generic move solution, that relevant language and platform objects implement, and that somehow can be opted-in by user defined types (possibly based on some transfer/invalidation of private fields?)
+
+[21:17:16.272] <Mathieu Hofman>
+But even for the latter one, as the consumer you'd still want to identify the class implementing transfer semantics, so I really don't see how it's fundamentally different than the former.
+
+[21:21:11.536] <James M Snell>
+I think for intrinsic iterables it's pretty straightforward. For user-implemented ones, the best approach I can see is that it would, at best, be a cooperative protocol... but the iterable protocol already *is* cooperative so maybe that's fine.
+
+[21:22:07.732] <Mathieu Hofman>
+iterables or iterators ?
+
+[21:22:15.231] <James M Snell>
+iterables, sorry
+
+[21:22:57.928] <James M Snell>
+maybe iterators... sorry, distracted doing three things at once. The iterator itself is what is transfered (the object with `next()`, `return()`, etc)
+
+[21:25:03.451] <Mathieu Hofman>
+the iterator is a step removed from the iterable source. I'm worried, asking the iterator unless you involve the source (or some trusted iterator base) is not going to give proper assurances
+
+[21:25:54.422] <Mathieu Hofman>
+at the end of the day, any polymorphic dispatch to the object cannot be trusted to perform an actual transfer
+
+[21:27:13.120] <James M Snell>
+the iterator protocol is already cooperative.  next(), return(), even `Symbol.iterator`, already have similar lack of assurances. Maybe "transfer" is just the wrong name as it implies an assurance of exclusivity. Maybe there's a better name?
+
+[21:28:23.537] <Mathieu Hofman>
+Aka you can trust `TrustedThing.transfer(foo)` if `TrustedThing` guarantees it recognizes `foo` and can perform genuine transfer operations on it.
+
+[21:28:56.827] <Mathieu Hofman>
+Then it's as I implied, mostly a documentation step?
+
+[21:30:01.002] <James M Snell>
+that or... it's an extension of the iterable protocol
+
+[21:35:54.325] <James M Snell>
+that is... add `transfer()` (or `move()`) to table 80... "may also implement"....
+
+`"transfer" (or "move") .. a function that returns an iterator object ... the returned object must conform to the iterator object interface. invoking this method notifies the iterator object that the caller wishes to take ownership of the iterator's state..."  ... only as much a guarantee as the existing protocol provides
+
+[21:39:30.122] <Mathieu Hofman>
+yeah I'm just worried consumers would take this as face value and assume they really have full ownership
+
+[21:40:40.457] <bakkot>
+yeah I don't really see how "it's an error to pass this something that doesn't correctly implement the transfer method" is much of an improvement over "it's an error to pass this something and then continue consuming it elsewhere"
+
+[21:52:11.011] <James M Snell>
+I think the difference comes down to who owns the burden. In the current code:
+
+```
+function* gen() { yield 1; yield 2; }
+const g = gen();
+const rs = ReadableStream.from(g);
+```
+
+The burden for doing the right thing falls on whomever holds a reference to `g`.
+
+Under the proposal...
+
+```
+const g = gen();
+const rs = ReadableStream.from(g.transfer());
+```
+
+The burden falls on the implementation of `ReadableStream.from()` and whomever implemented the iterator to do the right thing.
+
+as someone who is more on the side of the implementor of `ReadableStream.from()` and the iterator, I'd prefer the burden to fall on me than whomever is using it.
+
+But by itself, I admit that's not super strong
+
+
+2026-12-02
+[15:02:57.366] <eemeli>
+Could the order of my two items in today's first session be flipped around? If we get through Trim Specific Characters in less than its allocated 30 mins, I'd love to be able to use that time for the Un-Annex-B String.prototype.substr continuation.
+
+[16:06:35.986] <Rob Palmer>
+Please share a link to spec.html slides for the notes
+
+[16:07:08.987] <James M Snell>
+for some context, for those who don't know, Dan Carney (currently presenting) is new to the committee but he's been a core contributor to v8 for quite some time... so this this coming from the pov of an engine implementer. And yeah, I'll get a link to the slides
+
+[16:08:35.666] <James M Snell>
+Slides: https://drcarney66.github.io/ecma-formal/slides.html#1
+
+Link also added to notes
+
+[16:10:22.232] <Chris de Almeida>
+please add a link to the slides to the agenda md as well  🙏
+
+[16:17:33.907] <Michael Ficarra>
+is this the esmeta double debugger or something else?
+
+[16:17:43.181] <Michael Ficarra>
+because it looks basically identical to the esmeta debugger
+
+[16:17:48.393] <Chris de Almeida>
+I think it's basically that, but different
+
+[16:17:56.523] <Chris de Almeida>
+sort of why I am on the queue re: prior art
+
+[16:18:22.449] <nicolo-ribaudo>
+esmeta must have been in the training set :)
+
+[16:18:43.673] <bakkot>
+the lean formalization is much more interesting to me than the executable part
+
+[16:18:59.365] <Chris de Almeida>
+funny, but also more likely than not!
+
+[16:19:29.647] <Michael Ficarra>
+@bakkot:matrix.org I think that's pretty much just generated by SpecTec, it's the SpecTec that he's generating with Claude
+
+[16:23:34.716] <Chris de Almeida>
+> SpecTec that he's generating with Claude
+
+is it?
+
+[16:23:59.559] <bakkot>
+he described both as generated
+
+[16:26:35.532] <Chris de Almeida>
+ok I am confused about tooling vs output
+
+[16:27:12.731] <jmdyck>
+my guess is Claude handles spec.html -> spectec, and some rust code handles spectec -> lean
+
+[16:27:21.323] <bakkot>
+also I would like to see this applied to the user code annotation, though unfortunately that's mostly inferred by ecmarkup, not in the code. could just translate that algorithm from ecmarkup though. (or maybe have it have a mode where it marks up the spec, maybe.)
+
+[16:27:28.386] <Chris de Almeida>
+https://github.com/drcarney66/ecma-formal
+
+[16:30:43.332] <Michael Ficarra>
+I can confirm all of these claims that DCY is making about esmeta
+
+[16:31:31.360] <Michael Ficarra>
+they almost certainly would have done it this way if they were starting today, it's not as powerful, it's not as high of an assurance, and it's missing large parts of the spec
+
+[16:48:24.919] <bakkot>
+https://github.com/Wasm-DSL/spectec/tree/main/spectec
+
+[16:48:26.366] <bakkot>
+(I believe)
+
+[16:51:07.245] <Michael Ficarra>
+my editorial prerogative of making the spec better for machine consumers is finally paying off 😎
+
+[16:51:34.995] <eemeli>
+it's interesting and possibly relevant that there's some current discussion ongoing at WHATWG considering using Lean as an alternative basis for the HTML spec.
+
+[16:53:24.064] <nicolo-ribaudo>
+Ah Microsoft Word, the well-known machine readable format
+
+[16:53:39.721] <jmdyck>
+there's a wide spectrum of what constitutes "machine-readable"
+
+[16:54:18.566] <Aki>
+https://www.iso.org/schema/isosts/
+
+[16:55:25.662] <Aki>
+oh wait that's an old link
+
+[16:55:29.756] <Aki>
+ignore that
+
+[16:56:08.910] <bakkot>
+yeah although the machines consumers have been getting better at reading much faster than the spec has been getting more readable
+
+[16:56:29.573] <Michael Ficarra>
+meeting in the middle is fine by me
+
+[16:56:46.556] <Aki>
+The ISO coding guidelines ed 2.1 link is a [PDF](https://www.iso.org/resources/publicly-available-resources.html?t=58CnU-y1rVMyC-UTUHgixxentBWcpGAM1p4bVFoCf2ViDI5ln27UASlBnEVv2kVJ&view=documents#section-isodocuments-top) 
+
+[16:56:50.854] <bakkot>
+(also credit to jmdyck for carrying that effort for much longer than the editors have)
+
+[16:58:36.798] <nicolo-ribaudo>
+Meeting ended by host?
+
+[16:58:39.759] <bakkot>
+um
+
+[16:58:46.389] <Chris de Almeida>
+yeah... Rob left and clicked the wrong button
+
+[16:58:46.871] <Justin Ridgewell>
+Lol
+
+[16:59:02.903] <eemeli>
+Guess we're done then?
+
+[16:59:13.573] <nicolo-ribaudo>
+Am I being censored?
+
+[16:59:18.252] <Chris de Almeida>
+calling him...
+
+[16:59:35.936] <Chris de Almeida>
+he is returning
+
+[16:59:36.744] <Justin Ridgewell>
+We can just rejoin
+
+[16:59:41.426] <Olivier Flückiger>
+it's up again
+
+[16:59:43.816] <Justin Ridgewell>
+We don't need him
+
+[17:00:00.293] <eemeli>
+Re-joining seems to be the fix.
+
+[17:00:11.982] <Rob Palmer>
+Meeting restarted. Apologies all!
+
+[17:02:14.094] <mgaudet>
+(I did literally the same thing last week -- it's a dangerous button that leave one :P) 
+
+[17:20:18.389] <sffc>
+TCQ keeps crashing for me (turning into a black screen). Here is the error from the web inspector
+
+Uncaught Error: Minified React error #185; visit https://react.dev/errors/185 for the full message or use the non-minified dev environment for full errors and additional helpful warnings.
+    at hi (react-CQEYGgFt.js:8:27494)
+    at pi (react-CQEYGgFt.js:8:27067)
+    at Yo (react-CQEYGgFt.js:8:52193)
+    at Ko (react-CQEYGgFt.js:8:52022)
+    at Gc (react-CQEYGgFt.js:8:91670)
+    at Ol (react-CQEYGgFt.js:8:106759)
+    at Dl (react-CQEYGgFt.js:8:106643)
+    at Ol (react-CQEYGgFt.js:8:107523)
+    at Dl (react-CQEYGgFt.js:8:106643)
+    at Ol (react-CQEYGgFt.js:8:107523)
+
+[17:23:13.354] <bakkot>
+> it's not going to use the dollar anchor to know that it will it can search from right to left. It will just search linearly across the entire string
+
+is this actually true? for fixed-length regexes? I kind of assumed that would be optimized
+
+[17:24:19.006] <Chris de Almeida>
+this smells like an extension interfering
+
+[17:25:46.519] <bakkot>
+probably Michael Ficarra should turn off minification though, that's not really valuable here
+
+[17:27:17.990] <Michael Ficarra>
+@bakkot:matrix.org but my bandwidth bill!
+
+[17:27:52.833] <bakkot>
+... where actually is it hosted, now that you mention it?
+
+[17:28:10.103] <Michael Ficarra>
+GCP
+
+[17:28:41.335] <Michael Ficarra>
+(it costs on the order of $0.10 per meeting to run nowadays)
+
+[17:29:02.084] <bakkot>
+I strongly suspect you could fit this on cloudflare's free tier, not to sound like a shill
+
+[17:29:29.448] <nicolo-ribaudo>
+(< TDZ?)
+
+[17:29:33.870] <Michael Ficarra>
+"I want a Unicode text trim, but I don't want it to change" sounds incoherent to me
+
+[17:29:58.437] <Michael Ficarra>
+if you reach for a text operation, you want it follow Unicode updates
+
+[17:32:20.204] <nicolo-ribaudo>
+Stage 2 feedback before asking for Stage 1 happens when the slides already show a fully concrete solution before Stage 1 :)
+
+[17:33:02.371] <Chris de Almeida>
+it sort of...  always happens?  the main thing is to not get too bogged down in later-stage things when time is constrained
+
+[17:40:12.785] <Michael Ficarra>
+great self-management of the queue here by EAO, I love to see it
+
+[17:44:24.120] <Chris de Almeida>
+makes our job easier as well 🙂 
+
+[17:46:54.072] <Michael Ficarra>
+woooooow we live in different worlds
+
+[17:47:12.817] <Michael Ficarra>
+I forgot that substr/substring existed until the agenda item was added
+
+[17:47:58.622] <Chris de Almeida>
+new <slice|substring|substr> who dis
+
+[17:54:34.168] <bakkot>
+you can pry `.blink` from my cold dead hands
+
+[17:54:43.713] <bakkot>
+more seriously, actually removing those would genuinely break a lot of sites, I am confident
+
+[17:54:44.902] <Michael Ficarra>
+maybe if a W3C spec started documenting the String.prototype HTML methods from Annex B, we could drop them from our spec
+
+[17:54:51.178] <Michael Ficarra>
+but they have to be documented *somewhere*
+
+[17:55:11.747] <Michael Ficarra>
+I don't think anyone is suggesting removing them from browsers, just our spec
+
+[17:55:36.854] <nicolo-ribaudo>
+Oh I like this, making it somebody else's problem
+
+[17:55:59.221] <bakkot>
+EAO: So the flip side of this is that do we really need to keep in Annex B all of the specifications for what happens when you call the HTML padding functions in. When I was looking into this their usage rates overall seemed minuscule. So it feels to me I don't know if we've ever done this. But to possibly actually do the thing that MDN for example threatens that we might do and consider removing the specification from even Annex B.
+
+
+[17:56:05.312] <Michael Ficarra>
+somebody else's *authority*
+
+[17:56:19.978] <bakkot>
+oh, I misunderstood
+
+[17:56:33.787] <bakkot>
+I thought the suggestion was to drop them from the spec and also browsers, since the usage is minimal
+
+[17:56:42.843] <bakkot>
+if they're not being dropped by browsers it doesn't really matter what spec they're in or what usage is
+
+[17:56:44.608] <nicolo-ribaudo>
+I understood the same
+
+[17:57:26.191] <Michael Ficarra>
+I also could have been mistaken, but actually removing them from browsers seems so unrealistic that my brain didn't allow me to understand the proposal in that way
+
+[18:00:15.270] <Richard Gibson>
+if we manage to incorporate Annex B _syntax_ into the main spec, I'd love to spin out the additional properties it defines into a new spec, so ECMA-262 is ECMAScript, ECMA-402 is ECMAScript Internationalization, and ECMA-600 or whatever is ECMAScript Legacy Web Browser Features
+
+[18:01:49.120] <Aki>
+move quickly enough and it's ECMA-437
+
+[18:05:59.577] <bakkot>
+I think `escape` and `unescape` are good candidates to move into the main spec and make non-optional, much as I loathe them
+
+[18:06:47.307] <Richard Gibson>
+yeah, also missing only from engine262
+
+[18:08:21.262] <bakkot>
+probably also `trimStart` and `trimEnd`, unfortunately, per 70k github matches https://github.com/search?q=%28lang%3Ajs+OR+lang%3Ats%29+%28%22.trimLeft%28%22+OR+%22.trimRight%28%22%29&type=code
+
+[18:08:55.633] <bakkot>
+that leaves us with the string HTML-construction methods, `Date.prototype.{getYear,setYear,toGMTString}`, and `RegExp.prototype.compile`
+
+[18:09:11.215] <bakkot>
+I don't think it would be worth maintaining a separate document just for those
+
+[18:10:11.741] <Richard Gibson>
+I think the "maintenance" would be less even than ECMA-404
+
+[18:10:39.857] <bakkot>
+we touch it not-infrequently for editorial conventions
+
+[18:11:09.347] <bakkot>
+and would need to ensure AOs referred to it are kept up to date, etc
+
+[18:12:51.937] <Richard Gibson>
+it wasn't even ecmarkup until a year ago, and since then has been changed twice: https://github.com/tc39/ecma404/commits/main/
+
+[18:13:10.651] <bakkot>
+sorry, I meant we touch _annex B_ not infrequently
+
+[18:21:58.764] <ljharb>
+trimStart and trimEnd aren't in annex b i think? trimLeft/trimRight may be
+
+[18:22:12.373] <bakkot>
+sorry, yes, those are what I meant
+
+[18:22:16.436] <bakkot>
+that's what the github search is
+
+[18:59:07.992] <Rob Palmer>
+We begin in one minute!
+
+[19:15:30.906] <ljharb>
+i don't see a temp check ftr
+
+[19:16:00.630] <Aki>
+ljharb: not doing a TCQ temp check
+
+[19:16:06.596] <ljharb>
+ah k
+
+[19:16:10.313] <Aki>
+this is a generic "please speak up"
+
+[19:21:10.016] <Chris de Almeida>
+we've had THIRTEEN unique note helpers at this meeting so far.  seems like a record, but regardless, strong work.  
+
+can we get to 15?  20?   🤔🤔🤔
+
+[19:35:18.310] <bakkot>
+re: garbage for iterator protocol, https://bugzilla.mozilla.org/show_bug.cgi?id=2085932
+
+[20:11:33.369] <chipmorningstar>
+Count leading zeros on a bigint could be very fast, since the value is always +∞
+
+[20:12:02.257] <James M Snell>
+just kind of curious while we're on the topic... would a `BitSet` container type be worthwhile...
+
+```
+const bs = new BitSet(...);
+bs[0] = true;
+bs[1] = false;
+console.log(bs.count);  // 1   (essentially popcount)
+console.log(bs.byteLength); // 1
+```
+
+[20:12:37.978] <bakkot>
+https://matrixlogs.bakkot.com/TC39_Delegates/2023-11-27#L179
+
+[20:12:41.596] <bakkot>
+https://matrixlogs.bakkot.com/TC39_Delegates/2025-02-21#L143
+
+[20:14:19.795] <James M Snell>
+so the answer is possibly yes... at least, there'd be some support
+
+[20:19:00.290] <bakkot>
+Yeah; I'd be kind of tempted to do it as a TA-like wrapper of an ArrayBuffer? but maybe the idea would horrify engines. Also we'd need some sort of `.equals()` for that to work
+
+[20:19:02.402] <bakkot>
+which you were gonna do anyway
+
+[20:21:37.532] <jschoi>
+In the past, I saw some appetite from engine people like Shu for other efficient basic containers too. In particular, queues and stacks, since JS arrays try to do both and their implementations are cursed.
+
+[20:22:56.241] <James M Snell>
+yeah, `ArrayBuffer` back definitely. I wouldn't make it a TA, but easily backed by an `ArrayBuffer`
+
+[20:23:02.244] <rbuckton>
+I was thinking the same thing. We would definitely need the ability to set more than 32 bits
+
+[20:23:22.227] <Justin Ridgewell>
+`x >>> 0`, I think
+
+[20:26:56.823] <James M Snell>
+yep... (side note, I need to come back to my TA findWithin and concat proposals... but I also very much want compare/equals)
+
+[20:27:20.560] <bakkot>
+I am personally much more excited about equals than those ones although they are also good
+
+[20:27:35.701] <bakkot>
+equals has the annoying question of what to do about float TAs, my solution to which is, don't put it on float TAs
+
+[20:28:36.694] <peetk>
+why on earth would we coerce non-numbers. why are we even talking about this
+
+[20:28:47.282] <ljharb>
+historical baggage
+
+[20:28:47.875] <bakkot>
+we are about to agree to coercing non-numbers
+
+[20:29:01.897] <peetk>
+feels crazy to me
+
+[20:29:34.731] <James M Snell>
+this makes me sad but I can't strongly defend it
+
+[20:30:23.619] <bakkot>
+I'm sad about it but I don't even disagree with the decision
+
+[20:30:54.939] <ljharb>
+ftr i'd be happy to make a proposal to audit all math methods - or even ALL methods - and try to make a sweeping change all at once to reduce the amount of coercion in legacy methods, if browsers are willing to try it in a general sense
+
+[20:31:58.160] <bakkot>
+it's probably not worth doing in all methods but I bet you could get buy-in for doing it in TA/Atomics methods specifically since that set of coercions very regularly causes engine exploits
+
+[20:32:29.018] <bakkot>
+not worth doing in the sense that too much stuff depends on it and we don't have a good way to identify which we could get away with
+
+[20:42:33.684] <ljharb>
+so, Math + TA + Atomics, is your suggestion?
+
+[20:43:36.252] <rbuckton>
+Mathieu Hofman: It's technically feasible to do that today if you create a new `AbortSignal` and overwrite it's `[[Prototype]]`.
+
+[20:43:56.454] <rbuckton>
+However, it's still reachable via `EventTarget.addEventListener.call`
+
+[20:46:47.699] <waldemar>
+If that's web-compatible, that would be a good thing to do. My worry is that it's probably not web-compatible, and if it's not web-compatible then it would not be worth the breakage. It is worth doing on TA/atomics.
+
+[20:48:34.179] <Mathieu Hofman>
+You'd also have to create a new `AbortSignal` to somehow hide the original `AbortSignal.prototype` too. An denying access to `EventTarget.prototype` is kinda a losing battle
+
+[20:50:53.077] <ljharb>
+totally agree it wouldn't be worth breakage; basically any method that caused problems would have to be removed from the proposal
+
+[20:57:19.668] <waldemar>
+For TA/atomics, throwing on non-Number/BigInt inputs would be good.
+Throwing on numeric inputs out of range of the type would be really bad. You want to be able to store -1 into an unsigned byte. That's what happens, for example, if you do an atomic decrement of an unsigned byte that has the value 0.
+
+[20:57:52.254] <waldemar>
+It get the value 0xFF, which is correct. We need to keep that behavior.
+
+[21:27:58.263] <ljharb>
+that makes perfect sense, and imo isn't really "coercion" in the sense the new policy means anyways - it's normalizing the domain of numerics
+
+[21:28:05.499] <ljharb>
+i'll put something together for the next plenary
+
+[21:30:09.916] <bakkot>
+somewhat less clear that `uint8array[0] = NaN` should write 0, but I agree the important part is the coercion from other types
+
+[21:40:40.061] <bakkot>
+you can _sort_ of get what you want by eagerly adding your own capturing listener that calls stopImmediatePropagation and re-dispatches on the next tick, but
+- if someone has passed your signal to `.any`, events on the resulting signal still fire eagerly
+- the event will not appear as trusted to the other listeners
+
+first thing seems very hard to avoid.
+
+[21:40:46.742] <bakkot>
+https://gist.github.com/bakkot/90e5796550ef0bb9ef7a6de7b6dcb7d3
+
+[21:56:31.506] <Richard Gibson>
+I don't want TAs to stop coercing; strings are conveniently accepted by both number- and bigint-based types that respectively reject bigints and numbers
+
+[22:37:35.072] <bakkot>
+the main thing I care about is `new Uint8Array(new ArrayBuffer(10), { valueOf: () => { console.log('hi!'); return 2 } })` not the `x[a] = b` syntax
+
+[22:37:54.877] <bakkot>
+presumably you are OK with that case not coercing?
+
+[22:39:16.853] <Richard Gibson>
+yes, I can't think of any appropriate use case for that
+
+[22:40:41.779] <Richard Gibson>
+but it's also extremely common all across ECMAScript functions, so cleaning up just a few corners seems basically pointless
+
+[22:41:34.135] <bakkot>
+the reason to care about it for TA/ABs and Atomics specifically is that coercion in those APIs very regularly causes engine exploits, which is not true of most of the other APIs that do coercion
+
+[22:44:09.000] <Richard Gibson>
+`x[a] = b` is more relevant to those exploits than constructor argument handling, which completes before getting to sensitive steps
+
+[22:45:14.334] <bakkot>
+sorry, constructor was just an example, I meant to include e.g. .subarray, copyWithin, etc
+
+[22:45:41.094] <bakkot>
+https://bugzilla.mozilla.org/show_bug.cgi?id=982974
+
+[22:45:43.132] <bakkot>
+https://bugzilla.mozilla.org/show_bug.cgi?id=1326521
+
+[22:46:10.567] <Richard Gibson>
+but if the concern is exploits, then the important aspect is not running user code, which is a weaker position than "no coercion". In particular, rejecting non-primitives while still allowing booleans/strings/etc. would satisfy it.
+
+[22:46:15.708] <bakkot>
+https://blog.kiprey.io/2021/03/CVE-2018-16065/ is in `BigInt64Array.of` even
+
+[22:46:45.951] <Richard Gibson>
+yeah, I still care about string→{number,bigint} coercion there
+
+[22:47:02.547] <bakkot>
+just rejecting non-primitives is the main part I care about yes
+
+[22:47:10.927] <bakkot>
+would be nice to get that in `x[a] = b` too
+
+[22:47:21.046] <Richard Gibson>
+agreed
+
+
+2026-12-03
+[06:08:08.085] <Mathieu Hofman>
+you're right, unless the custom signal can control propagation of the callbacks to dependents I don't see how that could work. That points at callback sync/async needing to be a built-in trait of the signal or controller, not something that can be patched on top. which also means supporting custom abort signals has less motivation
+
+[07:14:58.740] <ljharb>
+you can just stick a `+` in front tho, no?
+
+[13:53:37.240] <Richard Gibson>
+no, unary plus of a string is always a number and never alters a number or bigint
+
+[15:34:05.278] <Chengzhong Wu>
+The JavaScript Security topic is the only topic today, are people still interested to have a TC39 plenary meeting today?
+
+[15:36:37.344] <James M Snell>
+Without much context on what the topic covers that's hard to say
+
+[15:37:16.450] <James M Snell>
+Is there a specific set of decisions to make? Is it just a general open ended discussion? Etc
+
+[15:44:29.748] <Ashley Claymore>
+Based on my understanding of the topic, no decisions apart from potentially adding an editorial note recommending how an implementation is done. Similar to the note in https://tc39.es/ecma262/#sec-function-properties-of-the-math-object 
+
+[15:51:48.562] <James M Snell>
+Hmm ok. Is it something that could be decided async here if the slides are made available? 
+
+[15:57:52.077] <Ashley Claymore>
+I suspect so, but I don't know which details Chengzhong Wu is comfortable sharing. He may want to trim the slides before sharing publicly
+
+[16:00:12.296] <Chengzhong Wu>
+yeah, it's not normative changes or any new proposals.
+
+[16:02:22.760] <eemeli>
+Looks like we're 19 people on the call, so something like a meeting is happening...
+
+[16:02:32.868] <James M Snell>
+understood
+
+[16:02:35.968] <James M Snell>
+will jump on
+
+[16:05:15.547] <Chris de Almeida>
+we should not discuss here at this point, as this is very public
+
+[16:20:08.345] <eemeli>
+Should TCQ queue items be obscure for this one, or do we trust it sufficiently?
+
+[16:22:07.709] <Ashley Claymore>
+as long as no one posts the link to TCQ I think it's fine
+
+[16:22:48.427] <Chris de Almeida>
+depends on how much you trust Michael Ficarra 
+
+[16:23:25.972] <Michael Ficarra>
+it'd be pretty hard to guess the TCQ link if you weren't given it
+
+[16:26:01.650] <Michael Ficarra>
+it's like 1 in 15 million per guess, which is good enough for this purpose I think
+
+[16:27:09.356] <Chris de Almeida>
+how can we be certain that the TCQ you deploy is the same TCQ in GH?  you could be exfiltrating the data ANYWHERE  🤔🤔🤔
+
+[16:28:03.985] <Michael Ficarra>
+I'm also in the meeting, I could just screenshot it lol
+
+[16:31:27.882] <Chris de Almeida>
+the irony
+
+[16:36:27.034] <Michael Ficarra>
+I vote we move NRO's topic up since he has to leave
+
+[16:51:20.000] <Justin Ridgewell>
+https://nodejs.org/en/blog/vulnerability/march-2026-hashdos
+
+[17:29:02.823] <Aki>
+VOLUNTEER! DO IT! it's fun 😄
+
+
+2026-12-08
+[14:34:15.565] <nicolo-ribaudo>
+Why is the June 2027 TC39 meeting scheduled to be Tue-Fri and not Mon-Thu?
+
+[14:38:57.005] <nicolo-ribaudo>
+Ok figured it out thanks to https://nationaltoday.com/may-31/, I will assume it's because of the US National Speak in Complete Sentences Day, or the internayional World Parrot Day
+
+[15:02:40.979] <Chris de Almeida>
+Monday is Memorial Day in the US
+
+[20:18:00.670] <Rob Palmer>
+Let's not downplay the parrot.
+
+[20:20:16.410] <jmdyck>
+(especially if the parrot is speaking in complete sentences)
+
+
+2026-12-14
+[11:08:12.805] <Aki>
+REMINDER TO REVIEW NOTES AND GET YOUR SUMMARIES AND CONCLUSIONS IN.
+
+Deadline is Wednesday.
+
+[15:34:05.251] <nicolo-ribaudo>
+I'm a bit confused by the spec for async generators. What is _previousContext_ in https://tc39.es/ecma262/#sec-asyncgeneratoryield? Is it the context of the caller of .next()? If yes, why do we create the iterator result object in that context? If not, how does its realm differ from the realm of _genContext_?
+
+[15:47:46.175] <nicolo-ribaudo>
+I _think_ it's the context pushed for the onFulfilled callback passed to the PerformPromiseThen of the implicit await that happens when doing `yield`, meaning that its realm is the generator's realm 🤔
+
+[15:53:13.521] <nicolo-ribaudo>
+Maybe the goal is to create the object in the realm of `.next()` rather than in the generator realm?
+
+[17:02:45.474] <nicolo-ribaudo>
+After some more reading, I'm pretty sure this is correct
+
+[17:03:11.996] <nicolo-ribaudo>
+And there is a wide variety of implementations with regards to this :)
+
+[17:04:10.741] <bakkot>
+yes, that is the reason, and it's only there because I didn't want to add a normative change in https://github.com/tc39/ecma262/pull/2413
+
+[17:04:19.642] <bakkot>
+I agree it's silly
+
+[17:04:36.246] <bakkot>
+I also do not want to spend time trying to nail it down, either in the spec or in implementations (or tests)
+
+[17:07:10.176] <nicolo-ribaudo>
+Is that "your own time" or "our time"?
+
+[17:08:04.215] <bakkot>
+you can do what you want with your time of course! I don't think that's a good use of the committee's time but that's true of like 50% of what the committee does so I'd hardly object on that basis
+
+[17:08:19.048] <bakkot>
+that said I cannot promise to review tests for this and I doubt anyone else is going to either
+
+[18:35:42.350] <Richard Gibson>
+I would definitely review the tests if effort were made to keep them comprehensible. I see consistency between V8 and SpiderMonkey at least with a simple investigation (albeit consistency that seems to violate the spec), but look forward to an exploration of the variety that not caught by it.
+```
+const realmPairs = [
+  ["A", "A"],
+  ["A", "B"],
+  ["B", "A"],
+  ["B", "B"],
+];
+for (const [callerRealmLabel, calleeRealmLabel] of realmPairs) {
+  const callerRealm = realms[callerRealmLabel];
+  const calleeRealm = realms[calleeRealmLabel];
+  const getResult = callerRealm.Function("iterable", "return iterable.next();");
+  const AsyncGeneratorFunction = getAsyncGeneratorFunctionFromRealm(calleeRealm);
+  const iterable = AsyncGeneratorFunction()();
+  getResult(iterable).then(function(result) {
+    assert.sameValue(
+      Object.getPrototypeOf(result),
+      callerRealm.Object.prototype,
+      calleeRealmLabel + " result read by " + callerRealmLabel + " realm must derive from " + callerRealmLabel);
+  });
+}
+```
+
+
+2026-12-16
+[05:16:30.971] <bakkot>
+nicolo-ribaudo: I am planning on landing https://github.com/tc39/test262/pull/4500 / 4501 / 4502 soon, once I can page all the module stuff back in; lmk if there is a reason to hold off
+
+[05:17:28.704] <bakkot>
+incidentally if anyone else has tests they would like me to get to I am trying to burn down a bunch of backlog right now, so ping me if you want something included in that
+
+[08:06:23.419] <nicolo-ribaudo>
+Go ahead!
+

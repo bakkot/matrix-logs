@@ -1,0 +1,1244 @@
+2018-12-01
+[00:08:22.000] <decoder>
+I think it also plays a role how large the alloc is that fails
+
+[00:08:42.000] <decoder>
+you generally dont want to fail on large allocs, in particular if they are somewhat controllable
+
+[00:09:05.000] <decoder>
+if you fail on a small alloc, the system is likely so OOM that you cant do a whole lot of useful stuff anyway
+
+[00:09:41.000] <decoder>
+but lets say I have a 1 GB arraybuffer and im cloning that, and that fails due to oom, we should recover from that
+
+
+2018-12-06
+[19:22:43.000] <bbouvier>
+sstangl, cranelift kickoff happening now in front of southern III if you want
+
+
+2018-12-07
+[16:50:15.000] <sstangl>
+nbp: in js/src/jit/arm64/vixl/MozCpu-vixl.cpp, EnsureIAndDCacheConsistency() has Windows support.
+
+[16:51:29.000] <sstangl>
+It does call into GetCurrentProcess() which we should probably ensure involves a TLS lookup and not something heavy-handed. MS docs don't define it well.
+
+[16:55:47.000] <evilpie>
+sstangl: pretty sure it's just "return (HANDLE)-1;"
+
+[16:57:44.000] <sstangl>
+excellent :)
+
+[17:19:46.000] <sstangl>
+nbp: The high-end Qualcomm chip is the "Kryo 385".
+
+[17:19:59.000] <sstangl>
+Per https://en.wikipedia.org/wiki/Comparison_of_ARMv8-A_cores, it runs ARMv8.2-A.
+
+[17:20:52.000] <sstangl>
+Per https://en.wikipedia.org/wiki/ARM_architecture#64/32-bit_architecture, the special sauce "Convert Double to Integer like JS" instruction is in ARMv8.3-A
+
+
+2018-12-12
+[14:11:32.000] <lth>
+nbp: jandem: when we create a safepoint in the JIT, is it relative to the start of the instruction or to the end of the instruction?
+
+[14:13:06.000] <lth>
+i'm baffled because after skimming some code it looks like it's relative to the start of the instruction (ie knows about live inputs) but then names like postSnapshot are used
+
+[14:14:41.000] <jandem>
+lth: for safepoints the logic is here: https://searchfox.org/mozilla-central/source/js/src/jit/BacktrackingAllocator.cpp#2347-2356
+
+[14:15:10.000] <jandem>
+snapshots are unrelated
+
+[14:16:30.000] <jandem>
+well not entirely...
+
+[14:16:34.000] <lth>
+exactly :)
+
+[14:17:05.000] <lth>
+the "postSnapshot" name came from buildSnapshot which is called from assignSafepoint
+
+
+2018-12-13
+[10:29:55.000] <nbp>
+lth: somewhat 3/4 within the instructions.
+
+[10:30:38.000] <nbp>
+lth: It comes after releasing the tempObject registers, IIRC.
+
+[10:31:53.000] <nbp>
+lth: postSnapshot capture the interpreter stack after the instruction execution, and this is used as the snapshot of the OSIPoint instruction which is added right after.
+
+[11:25:05.000] <lth>
+nbp: ok
+
+[17:09:24.000] <nbp>
+lth: I did not knew you were good at boomerang bugs ;)
+
+[20:31:32.000] <lth>
+nbp: i didn't either, but maybe it's my hidden superpower
+
+
+2018-12-14
+[14:29:47.000] <lth>
+/me gives in to jet lag and a brewing cold
+
+[18:01:42.000] <nbp>
+lth: https://hg.mozilla.org/mozreview/gecko/rev/b46dfa391f20b697adedfb1cca2f4e82869c1b21#index_header
+
+[18:03:26.000] <nbp>
+sstangl: Do you have a list of all the patches that we should undo to fully enable the test suite for ARM64?
+
+[18:03:36.000] <nbp>
+sstangl: or a patch to keep around?
+
+[21:25:26.000] <lth>
+nbp: ok, makes sense.  thanks.
+
+[21:56:16.000] <sstangl>
+nbp: I just keep around https://paste.fedoraproject.org/paste/HrDwUWQls02I-w4Qqel9Wg
+
+[23:59:03.000] <sstangl>
+nbp: the MTableSwitch patch I just put up fixes a lot of jit-tests. I'm leaving jit-tests running with --tbpl overnight, and can send you the current status on Sunday, so that you don't have to waste time running the tests yourself.
+
+
+2018-12-17
+[05:40:02.000] <sstangl>
+nbp: https://paste.fedoraproject.org/paste/m4ek7DYxScVmgbOKy01-VQ/raw
+
+[05:40:41.000] <sstangl>
+is the current output of running jit-tests with --tbpl on ARM64 hardware. 2841 failures left :)
+
+[05:41:21.000] <sstangl>
+"current" includes the patches I have applied locally, all of which were submitted in bugs. But probably most things will reproduce even without them.
+
+[05:42:12.000] <sstangl>
+grepping for MOZ_CRASH is helpful, unless you feel like debugging the ionScript errors.
+
+[11:28:37.000] <nbp>
+sstangl: Thanks I will look at it on Wednesday.
+
+
+2018-12-18
+[09:04:38.000] <sewardj>
+lth: around?  I have a couple of small qs
+
+[09:08:40.000] <lth>
+i'm here
+
+[09:09:44.000] <sewardj>
+lth: iiuc, the general idea is, during MIR generation, to annotate certain nodes with "safepoint" markings, which the Ion backend will fill in
+
+[09:10:05.000] <sewardj>
+and then later, visit all of them and from them create stackmaps
+
+[09:10:19.000] <lth>
+sewardj: i think effectively, yes
+
+[09:11:00.000] <sewardj>
+lth: so .. looking at wasm::IonCompileFunctions, I am not clear at what point we should visit the safepoints
+
+[09:11:31.000] <sewardj>
+Do you know?  I can ask Jan, but I thought you might know directly
+
+[09:11:36.000] <lth>
+i don't know
+
+[09:11:47.000] <lth>
+jandem and nbp might know
+
+[09:11:56.000] <lth>
+i believe it will be post-regalloc, for one thing
+
+[09:12:12.000] <sewardj>
+ok, np.  I assume it's pretty late in the process since we'll have had to finalise insns and stack layout by then
+
+[09:12:16.000] <sewardj>
+(yes, post regalloc)
+
+[09:12:50.000] <sewardj>
+lth: ok.  My only other question at this point concerns a bit of your email from the AH ("Notes from stack maps discussion")
+
+[09:13:12.000] <sewardj>
+and in particular the question of whether outgoing args should be tracked by caller or callee
+
+[09:13:32.000] <sewardj>
+It appears from the email that Ion tracks them in the caller
+
+[09:13:53.000] <lth>
+sewardj: /at least/ in the caller
+
+[09:14:07.000] <lth>
+sewardj: the rest tbd...
+
+[09:14:11.000] <sewardj>
+so IIUC, that will have to be changed, right?  There's no way the system can work unless all possible caller-callee pairs agree on this
+
+[09:14:24.000] <lth>
+sewardj: i expect some surgery is necessary
+
+[09:14:39.000] <sewardj>
+ok
+
+[09:14:56.000] <lth>
+sewardj: also the other point that came up in that mail, that as an optimization Baldr currently interleaves computing and storing outgoing args
+
+[09:15:08.000] <sewardj>
+yeah, I saw that
+
+[09:15:36.000] <lth>
+sewardj: still trying to finish up the write barrier
+
+[09:15:46.000] <sewardj>
+so yes, that somehow needs to either, not be done, or otherwise "made safe"
+
+[09:15:52.000] <lth>
+sewardj: will take me at least today to finish
+
+[09:16:01.000] <sewardj>
+lth: no stress.  I am just reading and trying to understand
+
+[09:16:19.000] <lth>
+sewardj: ok
+
+[09:16:27.000] <sewardj>
+lth: if anything, what I would do first is try to hack it, so as (1) to drop in some safepoints and (2) to print them out later, to see what's in them
+
+[09:16:41.000] <lth>
+/me hopes the cold he had over the weekend isn't returning but it sure feels like it is
+
+[09:16:47.000] <lth>
+sewardj: sounds good
+
+[09:17:02.000] <sewardj>
+lth: don't be ill over the holidays!
+
+[09:17:24.000] <lth>
+sewardj: out of my control :)
+
+[09:17:33.000] <sewardj>
+/me 's strategy is: when in doubt, print out the data structures
+
+[09:18:05.000] <sewardj>
+lth: k, thx.  I will consult further with jandem
+
+[09:19:24.000] <jandem>
+sewardj: in Ion we encode safepoints during codegen fwiw
+
+[09:20:16.000] <jandem>
+well at the end, https://searchfox.org/mozilla-central/rev/47edbd91c43db6229cf32d1fc4bae9b325b9e2d0/js/src/jit/CodeGenerator.cpp#10395
+
+[09:20:18.000] <sewardj>
+jandem: moin!
+
+[09:20:28.000] <sewardj>
+/me looks
+
+[09:20:48.000] <jandem>
+morning :)
+
+[09:22:53.000] <sewardj>
+jandem: iiuc, that would be after a call to CodeGenerator::generateWasm, yes?
+
+[09:23:59.000] <jandem>
+you'll probably want to do it at the end of that or something
+
+[09:24:11.000] <sewardj>
+jandem: ok.
+
+[09:24:44.000] <jandem>
+(searchfox is down so I can't say more without opening all the files)
+
+[09:25:22.000] <sewardj>
+jandem: another question: is there a way to iterate over the safepoints associated with a CodeGenerator?  Or should I keep my own linked list/whatever of them?
+
+[09:25:32.000] <sewardj>
+yeah, i see searchfox is not working
+
+[09:26:05.000] <jandem>
+maybe do what encodeSafepoints does
+
+[09:26:21.000] <jandem>
+or something similar
+
+[09:27:33.000] <sewardj>
+jandem: ok
+
+[11:41:38.000] <nbp>
+sewardj: Safepoints are encoded in a compacting buffer, technically you could iterate over them, by decoding each of them.
+
+[11:41:51.000] <nbp>
+sewardj: Why do you want to iterate over safepoints?
+
+[11:42:22.000] <sewardj>
+nbp: so as to be able to generate a stackmap for each safepoint
+
+[11:43:21.000] <nbp>
+sewardj: the code generator of IonMonkey does that per instruction, I am not sure I udnerstand why you want to do it differently.
+
+[11:43:58.000] <nbp>
+sewardj: and at the end of the code generator, we just copy the compacted buffer and the indexes.
+
+[11:44:58.000] <sewardj>
+nbp: well, so the goal is: at each call instruction that wasm+ion generates, to have a map that shows which frame offsets contain pointers, and probably also which registers contain pointers
+
+[11:45:46.000] <sewardj>
+nbp: maybe you know a better way to get the same info?
+
+[11:48:09.000] <nbp>
+sewardj: Ok, I do not understand why you want to maintain an extra link list. Each time we encode a safepoint we also register it in a list which maps the offset in the code buffer to the safepoint offset in the compact buffer.
+
+[11:48:36.000] <nbp>
+sewardj: and we do that per-instruction in the visit* functions of the CodeGenerator.
+
+[11:49:02.000] <sewardj>
+nbp: I don't really want to maintain an extra linked list if I don't have to.
+
+[11:49:28.000] <nbp>
+sewardj: I do not see why you would have to, we should already have everything in place in Ion.
+
+[11:49:48.000] <sewardj>
+nbp: All I want is to get hold of the safepoint info for call instructions + a few others, in Ion
+
+[11:51:14.000] <nbp>
+sewardj: https://searchfox.org/mozilla-central/source/js/src/jit/CodeGenerator.cpp#4370 Does that answer your questions?
+
+[11:51:56.000] <nbp>
+https://searchfox.org/mozilla-central/source/js/src/jit/CodeGenerator.cpp#4694
+
+[11:52:37.000] <sewardj>
+nbp: ok (thanks)
+
+[11:53:00.000] <sewardj>
+nbp: so that kinda seems what I need
+
+[11:53:48.000] <sewardj>
+nbp: but what I think I need after that, is to get hold of those safepoints after compilation, so they can be used during GC (of ion+wasm code)
+
+[11:55:09.000] <sewardj>
+nbp: and the way I was thinking to do that is: after code generation, get hold of all the safepoints associated with calls and pull the information out into a wasm/GC-specific data structure
+
+[11:55:16.000] <sewardj>
+nbp: does that sound reasonable?
+
+[11:56:33.000] <nbp>
+sewardj: When iterating do you have access at the module or access to each functions?
+
+[11:56:51.000] <nbp>
+^ iterating as GC marking
+
+[11:57:10.000] <sewardj>
+nbp: probably, yes .. but ..
+
+[11:57:50.000] <sewardj>
+nbp: for Baldr I already put the stack-layout info into a big table that the GC looks in
+
+[11:58:16.000] <sewardj>
+nbp: so i was hoping simply to generate the same entries from wasm-via-ion generated code, and add them to the table
+
+[11:58:40.000] <sewardj>
+so that the GC could ignore whether a frame('s code) had been compiled by Baldr or wasm-on-ion
+
+[11:58:49.000] <nbp>
+sewardj: Ion keeps these tables such that we can trash them at the same time as the code. It does not matter much where these tables are stored, as long as they are found quickly.
+
+[11:59:49.000] <sewardj>
+nbp: ok.  Here's a different question, then.  Does Ion have a function that, given a code address, produces the safepoint info for that insn?
+
+[12:00:07.000] <nbp>
+sewardj: The quickly solution in ion is solved by a linear gradient search in the ordered list of safepoint indexes.
+
+[12:01:01.000] <sewardj>
+nbp: ok good .. so what is the function called?
+
+[12:01:02.000] <nbp>
+sewardj: yes. https://searchfox.org/mozilla-central/source/js/src/jit/JSJitFrameIter.cpp#237
+
+[12:01:23.000] <nbp>
+https://searchfox.org/mozilla-central/source/js/src/jit/Ion.cpp#960
+
+[12:02:07.000] <sewardj>
+nbp: oh, I see.  So I can pull the SafepointIndex out of the JSJitFrameIter
+
+[12:03:21.000] <sewardj>
+/me suspicious
+
+[12:03:24.000] <sewardj>
+Sounds too easy
+
+[12:03:47.000] <sewardj>
+nbp: and does Ion really produce a Safepoint for each insn?
+
+[12:04:19.000] <nbp>
+sewardj: I guess the only trick would be to aggregate the safepoint indexes and compact buffer when generating WASM code, as I suspect you have a single Jit script to hold everything for a given module, and not per-function.
+
+[12:05:06.000] <nbp>
+sewardj: no, Ion generate a safepoint for instruction which are lowered with one, and it has to be encoded in the CodeGenerator¨visit* instruction. With markSafepointAt.
+
+[12:05:19.000] <nbp>
+sewardj: most of the time, this logic is hidden under callVM function calls.
+
+[12:05:50.000] <sewardj>
+nbp: ah.  So I have to tell Ion for which instructions I want a safepoint
+
+[12:06:20.000] <nbp>
+sewardj: https://searchfox.org/mozilla-central/search?q=assignSafepoint&case=false&regexp=false&path=
+
+[12:06:52.000] <nbp>
+sewardj: in your case you might want an assignWASMSafepoint to remove the snapshot related parts.
+
+[12:07:19.000] <sewardj>
+nbp: apologies in advance for the depth of my non-understanding ..
+
+[12:07:30.000] <sewardj>
+nbp: so .. in the wasm pipeline, we are generating MIR
+
+[12:07:42.000] <nbp>
+sewardj: no problem ;)
+
+[12:07:44.000] <sewardj>
+not LIR.  And later asking Ion to convert the MIR to LIR
+
+[12:07:51.000] <nbp>
+sewardj: yes.
+
+[12:08:44.000] <nbp>
+sewardj: WASM MIR part intersect very little of JS MIR part.
+
+[12:08:59.000] <sewardj>
+nbp: so .. I understand what you say (I think).  But .. so .. I'm unclear, when generating MIR, how I would call LIRGeneratorShared::assignSafepoint
+
+[12:09:37.000] <sewardj>
+s/unclear/don't know at all
+
+[12:09:41.000] <nbp>
+sewardj: I do not think you have to do it at all, unless WASM has extra safepoint markers.
+
+[12:09:52.000] <sewardj>
+well
+
+[12:10:15.000] <nbp>
+sewardj: Basically each instruction which is capable of triggering a GC needs a safepoint.
+
+[12:10:40.000] <nbp>
+sewardj: most of the time, this is a known fact of the opcode.
+
+[12:10:40.000] <sewardj>
+so ok.  If is is the case that Ion's MIR->LIR conversion will generate a safepoint for all places that wasm will need one, then it's fine
+
+[12:11:11.000] <nbp>
+sewardj: A call to WASM / VM function will certainly be capable of triggering a GC, and as such should have a safepoint
+
+[12:11:47.000] <sewardj>
+nbp: right .. so a wasm function needs to have a safepoint also in its prologue, where there is a stack-overflow check
+
+[12:11:55.000] <nbp>
+sewardj: Math operations are unlikely to have any safepoint, unless you are dealing with JSString later on …
+
+[12:12:58.000] <nbp>
+sewardj: Yes, because the stack overflow produces an exception, which is a JSObject allocation (I presume)
+
+[12:13:00.000] <sewardj>
+nbp: also, I assume that when generating MIR from wasm, we will have to make it clear in the MIR nodes, which operands etc are pointer-typed
+
+[12:13:11.000] <lth>
+/me is out for a much-needed haircut + errands, back on later
+
+[12:13:44.000] <sewardj>
+nbp: yes right, on a stack overflow, anything can happen
+
+[12:13:54.000] <nbp>
+sewardj: This is not necessary, and you should already have this info with the MIR type.
+
+[12:14:10.000] <sewardj>
+nbp: in particular, a timer-interrupt can be faked by causing a stack overflow, so the handler can allocate arbitrarily
+
+[12:14:43.000] <sewardj>
+nbp: so this gives me the following plan:
+
+[12:14:55.000] <sewardj>
+(1) ignore the wasm->MIR conversion entirely
+
+[12:15:57.000] <sewardj>
+(2) in my wasm stack scan routine, if the frame does not look like it comes from Baldr, use JSJitFrameIterator::safepoint() to get hold of the safepoint, and use that to find pointers in the frame
+
+[12:16:18.000] <sewardj>
+nbp: does that sound plausible?
+
+[12:17:59.000] <nbp>
+sewardj: I do not know how WASM compilation are aggregated, so you have have some logic to add in (2) to copy the safepoints over the final result to make them accessible. Ask bbouvier on the optimized WASM frames iteration.
+
+[12:18:19.000] <nbp>
+sewardj: apart from that, this sounds reasonable to me.
+
+[12:19:52.000] <sewardj>
+nbp: ok.  thanks!
+
+
+2018-12-19
+[07:42:37.000] <sewardj>
+lth: it occurred to me yesterday that to make any meaningful investigations for ion stackmaps, I will indeed need your bug 1508559 patch
+
+[07:42:38.000] <firebot>
+https://bugzil.la/1508559 — ASSIGNED, lhansen⊙mc — Add anyref-related instructions to Ion
+
+[07:42:48.000] <lth>
+oh, most definitely
+
+[07:42:55.000] <lth>
+i will have a poc up this morning
+
+[07:43:04.000] <lth>
+which will be sufficient for you to experiment with
+
+[07:43:21.000] <sewardj>
+ok.  
+
+[07:43:55.000] <sewardj>
+lth: so I'd plan to do the obvious which is -- push wasm/gc/stackmaps[123].js at it.
+
+[07:44:55.000] <lth>
+sewardj: currently there are about 6 test cases that fail when i run with ion w/o stackmap support, those three among them
+
+[07:45:10.000] <sewardj>
+ah, ok
+
+[15:10:07.000] <sstangl>
+nbp: https://treeherder.mozilla.org/#/jobs?repo=try&revision=5113edb5fb858e5792e0ed1ecc150f500fb9303a
+
+[15:10:23.000] <sstangl>
+is the try push of arm64 trunk (no ion or any changes)
+
+[15:21:44.000] <nbp>
+sstangl: ok, got it :)
+
+[15:21:48.000] <nbp>
+sstangl: Thanks.
+
+[17:00:49.000] <nbp>
+sstangl: I will look into "Assertion failure: Infallible unbox type mismatch"
+
+[17:03:19.000] <nbp>
+on ion/valueToInt32.js test case
+
+[17:07:16.000] <nbp>
+strange, I do not see the failure in the log you made :/
+
+[17:07:27.000] <nbp>
+maybe I should update first …
+
+[18:01:37.000] <nbp>
+sstangl: ok, looking at MOZ_CRASH(NYI: storeRegsInMask)
+
+[18:03:47.000] <sstangl>
+nbp: Ah, I have that somewhat.
+
+[18:04:27.000] <sstangl>
+nbp: https://paste.fedoraproject.org/paste/JfI5t0-63vxKXP-iSqsKSw
+
+[18:05:02.000] <sstangl>
+That's the only patch in-branch I haven't submitted yet (didn't fully pass tests)
+
+[18:16:48.000] <nbp>
+sstangl: oh, that's the diffG assertion that was appearing over and over in your log.
+
+[18:19:26.000] <nbp>
+sstangl: ok, I will look at sunspider/check-math-partial-sums.js ( MOZ_CRASH(visitPowHalfD) )
+
+[19:03:34.000] <nbp>
+sstangl: yes, I got the patch, not yet recompiled with it.
+
+
+2018-12-20
+[11:13:06.000] <sewardj>
+nbp: ping
+
+[12:57:35.000] <sewardj>
+nbp: ping?
+
+[12:58:38.000] <nbp>
+sewardj: pong
+
+[12:59:18.000] <sewardj>
+nbp: follow-on question from our discussion on Tuesday ..
+
+[12:59:30.000] <nbp>
+sewardj: do you want to vidyo meet? maybe it would be faster than irc?
+
+[12:59:59.000] <sewardj>
+nbp: ok.  Do you have a specific room?
+
+[13:00:10.000] <nbp>
+sewardj: I don't let's take mine.
+
+[13:00:33.000] <sewardj>
+nbp: ok.  let me get it started ..
+
+[13:08:08.000] <nbp>
+sewardj: https://searchfox.org/mozilla-central/source/js/src/jit/CodeGenerator.cpp#10394-10397
+
+[13:10:05.000] <sewardj>
+nbp: wasm/WasmIonCompile.cpp, 
+
+[13:10:13.000] <nbp>
+sewardj: in addition to the previous encodeSafepoint https://searchfox.org/mozilla-central/source/js/src/jit/CodeGenerator.cpp#10588-10594
+
+[13:10:15.000] <sewardj>
+nbp:  wasm::IonCompileFunctions
+
+[13:11:25.000] <nbp>
+sewardj: https://searchfox.org/mozilla-central/source/js/src/jit/CodeGenerator.cpp#10226
+
+[13:26:53.000] <sewardj>
+nbp: there's one thing I don't understand, though
+
+[13:27:11.000] <nbp>
+sewardj: sure?
+
+[13:27:13.000] <sewardj>
+nbp: you pointed me at this assertion: MOZ_ASSERT(safepointIndices_.empty());
+
+[13:27:43.000] <sewardj>
+and IIUC, said: that is the place where I should iterate over the safepointIndices_ so as to create stack maps / whatever
+
+[13:27:45.000] <nbp>
+sewardj: yes, this assertion would have to be replaced by the 2 snipset of code from above.
+
+[13:28:16.000] <nbp>
+sewardj: and probably aggregate on the ModuleEnvironment (guessing) from the caller.
+
+[13:28:25.000] <nbp>
+s/aggregate/aggregated/
+
+[13:28:44.000] <sewardj>
+nbp: ah, I thought the safepointIndices_ would be the input 
+
+[13:28:54.000] <sewardj>
+and I was confused why it is asserted to be empty
+
+[13:29:06.000] <nbp>
+sewardj: safepoint indices are a mapping of offset -> LSafepoint.
+
+[13:29:23.000] <nbp>
+sewardj: you will have to encode this mapping and to encode the LSafepoint.
+
+[13:29:29.000] <sewardj>
+nbp: so am I right to understand, you're saying: at the point where the assertion is,
+
+[13:29:40.000] <sewardj>
+do something similar to whatever encodeSafepoints() does?
+
+[13:30:27.000] <nbp>
+sewardj: I think it does not matter, as long as you generated all the code before.
+
+[13:30:47.000] <nbp>
+sewardj: You still want to be after the OutOfLine code generation part.
+
+[13:31:22.000] <sewardj>
+nbp: my confusion is: since safepointIndices_ is asserted to be empty at that point, it can't be the *input* to the create-stackmaps code
+
+[13:31:24.000] <nbp>
+yes, do something similar to encodeSafepoints.
+
+[13:31:46.000] <sewardj>
+so encodeSafepoints() maybe fills in safepointIndices_ ?
+
+[13:32:09.000] <nbp>
+sewardj: Currently it is asserted to be empty because we do not use any markSafepointAt() in any of the CodeGenerator::visit* functions used by WASM.
+
+[13:32:59.000] <nbp>
+sewardj: As soon as we start using markSafepointAt, it would no longer be empty and this assert would be triggered.
+
+[13:34:44.000] <sewardj>
+nbp: ah. ok.  So first, I need to add markSafepointAt() calls in the CodeGenerator::visit* functions of interest, then.
+
+[14:08:42.000] <sewardj>
+nbp: so, here: https://searchfox.org/mozilla-central/source/js/src/jit/CodeGenerator.cpp#987
+
+[14:09:08.000] <sewardj>
+nbp: CodeGenerator::visitTestVAndBranch is used by wasm
+
+[14:09:26.000] <sewardj>
+so at that point, I added a test call: markSafepointAt(masm.currentOffset(), lir);
+
+[14:10:21.000] <sewardj>
+nbp: but that doesn't cause the assertion we were discussing, to fail.  Instead it causes a segfault somewhere else
+
+[14:11:49.000] <sewardj>
+nbp: https://colle.delire.party/?18fba67a22959fe2#imyj8QIu3R5fUup+JG2256iqLdswb9+Pxh9kv40q1nw=
+
+[14:11:55.000] <sewardj>
+nbp: is that expected?
+
+[15:17:43.000] <sewardj>
+nbp: cancel above question.  You still around?  I have a different question now ..
+
+[15:45:23.000] <nbp>
+sewardj: Yes, I am alternating between meetings and work.
+
+[15:45:32.000] <nbp>
+for the rest of this evening.
+
+[15:46:09.000] <nbp>
+sewardj: I presumed the error was that you did not register a safepoint on the Lir instruction when it got lowered.
+
+[15:46:54.000] <nbp>
+sewardj: You  will need something like assignSafepoint function calls, and duplicate assignSafepoint to skip everything which is related to Snapshots.
+
+[15:47:14.000] <nbp>
+sewardj: and everything related to resume points.
+
+[16:02:59.000] <sewardj>
+nbp: new question.  I managed to find a place (CodeGenerator::emitWasmCallBase) where I can successfully add a call to markSafepointAt.  And this is indeed called from wasm code generation
+
+[16:03:28.000] <sewardj>
+nbp: that causes the "MOZ_ASSERT(safepointIndices_.empty())" in CodeGenerator::generateWasm to fail, as expected
+
+[16:04:58.000] <sewardj>
+nbp: but the problem is, when I iterate over the SafepointIndexs where the assertion failed, "index.safepoint()" returns nullptr.
+
+[16:05:33.000] <sewardj>
+nbp: so is there something else I need to do in CodeGenerator::emitWasmCallBase, as well as calling markSafepointAt() ?
+
+[16:08:50.000] <nbp>
+sewardj: /me back in meeting.
+
+[16:18:23.000] <sewardj>
+nbp: np
+
+[16:19:46.000] <sewardj>
+nbp: specifically: I can't call LIRGeneratorShared::assignSafepoint from CodeGenerator::emitWasmCallBase because I don't have a LIRGeneratorShared object
+
+[17:07:53.000] <nbp>
+sewardj: I guess you need to call something similar to assignSafepoint within Lowering::visitWasmCall* (something like that)
+
+[17:08:22.000] <nbp>
+sewardj: You will need a function which is similar to assignSafepoint, as you do not want the logic of the resume points.
+
+[17:51:55.000] <nbp>
+sewardj: (I can't call …) you need to call it from the Lowering, the function which creates the LIR instruction given as argument to emitWasmCallBase.
+
+[17:52:17.000] <nbp>
+sewardj: grep where assignSafepoint is called.
+
+[17:57:31.000] <sewardj>
+nbp: yeah.  (thanks)  I eventually arrived at Lowering::visitWasmCall
+
+[17:57:49.000] <sewardj>
+nbp: I will try to create a simplified assignSafepoint function
+
+[17:58:08.000] <nbp>
+sewardj: ok :)
+
+[17:59:31.000] <sewardj>
+nbp: thanks for the pointers.  I think I am progressing, slowly ..
+
+
+2018-12-21
+[08:46:24.000] <sewardj>
+nbp: ping
+
+[12:48:56.000] <sewardj>
+nbp: ping
+
+[12:55:31.000] <nbp>
+sewardj: pong
+
+[13:05:02.000] <sewardj>
+nbp: I did what you suggested yesterday -- created addWasmSafepoint() and called it from LIRGenerator::visitWasmCall
+
+[13:05:23.000] <nbp>
+sewardj: ok.
+
+[13:06:00.000] <sewardj>
+nbp: which has the effect that CodeGenerator::generateWasm does now "have" a bunch of LSafepoints
+
+[13:06:29.000] <sewardj>
+nbp: so that's a step forwards.  However, for all of those LSafepoints, both gcRegs_ and gcSlots_ are empty
+
+[13:06:44.000] <sewardj>
+nbp: and that is in a test case where I know for sure there are a bunch of pointers on the stack
+
+[13:07:06.000] <sewardj>
+nbp: is there some other step needed to cause them to be "filled" with info?
+
+[13:07:26.000] <nbp>
+sewardj: hum … let me look how we do today.
+
+[13:07:32.000] <sewardj>
+k, thx
+
+[13:10:20.000] <nbp>
+sewardj: This is the location in the register allocator in charge of register gc pointers (slots/regs): https://searchfox.org/mozilla-central/source/js/src/jit/BacktrackingAllocator.cpp#2375-2379
+
+[13:11:42.000] <nbp>
+sewardj: you will probably have to list the MIRType associated with AnyRef in this location: https://searchfox.org/mozilla-central/source/js/src/jit/LIR.h#526-530
+
+[13:12:30.000] <nbp>
+sewardj: assuming that we have a MIR type for AnyRef like values, if not we should add one.
+
+[13:13:42.000] <sewardj>
+nbp: I should ask lth about that.  lth ^ ?
+
+[13:14:22.000] <nbp>
+(^ to find these locations, I followed the LSafepoint::gcRegs_ setters, went back to the backtracking allocator condition, and looked at from where you could get this information from)
+
+[13:14:45.000] <lth>
+um?
+
+[13:15:16.000] <nbp>
+lth: Do we have a MIRType for AnyRef?
+
+[13:15:17.000] <sewardj>
+nbp: so .. should I understand from that, you think we are "forgetting" the fact that something is pointer somewhere in the process (in TypeFrom(MIRType()) ?
+
+[13:15:20.000] <lth>
+MIRType::Pointer
+
+[13:15:24.000] <lth>
+but!
+
+[13:15:35.000] <lth>
+do we use that properly in the baseline compiler I wonder?
+
+[13:15:45.000] <sewardj>
+That's mapped to LDefinition::General
+
+[13:15:48.000] <lth>
+(or even in ion, more to the point)
+
+[13:16:25.000] <lth>
+i was actually wondering if MIRType::Pointer has baggage that is not good for wasm but i have not tried to figure that out yet
+
+[13:16:30.000] <nbp>
+lth: We should probably make a dedicated MIRType::AnyRef for that.
+
+[13:16:49.000] <lth>
+possibly...
+
+[13:17:00.000] <lth>
+at the moment an AnyRef is a JSObject*
+
+[13:17:16.000] <lth>
+later it will likely be first a gc::Cell* and then later, something interestingly tagged
+
+[13:17:23.000] <lth>
+so you're right we'll probably need a new thing
+
+[13:17:25.000] <nbp>
+lth: so using MIRType::Object should be the proper way.
+
+[13:17:42.000] <lth>
+nbp: with our own tagging scheme, by the way
+
+[13:17:47.000] <lth>
+this will always be a pointer-sized thing
+
+[13:18:06.000] <nbp>
+lth: MIRType::Object is an untagged pointer, literally a JSObject*
+
+[13:18:18.000] <lth>
+ok, so that's ok for the time being but not long-term
+
+[13:18:32.000] <lth>
+MIRType::Ref is probably the appropriate name since AnyRef and Ref have the same representation
+
+[13:18:35.000] <nbp>
+lth: which might not be what you want for AnyRef, which is somekind of Value?
+
+[13:18:56.000] <lth>
+well, eventually it is a tagged pointer but not with a tagging scheme that JS uses
+
+[13:19:40.000] <nbp>
+sewardj: It sounds that we have to add a new MIRType::Ref similar to MIRType::Value / MIRType::Object
+
+[13:20:26.000] <sewardj>
+nbp: ok, sounds plausible.  And then we have to map MIRType::Ref  to .. what .. in TypeFrom(MIRType) ?
+
+[13:20:32.000] <sewardj>
+LDefinition::OBJECT ?
+
+[13:20:43.000] <nbp>
+sewardj: yes.
+
+[13:20:46.000] <sewardj>
+ok
+
+[13:21:10.000] <nbp>
+lth: Do you know which MIR instructions are supposed to produce / consume MIRType::Ref?
+
+[13:21:38.000] <nbp>
+lth: or this is only restricted to call / return operands?
+
+[13:21:40.000] <sewardj>
+lth: so from your end of the pipeline (viz, your patchset) .. does that currently insert any kind of "isgcpointer" type information into the Ion pipeline?
+
+[13:21:56.000] <sewardj>
+(in the MIR it creates, I mean)
+
+[13:22:29.000] <lth>
+sewardj: I think I'm careful about using MIRType::Pointer when I can but I expect there will be bugs
+
+[13:22:48.000] <sewardj>
+bugs?! :)
+
+[13:22:55.000] <lth>
+nbp: there will be lots of non-call / non-return operands
+
+[13:23:04.000] <sewardj>
+lth: so what I'm getting from this is: I need to create MIRType::Ref
+
+[13:23:18.000] <sewardj>
+and change the front end to use that rather than MIRType::Pointer
+
+[13:23:23.000] <sewardj>
+lth: is that right?
+
+[13:23:55.000] <nbp>
+sewardj: That would be right, the question I asked lth was to know which MIRType::Pointer should you change.
+
+[13:24:04.000] <lth>
+sewardj: probably right
+
+[13:24:57.000] <nbp>
+unless that all MIRType::Pointer under js/src/wasm/* ?
+
+[13:25:19.000] <nbp>
+^ except for WasmTlsReg, for example.
+
+[13:26:27.000] <sewardj>
+lth: nbp: so it seems like this is an exercise in partitioning the existing MIR::Pointer uses into MIR::Pointer and MIR::Ref
+
+[13:26:34.000] <sewardj>
+yes?
+
+[13:26:38.000] <nbp>
+sewardj: correct.
+
+[13:26:38.000] <lth>
+probably
+
+[13:26:49.000] <lth>
+sewardj: i think you'll find it not very challenging once you look at the patches
+
+[13:27:06.000] <sewardj>
+lth: yes, I kinda suspect that.
+
+[13:27:11.000] <sewardj>
+ok.  thx both.
+
+[13:27:12.000] <lth>
+sewardj: after all i've added some new code the WasmIonCompile and a few new MIR nodes but they are simple
+
+[13:27:21.000] <lth>
+sewardj: MWasmLEA might be most interesting
+
+[13:27:34.000] <lth>
+sewardj: I expect the output of that should /not/ be MIRType::Ref, for example
+
+[13:27:41.000] <lth>
+(well, I know it shouldn't be)
+
+[13:27:48.000] <sewardj>
+by lea you mean x86-style lea, right?
+
+[13:28:06.000] <sewardj>
+Sure, it'll be some (presumably non-)random other pointer
+
+[13:28:16.000] <lth>
+"MWasmComputeEffectiveAddress" was too long for me
+
+[13:29:24.000] <nbp>
+lth: which is what LEA means :P
+
+[13:29:38.000] <lth>
+well, duh
+
+[13:29:38.000] <nbp>
+except that this is not a "load"
+
+[13:29:45.000] <sewardj>
+well, right
+
+[13:29:49.000] <lth>
+nbp: that depends on your definition of "load"
+
+[13:29:52.000] <sewardj>
+I was thinking "WasmComputeEA"
+
+[13:30:14.000] <lth>
+ok honestly will *anyone* be confused by "MWasmLEA"?
+
+[13:30:20.000] <lth>
+(anyone that matters?)
+
+[13:30:25.000] <nbp>
+I got confused for a week when I was trying to reverse engineer some code which was doing non-overflowing math with lea.
+
+[13:30:39.000] <nbp>
+while reading the intel documentation.
+
+[13:31:01.000] <nbp>
+^ 16 years ago.
+
+[13:34:51.000] <sewardj>
+nbp: you should try powerpc code.  They have great names like xststdcdp, lxsihzx, etc 
+
+[13:36:42.000] <lth>
+and rlwinm (reload window manager?) and eieio
+
+[13:37:11.000] <sewardj>
+yeah, unfortunately eieio got replaced by something much more boring
+
+[13:37:14.000] <lth>
+of course this is only fun until somebody brings up x86 simd
+
+[13:37:14.000] <sewardj>
+lwsync
+
+[13:37:19.000] <lth>
+hmphf
+
+[13:37:41.000] <nbp>
+/me is glad of being young, and have skipped the dirty part of history.
+
+[13:37:56.000] <lth>
+ouch
+
+[13:38:22.000] <nbp>
+I bet they are still people learning powerpc for console optimization :/
+
+[13:39:39.000] <nbp>
+/me is glag to have never got the opportunity of learning APL.
+
+[13:40:00.000] <nbp>
+/me nor figuring out where to find the keyboard for coding with APL.
+
+[13:40:27.000] <lth>
+nbp: https://www.keyboardspecialists.co.uk/products/kyb500-s120a
+
+[13:41:11.000] <nbp>
+8 x 15? Is that for displaying a single character?
+
+[13:45:25.000] <lth>
+nbp: supposedly programmable, so you can have your favorite 120 emoji at your fingertips
+
+[13:46:16.000] <lth>
+nbp: https://japan.googleblog.com/2010/04/google.html
+
+[13:46:21.000] <lth>
+scroll down for pictures...
+
+[13:46:48.000] <lth>
+/me cherishes the #random channel on slack for light entertainment of this sort
+
+[13:47:23.000] <nbp>
+⌨ :)
+
+[13:47:28.000] <lth>
+hehe
+
+[14:09:25.000] <sewardj>
+lth: a question that occurred to me this morning:
+
+[14:09:59.000] <sewardj>
+lth: in Baldr, we now have it setup so that args-in-memory are covered by the stack map of the callee, not the caller
+
+[14:10:39.000] <sewardj>
+lth: Q: is that something that we can decide "unilaterally" ?  Doesn't it imply that all frames that can be directly reached from a Baldr frame must use the same scheme?
+
+[14:11:39.000] <sewardj>
+and more generally doesn't it imply that all frames that can be reached transitively from a Baldr frame must also use the same scheme?
+
+[14:11:56.000] <lth>
+sewardj: i don't know
+
+[14:12:13.000] <sewardj>
+That is, unless there's some wierd intermediate frames which have arg maps at both "ends" (or at neither end) ?
+
+[14:12:28.000] <lth>
+that's certainly one solution
+
+[14:13:30.000] <lth>
+the tricky case is when wasm calls jitted code i guess
+
+[14:13:38.000] <sewardj>
+that wouldn't be a "generally interoperable" solution though, since it would impose constraints on the allowable sequences of frames
+
+[14:14:57.000] <sewardj>
+well, it would also be tricky if (eg) jitted code called wasm, if the "arg end-ness" differed
+
+[14:15:44.000] <lth>
+not particularly tricky if the same slots are tracked by two frames, i would think?
+
+[14:15:48.000] <lth>
+(could be wrong)
+
+[14:16:19.000] <sewardj>
+lth: well, so in effect you're saying, some bits of stack might be covered by two maps, which are ORd together
+
+[14:16:42.000] <sewardj>
+I can see that, but it seems complex
+
+[14:16:43.000] <lth>
+it's not ideal but it doesn't sound harmful (yet)
+
+[14:17:22.000] <sewardj>
+wouldn't it be simpler to impose a global decision one way or the other, on the entire system?  (+ .. maybe there is one already?)
+
+[14:17:31.000] <sewardj>
+lth: anyway.  I just wanted to note that.  
+
+[14:17:47.000] <sewardj>
+We will maybe have to return to this in the new year
+
+[14:17:52.000] <lth>
+sewardj: no doubt
+
+[14:18:08.000] <lth>
+sewardj: we're presumably not seeing this problem now because of some intermediate frames?
+
+[14:18:35.000] <sewardj>
+lth: maybe .. but maybe what is currently landed is actually broken
+
+[14:18:46.000] <lth>
+:)
+
+[14:18:53.000] <sewardj>
+if the intermediate frames use the opposite arg-endness
+
+[14:19:51.000] <sewardj>
+I just woke up this morning thinking, umm .. is this really right?
+
+[14:19:59.000] <sewardj>
+Anyway.  Next year
+
+[14:22:01.000] <sewardj>
+nbp: small q re "struct SafepointSlotEntry" (in jit/LIR.h)
+
+[14:22:17.000] <sewardj>
+nbp: IIUC, this describes a pointer-y thing on the stack
+
+[14:22:35.000] <sewardj>
+nbp: and it has "uint32_t slot : 31" as the byte offset 
+
+[14:23:02.000] <nbp>
+sewardj: yes.
+
+[14:23:31.000] <nbp>
+sewardj: when a GC-thing is spilled, the GC will record where it got spilled.
+
+[14:23:44.000] <sewardj>
+nbp: my question is: what is that the offset from?  I ask because I need to relate it to stack pointer values (really, Frame*) during stack traversal
+
+[14:24:34.000] <sewardj>
+wasm::Frame*, is what is available on stack scanning.  
+
+[14:24:47.000] <nbp>
+sewardj: My blind guess is that this would from where the frame starts.
+
+[14:24:58.000] <sewardj>
+nbp: actually I should maybe just look at where it used in the existing JS GC
+
+[14:25:19.000] <nbp>
+sewardj: the highest value, the one closer to the stack argument.
+
+[14:27:21.000] <nbp>
+sewardj: https://searchfox.org/mozilla-central/source/js/src/jit/LIR.h#1441
+
+[14:27:37.000] <nbp>
+sewardj: ^ memory slots are allocated as we need them.
+
+[14:28:22.000] <nbp>
+sewardj: and this information is encoded not from the stack pointer, but most likely a tiny offset away from what would be the frame pointer.
+
+[14:30:30.000] <nbp>
+sewardj: am I clear?
+
+[14:31:18.000] <sewardj>
+nbp: that's pretty clear (thanks) except .. can you say more what this "tiny offset" is?
+
+[14:32:45.000] <nbp>
+sewardj: In Ion, this is 0, but I think WASM follow the system ABI, and I do not know how we handle the miss-alignment of the frame which is starting with the return address.
+
+[14:33:54.000] <lth>
+/me goes off to do some errands and then to celebrate the winter solstice
+
+[14:33:58.000] <lth>
+god jul, everyone!
+
+[14:34:01.000] <lth>
+see you on the other side :)
+
+[14:34:05.000] <sewardj>
+Yes!
+
+[14:34:08.000] <sewardj>
+Summer's coming
+
+[14:34:12.000] <nbp>
+sewardj: This is where we allocate new stack slots: https://searchfox.org/mozilla-central/source/js/src/jit/StackSlotAllocator.h#99
+
+[14:34:41.000] <sewardj>
+nbp: ok, that is useful to know (re ABI etc).  I will do some more archaeology to see what's with it
+
+[14:34:44.000] <nbp>
+lth: How many hours of sun do you have now?
+
+[14:34:48.000] <nbp>
+per day?
+
+[14:36:28.000] <sewardj>
+nbp: it's about 8 hours non-dark, here just north of Berlin
+
+[17:56:01.000] <lth>
+nbp: 5 hours and 53 minutes, supposedly
+
+[17:57:24.000] <nbp>
+lth: ~6 hours, but I presume you have twighlight for a few hours as well.
+
+[18:02:41.000] <lth>
+nbp: civil dawn/dusk adds about 1.5 hours total
+
+[18:03:15.000] <lth>
+nbp: i spent many years in Oregon (which are roughly on the same latitude as Paris) and I miss the daylight, if not the rainy winters
+
+[18:03:33.000] <lth>
+s/are/is/, /me blames solstice celebration for bad grammar
+
+[18:04:00.000] <nbp>
+lth: That's one of the reason why I reject an internship offer in Oslo.
+
+[18:04:07.000] <nbp>
+s/reject/refused/
+
+[18:06:18.000] <lth>
+:)
+
+[18:41:47.000] <khyperia>
+meanwhile, I'm the weirdo who would *love* to spend a lot of time in Norway, or any other nordic country :P
+
+[18:42:08.000] <khyperia>
+Went to college in a very, very dark cold and snowy town, and I miss it
+
+[18:43:30.000] <nbp>
+khyperia: Don't take me wrong I would love that too, but only in summer ;)
+
+[18:43:52.000] <nbp>
+The intership was mostly in winter / spring.
+
+[18:44:28.000] <nbp>
+^ s,summer, sprint & summer,
+
+
+2018-12-29
+[07:35:02.000] <hyperion101010>
+sunfish you present 
+
+[07:35:04.000] <hyperion101010>
+?
+

@@ -1,0 +1,216 @@
+Thread 2026-03-15-01 in Pipeline Champions
+
+2026-03-15
+[15:33:07.735] <Evan Winslow>
+Regarding the conflict between call-this and extensions, I believe this can be resolved by removing one of the syntactic options from call this: `o..ns.m()`. If we instead require this to be `o..(ns.m)()`, then there is no conflict.
+
+[15:36:41.638] <Evan Winslow>
+I was wondering if we could get away with only allowing `o..m()` and not having a place for arbitrary expressions there at all. "Just use a temporary const" and all that.
+
+[18:31:34.960] <jschoi>
+> <@ewinslow:matrix.org> Regarding the conflict between call-this and extensions, I believe this can be resolved by removing one of the syntactic options from call this: `o..ns.m()`. If we instead require this to be `o..(ns.m)()`, then there is no conflict.
+
+I’m open to requiring parentheses around property access chains in call-this’s RHS, in the spirit of compatibility with the extensions proposal. And it can always be added back in extensions continues to fail to progress. 
+I would also be interested to know how Jordan feels about it for his use cases.
+
+[18:31:43.035] <jschoi>
+> <@ewinslow:matrix.org> I was wondering if we could get away with only allowing `o..m()` and not having a place for arbitrary expressions there at all. "Just use a temporary const" and all that.
+
+Is there a particular reason not to allow parenthesized arbitrary expressions in the RHS?
+
+[18:39:56.647] <Evan Winslow>
+A commitment to aggressively simplifying the proposal in every conceivable way :)  
+
+[18:43:28.163] <Evan Winslow>
+The way Jordan explained his use-case to me, it was all about defensiveness against mutated prototypes. So something like `myArr..Array.prototype.slice(...)` doesn't accomplish that anyways. Nor does `myArr..(Array.prototype.slice)(...)`. You need a top-level `const {slice} = Array.prototype;` and then later on invoke with `myArr..slice(...)`.
+
+[18:45:19.577] <Evan Winslow>
+So maybe that is another reason to not have the parenthesized `o..(ns.m)()` option at all. But yes, would be great to hear from him directly.
+
+[19:09:13.724] <Evan Winslow>
+One reason in favor of leaving the parenthesized RHS syntax is actually bundlers: To faithfully represent ESM semantics, they tend to lazily do property access on the module object. So you end up seeing a lot of `(0, ns.fn)(...args)` in the bundled code to simulate calling a named import without accidentally setting `this` to the module object `ns`
+
+[19:30:01.715] <rbuckton>
+Awhile back I suggested we consider introducing a `Symbol.geti`/`Symbol.seti` protocol in conjunction with slice/index-from-end notation, which could be defined on an object intended to be used as a key. I wonder if something like that could be leveraged to allow you to just use a function as a key: `myArr[Array.prototype.slice](...)`
+
+[19:36:49.997] <Evan Winslow>
+Ah, interesting. Can you say more? Which object would have the `Symbol.geti`? `myArr` or `slice`? and what would be the implementation?
+
+[19:37:21.902] <rbuckton>
+The idea was that you could have a `Slice` class and an `Index` class that supported these symbols, and that you could use `x:y` literal syntax to produce a `Slice` and `^x` syntax to produce an `Index` computed from the end of an array, such that the following are equivalent:
+```js
+myArr[0:1];
+myArr[new Slice(0, 1)];
+new Slice(0, 1)[Symbol.geti](myArr);
+
+myArr[^1];
+myArr[new Index(1, true /*fromEnd*/)];
+new Index(1, true)[Symbol.geti](myArr);
+```
+
+A `Symbol.geti` for a function could just be a call to `bind`:
+
+```js
+myArr[Array.prototype.slice](1, 2);
+Array.prototype.slice[Symbol.geti](myArr)(1, 2);
+Array.prototype.slice.bind(myArr)(1, 2);
+```
+
+Or a possible `Symbol.calli` could intercept invocation:
+```js
+myArr[Array.prototype.slice](1, 2);
+Array.prototype.slice[Symbol.calli](myArr, 1, 2);
+```
+
+
+[19:38:20.507] <rbuckton>
+`slice` would, or rather, any function would. The symbol just avoids depending on `bind` or `call` directly to avoid the issue with `then` we see with `Promise`.
+
+[19:39:42.292] <rbuckton>
+The downside is that putting it on all functions would possibly change existing behavior, in which case some other token would be necessary to opt in. i.e., `myArr[::Array.prototype.slice](1, 2)`, or similar.
+
+[19:40:43.438] <rbuckton>
+either way, you need to use something like `()` or `[]` to bracket the expression. This just sticks to using `[]` since that's familiar to JS users.
+
+[19:40:43.863] <Evan Winslow>
+Urf, right, because `myArr[sliceFn]` already means `myArr[String(sliceFn)]`?
+
+[19:40:50.679] <rbuckton>
+Yeah.
+
+[19:42:54.164] <rbuckton>
+But this could be as simple as a wrapper function. i.e., if we had `Symbol.geti` already, someone could just write:
+```js
+const wrap = f => ({ [Symbol.geti]: obj => f.bind(obj) });
+
+myArr[wrap(Array.prototype.slice)](1, 2);
+```
+
+[19:44:54.650] <rbuckton>
+The intermediate object and the call to `.bind` are obvious downsides, however.
+
+[19:46:02.593] <rbuckton>
+I wonder how often people actually try to use a function as a key in an object.
+
+[19:49:18.064] <Evan Winslow>
+I had not seen or considered this idea of making `o[fn]()` work before. Although it technically has an existing meaning, maybe there's a chance no one uses it like that... I will write it down as an alternative to consider.
+
+[19:50:55.380] <Evan Winslow>
+Oh I guess another potential concern here is "this would slow down all existing `[]` access," since they would all have to first check for `Symbol.calli/geti/seti` now.
+
+[20:08:54.758] <rbuckton>
+I don't think it would, actually. We would only resolve `geti` on objects, so it wouldn't effect string, symbol, and number, which are the lion's share of uses. Anything else already requires a user-code carve out for `toString`
+
+
+2026-03-16
+[09:00:46.073] <Ashley Claymore>
+One small issue with `obj[fn]' is that sites polyfilling the feature would need to transform almost all dynamic index syntax as they won't know which arguments use the new feature.
+
+[09:01:36.015] <Ashley Claymore>
+Personally I feel like it would be better to have new syntax rather than overload the existing space.
+
+[16:47:23.431] <rbuckton>
+There are and will be some JS features that cannot be polyfilled or downleveled, and I think that's OK. 
+
+
+2026-03-18
+[16:24:57.201] <Steve Hicks>
+I agree in general, but I'm not convinved that this features meets that bar.  This is a feature that would squarely fit in the "JS Sugar" bucket, if we'd followed up with that split - it's entirely a developer ergonomics feature, so it seems like the wrong trade-off to make it unpolyfillable and/or to have an expensive transpilation that has to touch tons of existing code.
+
+[18:42:45.004] <rbuckton>
+While I agree that Hack pipelines are generally "JS Sugar", I'm not yet convinced that something like call-this should be.
+
+[18:46:43.354] <rbuckton>
+The fact that Hack-style pipelines are essentially just `,` makes their desugaring trivial. I don't agree that something that is "entirely a developer ergonomics feature" means it must be polyfillable. Operator overloading is purely a developer ergonomics feature, and that cannot be polyfilled cleanly.
+
+[18:49:34.142] <rbuckton>
+I'm also not bullish on `o..(x)()` syntax due to possible confusion over null chaining with `?`/`?.[`/`?.(`, which may make that syntax an uphill battle.
+
+
+2026-03-19
+[03:32:29.128] <Justin Ridgewell>
+I think Evan is leaning into this specifically because it works well with optional chaining syntax: `o?..method()` could short circuit if `o` is nullish.
+
+[03:52:53.188] <Evan Winslow>
+Yes. Also starts with a dot, huge Autocomplete win. People have said "dot chaining just feels so familiar". Easy to type and delete to get back and forth from normal methods which I think mitigates the "which one was it?" concern somewhat. I dunno it's my favorite right now and hasn't gotten much consideration historically so I figure I might as well try it out a bit while we're talking about it.
+
+[03:58:59.840] <Evan Winslow>
+All spellings have received one complaint or another. I think the main barrier to overcome for that proposal is this-hesitancy, not spelling. I will accept any spelling that can get through committee if we can figure out how to overcome the this-phobia first.
+
+[04:48:02.391] <Ashley Claymore>
+'obj..fn()`  is most usually complained about in terms of conflicting with the existing semantics for `1..toString()`
+
+[04:49:50.513] <Ashley Claymore>
+personally I'm fine with the similarity as I dont think it will come up in practice.
+theres not much benefit to calling a custom method on a number literal 
+
+[06:09:09.060] <ljharb>
+`..(` should never be a viable option for anything imo, it's a bug farm
+
+[09:04:53.918] <Ashley Claymore>
+> <@ljharb:matrix.org> `..(` should never be a viable option for anything imo, it's a bug farm
+
+I'm blanking. What's the potential bug with the open paren?
+
+[17:27:00.216] <Evan Winslow>
+> theres not much benefit to calling a custom method on a number literal
+
+I use number-literal extension methods in Kotlin most often for creating durations.
+
+```js
+10 ..seconds() // Temporal duration, woot!
+```
+
+So... I suspect this could definitely become a thing in JS too, although it requires a new helper method. If the autocomplete gets as good as I hope it can, that won't be very much hindrance at all.
+
+[17:57:16.914] <Evan Winslow>
+So far this pattern does seem to be exceedingly rare in practice. I can only find low-thousands of potential matches on GitHub and many of them appear to be people just figuring out what that even does (e.g. `console.log(1..toFixed(0))`) or built code rather than source code. Compare to high 10s of millions for `this` and arrow functions, each. I probably would want my auto-formatter to wrap it in parens or something instead: e.g `(1).toFixed()` but I just so rarely ever see methods called on number literals in the first place.
+
+[18:46:47.000] <Ashley Claymore>
+> <@ewinslow:matrix.org> > theres not much benefit to calling a custom method on a number literal
+> 
+> I use number-literal extension methods in Kotlin most often for creating durations.
+> 
+> ```js
+> 10 ..seconds() // Temporal duration, woot!
+> ```
+> 
+> So... I suspect this could definitely become a thing in JS too, although it requires a new helper method. If the autocomplete gets as good as I hope it can, that won't be very much hindrance at all.
+
+Sure. Though `seconds(10)` is not that bad.
+chaining is great as it avoids deeply nesting. But a number literal can only be at the start.
+
+
+2026-03-20
+[06:35:37.224] <ljharb>
+> <@aclaymore:matrix.org> I'm blanking. What's the potential bug with the open paren?
+
+the bug is “i meant to type . and typed ..” or the reverse. Two syntaxes with quite different resolution semantics shouldn’t be that similar
+
+
+2026-03-21
+[02:13:53.364] <Evan Winslow>
+FWIW, I don't think this is a great argument since all call-this spellings face similar "I got them mixed up" objections. E.g. other delegates have said things like: "I never want a beginner to wonder 'which was it again? `.` or `~>`?'" So I have been going forward with the assumption that some people are going to get mixed up sometimes and the important goal is "easy to detect a mistake" and "easy to fix a mistake" not "hard to make a mistake".
+
+1. Syntax constraints / autocomplete / linters / TS / asserts / tests all help prevent actual bugs sneaking in;
+2. starting with a `.` makes it easy to discover both member methods and tree-shakable methods; I never have to wonder where to start since it's the same character either way
+3. if you mistype it, it's the easiest to recover from. One keypress to flip to the other option.
+4. I was hoping using another character familiar to method-chainers `.` would make the switch feel "simple" or at least "not as scary". To invoke a method, use `.`; to invoke an extension method, use `..` (extend the dot). Easy.
+5. IMO **any** of `::`, `..`, `~>`, etc will be fine to learn for people who find themselves stuck with what we decide. They will just learn it and move on... or the AI will write the code for them and it won't matter anyways. We are never going to come up with something immediately intuitive to everyone...
+
+[02:14:05.655] <Evan Winslow>
+That said, your and Ron's objections are noted and I am happy to compromise on whatever spelling would get through committee. I continue to believe that call-this' main benefit is DCE, not spelling, and the main hindrance is the `this` bit, not the spelling.
+
+
+2026-03-23
+[15:31:44.682] <ljharb>
+“difficulty in making a mistake and realizing it” is far more important than “easy to fix”. Code is read far more often than it’s written, and readability should always trump writeability
+
+
+2026-03-24
+[21:56:00.838] <Evan Winslow>
+My point was that the spelling of the operator (appears to me) is a non-factor here. So I moved on to secondary considerations.
+
+[22:01:05.952] <Richard Gibson>
+I think ljharb is saying that the spelling _is_ a factor—and if he's not saying that, I'm certainly willing to, specifically because a misspelling of `..` as `.` is still valid syntax with plausibly undetected behavioral differences, as opposed to alternatives. But regardless, moving on to other considerations seems fine.
+

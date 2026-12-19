@@ -1,0 +1,2072 @@
+2024-07-01
+[13:11:12.632] <Andreu Botella>
+I was thinking that the unhandled rejection context here is `"foo"`, not `"baz"`:
+```js
+asyncVar.run("foo", main);
+
+async function main() {
+	await asyncVar.run("bar", async () => {
+		await asyncVar.run("baz", async () => {
+			throw new Error();
+		});
+	});
+}
+```
+
+[13:11:25.492] <Andreu Botella>
+so shouldn't it be the same for sync unhandled errors?
+
+[13:29:00.985] <littledan>
+I don't understand what you're getting at; the async/await case is different since it corresponds to a bunch of nested try/catch/rethrow patterns.
+
+[13:30:51.055] <Andreu Botella>
+will that be obvious to developers?
+
+[13:31:28.305] <littledan>
+no, developers will expect that the inner place where the error inside the async/await is the source. But making it "also broken" for sync exceptions won't fix that expectation.
+
+[20:29:35.348] <Steve Hicks>
+Are we talking about the callback's context or the one that's hung on the `unhandledrejection`/`error` event?  If the former, I'm arguing it should always be registration context.  Would it be possible for `event.errorSnapshot` to be `"baz"` even for the `unhandledrejection` case?
+
+[20:32:37.245] <Steve Hicks>
+I've come around to the view that one of the advantages of heterogeneous access to causal contexts (which I was arguing against a few weeks ago) is that you can target more clearly exactly which context you get.
+
+[20:32:38.071] <littledan>
+I think we're talking about the supplemental context that exists as a property
+
+[20:32:57.470] <littledan>
+even for that there's a lot of decisions to make!
+
+[20:33:07.685] <Steve Hicks>
+yes there are
+
+[20:33:30.695] <littledan>
+we *could* expose a whole bunch of them, but IMO one of them will probably be good enough to start, and people won't really be so great at choosing between a bunch of them anyway
+
+[20:33:50.641] <Steve Hicks>
+so i guess i'm asking, is there a reasonable way to spec it so that the unhandled rejection is _also_ baz?
+
+[20:34:05.267] <Steve Hicks>
+right, I don't think we should expose a ton
+
+[20:34:47.900] <littledan>
+> <@stephenhicks:matrix.org> so i guess i'm asking, is there a reasonable way to spec it so that the unhandled rejection is _also_ baz?
+
+I have a huge amount of trouble understanding how that'd work. BUT we could make it so that error objects have a causal context when they're allocated or thrown for the first time, and maybe that'd solve most of the problem.
+
+[20:35:00.275] <Stephen Belanger>
+IMO error construction should capture a context snapshot and you can read out of that later by accessing some property on that error.
+
+[20:35:10.582] <littledan>
+jinx
+
+[20:35:25.876] <Stephen Belanger>
+Yeah.
+
+[20:35:28.026] <littledan>
+(I prefer allocated better than first thrown too)
+
+[20:35:43.444] <Steve Hicks>
+i think that's a good balance
+
+[20:36:16.217] <Stephen Belanger>
+First thrown is a bit mysterious but possibly more correct. You need extra logic to detect if it already HAS a context on a rethrow though.
+
+[20:36:52.379] <littledan>
+first thrown is sad-feeling because it means mutating an object. what if the same thing is thrown twice? anyway that is not very pragmatic motivation, it's my theorist side talking
+
+[20:37:49.990] <Stephen Belanger>
+Yeah. Almost makes more sense to not be attached to the Error object, but then where would you put it?
+
+[20:37:50.577] <littledan>
+but we might still need a causative context for unhandled rejections in case they aren't error objects
+
+[20:38:04.627] <Stephen Belanger>
+True.
+
+[20:38:09.280] <littledan>
+> <@stephenbelanger:matrix.org> Yeah. Almost makes more sense to not be attached to the Error object, but then where would you put it?
+
+it could be on the event (but still, requires extra machinery in implementations)
+
+[20:38:49.832] <Stephen Belanger>
+For unhandledRejection we probably _would_ need the point it throws and not an Error property given you _can_ throw non-errors and unfortunately sometimes people do. 😐
+
+[20:39:03.264] <Steve Hicks>
+unhandledrejection isn't dispatched synchronously, so it's a little more awkward
+
+[20:39:29.808] <Steve Hicks>
+ideally it could reuse the same mechanism for synchronous events (i.e. dispatchEvent captures the snapshot)
+
+[20:40:22.246] <littledan>
+as we've previously reasoned, we could either store the context when the Promise is allocated (as in Node) or rejected (as in the current spec). I guess in either case, it could be in the Promise itself, and then it's only read by the unhandled rejection thing.
+
+[20:41:16.861] <Stephen Belanger>
+Capturing on dispatchEvent also means we could have _anything_ be able to access both register time _and_ call time contexts. 🤔
+
+[20:41:20.821] <littledan>
+I previously convinced myself that the rejected-time context is definitely way better, but now, with distance, I could see that either could be OK...
+
+[20:41:38.037] <littledan>
+> <@stephenbelanger:matrix.org> Capturing on dispatchEvent also means we could have _anything_ be able to access both register time _and_ call time contexts. 🤔
+
+lots of stuff isn't dispatchEvent...
+
+[20:41:44.945] <littledan>
+unless you mean the internal equivalent
+
+[20:41:55.627] <Stephen Belanger>
+Yes, internal equivalent.
+
+[20:42:00.217] <Steve Hicks>
+reject-time means you're not making as many unused snapshots
+
+[20:42:33.598] <littledan>
+> <@stephenbelanger:matrix.org> Yes, internal equivalent.
+
+yeah so conversations with DOM people like Anne seemed to point to, we'd only get this little by little, for particular things where it made sense, since it's complicated and depends on that particular API's details
+
+[20:42:46.476] <littledan>
+> <@stephenhicks:matrix.org> reject-time means you're not making as many unused snapshots
+
+but "making a snapshot" is copying a pointer
+
+[20:43:02.838] <littledan>
+we're *not* doing an allocation, in particular
+
+[20:43:08.714] <Steve Hicks>
+is there a concern about lifetime management?
+
+[20:43:31.951] <littledan>
+> <@stephenhicks:matrix.org> is there a concern about lifetime management?
+
+well, IMO we should give a fresh object identity for the snapshot each time you use it, so we don't have to worry about that
+
+[20:43:47.404] <littledan>
+via the getter
+
+[20:43:47.976] <Stephen Belanger>
+> <@littledan:matrix.org> yeah so conversations with DOM people like Anne seemed to point to, we'd only get this little by little, for particular things where it made sense, since it's complicated and depends on that particular API's details
+
+I mean…that’s possibly fine? We just need to make a bunch of individual cases for each API, which it seemed like Andreu was already doing the research work for?
+
+[20:43:57.816] <littledan>
+or maybe that's too weird and un-getter-like?
+
+[20:44:37.878] <littledan>
+the alternative is, you eagerly stash a pointer to the underlying data structure, but somehow you can dynamically type check that, and on first access, you replace it with a snapshot in place, and subsequent accesses notice that it's already a snapshot
+
+[20:45:01.687] <Steve Hicks>
+> <@littledan:matrix.org> well, IMO we should give a fresh object identity for the snapshot each time you use it, so we don't have to worry about that
+
+Not sure we're talking about the same thing?  IIUC there was concern about when a snapshot was no longer reachable (hence all the explicit resource management discussions) and if we've got a never-will-be-used snapshot hanging on a long-lived promise, that could confuse it
+
+[20:45:50.463] <littledan>
+> <@stephenbelanger:matrix.org> I mean…that’s possibly fine? We just need to make a bunch of individual cases for each API, which it seemed like Andreu was already doing the research work for?
+
+yes, though there's still the question of, "are we doing this now or 'later'". IMO we should identify the cases where we believe it's needed *now* (e.g., some of this error stuff) and document why it's needed, and expect that the initially shipped version doesn't include so many of these
+
+[20:46:24.810] <littledan>
+> <@stephenhicks:matrix.org> Not sure we're talking about the same thing?  IIUC there was concern about when a snapshot was no longer reachable (hence all the explicit resource management discussions) and if we've got a never-will-be-used snapshot hanging on a long-lived promise, that could confuse it
+
+oh oops I was talking about a superficial object identity issue, totally separate. For lifetime.... yeah just leak?
+
+[20:46:34.680] <littledan>
+I don't see a solution to this lifetime question
+
+[20:46:55.726] <Stephen Belanger>
+Selfishly, APM’s probably won’t care as we’re focused on servers where most of those APIs don’t exist anyway. 😅
+
+[20:47:33.257] <littledan>
+well, some people care about client-side performance monitoring, but I take it that's not your team
+
+[20:47:57.653] <littledan>
+I guess the lifetime thing might be especially bad for something like Error objects, where it might be really non-obvious what you're keeping around
+
+[20:48:02.726] <Steve Hicks>
+you could have HostPromiseRejectionHandler add/remove it?
+
+[20:48:05.848] <littledan>
+and you can imagine keeping errors around
+
+[20:48:16.820] <littledan>
+> <@stephenhicks:matrix.org> you could have HostPromiseRejectionHandler add/remove it?
+
+it would modify the error?
+
+[20:48:37.602] <Steve Hicks>
+> <@littledan:matrix.org> well, some people care about client-side performance monitoring, but I take it that's not your team
+
+this is our use case
+
+[20:49:20.500] <Steve Hicks>
+> <@littledan:matrix.org> it would modify the error?
+
+no, the promise
+
+[20:50:13.722] <littledan>
+oh, right... yeah that makes sense, the unhandled rejection can only happen once. (In fact, maybe the spec doesn't even say any of this, since it's implied by unreachability.) But this doesn't handle the error issue.
+
+[20:50:19.719] <Justin Ridgewell>
+> <@stephenbelanger:matrix.org> For unhandledRejection we probably _would_ need the point it throws and not an Error property given you _can_ throw non-errors and unfortunately sometimes people do. 😐
+
+I’d honestly be happy saying that’s an anti-pattern and you don’t get the correct context in this case.
+
+[20:50:56.132] <Justin Ridgewell>
+> <@littledan:matrix.org> as we've previously reasoned, we could either store the context when the Promise is allocated (as in Node) or rejected (as in the current spec). I guess in either case, it could be in the Promise itself, and then it's only read by the unhandled rejection thing.
+
+I don’t think this helps in Andreu’s code sample, unless we’re expecting the `”foo”` context
+
+[20:50:57.957] <littledan>
+> <@jridgewell:matrix.org> I’d honestly be happy saying that’s an anti-pattern and you don’t get the correct context in this case.
+
+actually we care a lot about this case at Bloomberg, but maybe for reasons which don't deserve to be prioritized
+
+[20:51:23.217] <littledan>
+> <@jridgewell:matrix.org> I don’t think this helps in Andreu’s code sample, unless we’re expecting the `”foo”` context
+
+that's right, I'm discussing strategies for getting "foo"
+
+[20:51:32.696] <Steve Hicks>
+Google also cares about throwing non-errors, but we believe the solution is "Don't do that" rather than bloating the standards to account for it
+
+[20:52:06.461] <littledan>
+well, maybe we can look into the "don't do that" path... maybe Chengzhong can follow up on this?
+
+[20:52:10.625] <littledan>
+Chengzhong Wu: ^
+
+[20:53:55.953] <Steve Hicks>
+> <@littledan:matrix.org> well, maybe we can look into the "don't do that" path... maybe Chengzhong can follow up on this?
+
+(aside) in particular, one strategy we're consider is to transpile all `throw x`s to `throw trackNonError(x)` that throws a real error with a stack trace asynchronously so as to at least get some logging in place to identify all the offenders
+
+[20:54:25.584] <Justin Ridgewell>
+Are you suggesting we attach the context onto the error instead of just running the `unhandledRejectionHandler` in the correct context?
+
+[20:54:52.443] <Steve Hicks>
+> <@jridgewell:matrix.org> Are you suggesting we attach the context onto the error instead of just running the `unhandledRejectionHandler` in the correct context?
+
+Yes?
+
+[20:55:28.157] <Steve Hicks>
+at that point, maybe there's not as much of a reason to even attach a context to `unhandledrejection`?
+
+[20:55:28.402] <littledan>
+> <@jridgewell:matrix.org> Are you suggesting we attach the context onto the error instead of just running the `unhandledRejectionHandler` in the correct context?
+
+well, we're somewhat deep into this thread of "run everything in registration context, and the 'correct' context is off to the side somewhere", and so we're trying to reason about whether the error's context is enough, or if we also need the rejection's context
+
+[20:55:41.581] <littledan>
+if we get the rejection's context, it could be exposed in the event
+
+[20:57:00.576] <Steve Hicks>
+I'm still hopeful that maybe we can get a more general resolution context for promises, but my understanding is that littledan has reason to think that's not feasible
+
+[20:58:34.663] <littledan>
+I think a general resolution context for all promises would be seen as an information leak, but again that's not a very pragmatic reason for anything. Definitely it's easier to *just* capture the context where resolve()/reject() was done, rather than have that somehow be propagated across .then() as we've previously discussed.
+
+[21:02:40.135] <littledan>
+with the semantics I'm picturing for capturing causal contexts for all Promises, for async functions, the resolve/reject context would be boring: it would be the context when the async function was called
+
+[21:03:31.930] <littledan>
+it would only be something different if you call the promise constructor/withResolvers
+
+[21:06:54.639] <Chengzhong Wu>
+> <@littledan:matrix.org> well, maybe we can look into the "don't do that" path... maybe Chengzhong can follow up on this?
+
+I am not a fan of granting "throw" super power in spec to recover stacks and contexts either. Definitely, people can throw primitive values, just don't do that
+
+[21:07:24.570] <littledan>
+> <@legendecas:matrix.org> I am not a fan of granting "throw" super power in spec to recover stacks and contexts either. Definitely, people can throw primitive values, just don't do that
+
+OK, but how does this apply to unhandled rejections?
+
+[21:08:38.166] <Chengzhong Wu>
+I think it could be a property of PromiseRejectionEvent/ErrorEvent, as documented in https://github.com/tc39/proposal-async-context/pull/94/files#diff-85367a6a792209cf5826726990ddd1f0fd7a572bac4162097bc5e7e192aa625cR295, updated today
+
+[21:09:18.877] <Chengzhong Wu>
+Well, I think this could be definitely in its own piece of document expansion.
+
+[21:09:36.788] <littledan>
+isn't putting a context in ErrorEvent giving those superpowers?
+
+[21:10:14.561] <Chengzhong Wu>
+ErrorEvents are errors captured at the host level
+
+[21:10:23.356] <Chengzhong Wu>
+"throw" itself doesn't have this superpower
+
+[21:10:36.444] <Chengzhong Wu>
+so this won't have a re-throw problem
+
+[21:38:53.069] <Steve Hicks>
+Hosts already compute stack traces at error construction time, so it seems pretty reasonable to also copy the context pointer at the same time.  But I'm a little fuzzy on how this proposal interacts with that, since EcmaScript doesn't even mention `stack` anywhere, even non-normatively.
+
+[21:39:21.802] <Steve Hicks>
+Where are we planning on documenting the various DOM interactions?
+
+[21:39:48.996] <Chengzhong Wu>
+> <@stephenhicks:matrix.org> Hosts already compute stack traces at error construction time, so it seems pretty reasonable to also copy the context pointer at the same time.  But I'm a little fuzzy on how this proposal interacts with that, since EcmaScript doesn't even mention `stack` anywhere, even non-normatively.
+
+it's being worked at https://github.com/tc39/proposal-error-stacks.
+
+[21:40:16.488] <littledan>
+> <@stephenhicks:matrix.org> Where are we planning on documenting the various DOM interactions?
+
+we'll need to do so in places linked from https://github.com/whatwg/html/issues/10432 . I believe Andreu Botella is working on a document for this.
+
+[21:42:05.389] <littledan>
+> <@legendecas:matrix.org> it's being worked at https://github.com/tc39/proposal-error-stacks.
+
+"Being worked on" is generous for this proposal; the champions do not plan to work in a way that meets the (reasonable, IMO) requirements of browsers for spec work in this area. So we should definitely not depend on it.
+
+[21:42:24.567] <littledan>
+I don't think there's active work in that repo either, given that browsers expressed requirements and that was demotivating
+
+[21:43:04.814] <Chengzhong Wu>
+😅 "stalled for years"
+
+[21:48:03.750] <littledan>
+yeah I think if you don't really get to make a big point about this happening "for years" when it's a reasonable thing requested and you just decided to not do it. "stalled for years" implies that something is actually happening.
+
+[22:03:42.676] <Stephen Belanger>
+> <@littledan:matrix.org> well, some people care about client-side performance monitoring, but I take it that's not your team
+
+Not my team, but also client monitoring has not generally had that level of capability yet, so it’s still a feature add even without all the things covered. Of course completeness is the ideal, but it’s a difficult spec so I can see it being hard to cover everything at once.
+
+[22:35:41.208] <littledan>
+client monitoring in general? I'm curious whether Steve Hicks 's effort is for refining present monitoring, or making a new system that doesn't exist yet.
+
+[22:38:11.554] <littledan>
+My goal is to build a reasonable basis for client-side monitoring, not reaching either extreme of "focus on server side now, do client side later" or "expose everything interesting that goes on in the client"
+
+
+2024-07-02
+[00:13:39.180] <Stephen Belanger>
+In general. There’s some degree of browser tracing presently, but not nearly the maturity of servers. I agree that considering all runtime types is best though. Just pointing out server tracers won’t care so much about some of these concerns as they will not impact us.
+
+[12:32:53.805] <Andreu Botella>
+I have a PR for the spec infra for the `error` event, PTAL: https://github.com/tc39/proposal-async-context/pull/95
+
+[12:54:50.006] <littledan>
+> <@abotella:igalia.com> I have a PR for the spec infra for the `error` event, PTAL: https://github.com/tc39/proposal-async-context/pull/95
+
+did we decide what the semantics would be at runtime for the error event on the web? Is that documented somewhere?
+
+[12:56:51.579] <Andreu Botella>
+I don't think we reached a decision, but that PR does what you would expect, even for primitive exceptions
+
+
+2024-07-03
+[01:54:28.096] <Steve Hicks>
+It's mostly the latter - we have some very limited client-side monitoring today via explicit tracer propagation, but we've found it to be difficult for a few reasons: it's easy to forget to pass the tracer along, or to use it improperly, and it's viral, requiring every function signature to adapt to pass it along, so it's impractical to adopt in products that aren't already using it.  Our experience with server languages is that it really needs to be implicit, so that's why we're really interested in AsyncContext, and are experimenting with building out some new reporting systems based on that approach.  To that end, we're certainly not looking for "exposing everything that goes on" - but we _do_ need to make sure that we can integrate the tracing system into the framework at all, which we know is going to require avoiding registration-time snapshotting in at least some userland APIs, and possibly also some builtins.
+
+[01:58:55.197] <Steve Hicks>
+> <@abotella:igalia.com> I have a PR for the spec infra for the `error` event, PTAL: https://github.com/tc39/proposal-async-context/pull/95
+
+I'm confused - it looks like that PR is adding a whole new runtime semantics section for try statements, but shouldn't it be modifying the existing one?
+
+[02:00:10.103] <Steve Hicks>
+oh wait, I think I see - it's modifying the version that's already in the proposal...
+
+[02:00:17.810] <Steve Hicks>
+which doesn't have that section at all yet
+
+[02:00:33.209] <Steve Hicks>
+Is there an easy way to see it as a diff from the current standard?
+
+[02:01:57.799] <Andreu Botella>
+the rendered spec has the differences with the current standard as red and green `<ins>` and `<del>` sections
+
+[02:02:06.189] <Andreu Botella>
+you can check out the PR and do `npm run build`
+
+[02:05:58.798] <Steve Hicks>
+Does anything else AsyncContext-related live in the Agent Record at this point?  I don't think it's a problem, but I've been casually implementing the spec in my spare time and so far haven't touched the Agent Record yet (and at this point I've got almost the entire core language done, with just most of the runtime libraries missing).
+
+[02:07:50.740] <Steve Hicks>
+(and to answer my own question - yes... AsyncContextMapping lives there)
+
+[05:24:20.550] <snek>
+does anyone have info on how many ALS variables tend to be in use in applications that do make use of them? my assumption atm is not very many but I'd love hard data.
+
+[11:13:14.494] <littledan>
+oh yeah I thought we'd use the execution context to hold this kind of thing
+
+[11:14:12.505] <littledan>
+> <@devsnek:matrix.org> does anyone have info on how many ALS variables tend to be in use in applications that do make use of them? my assumption atm is not very many but I'd love hard data.
+
+Yeah, I hope people use tens to hundreds at most (I don't have data)
+
+[16:10:40.894] <Stephen Belanger>
+10+ is not uncommon, but more than 100 would be very rare. For the most part there’s a single store for each observability project, which often people have a couple installed, and then one in most routing frameworks, which there’s generally not more than one or two of installed. Sometimes companies build their own internally, which I don’t have numbers for how many instances they use internally there, but would assume similarly using a single store for their purpose.
+
+[16:11:27.092] <littledan>
+I agree that >100 should be rare--it'd generally be a bug. I want to make sure we're considering React Context-type stuff in our analyses though.
+
+[16:39:17.895] <Andreu Botella>
+Since we're thinking of exposing the causal/originating context as a nullable property on event objects, we should pick a property name
+
+
+2024-07-04
+[01:17:22.960] <snek>
+> <@littledan:matrix.org> oh yeah I thought we'd use the execution context to hold this kind of thing
+
+wouldn't that mean every time the execution context changes we need to copy the value over
+
+[01:21:34.794] <snek>
+wrt number of variables... should we put bounds on the algorithmic complexity of variable.run/get like we do for Map/Set? 
+
+[02:40:05.555] <littledan>
+> <@devsnek:matrix.org> wrt number of variables... should we put bounds on the algorithmic complexity of variable.run/get like we do for Map/Set? 
+
+You mean, tell everyone they are expected to optimize for >100 variables? I am not sure; maybe it is OK for people to decide that they are slow. We don’t do this for objects.
+
+[02:40:47.714] <snek>
+well specifically just because we specify them with lists
+
+[02:40:55.237] <littledan>
+> <@devsnek:matrix.org> wouldn't that mean every time the execution context changes we need to copy the value over
+
+I think in this throw case you don’t want to copy
+
+[02:41:25.840] <littledan>
+> <@devsnek:matrix.org> well specifically just because we specify them with lists
+
+What if we include a note saying “btw you can implement this with a hamt”
+
+[02:45:42.402] <snek>
+> Maps must be implemented using either hash tables or other mechanisms that, on average, provide access times that are sublinear on the number of elements in the collection. The data structure used in this specification is only intended to describe the required observable semantics of Maps. It is not intended to be a viable implementation model.
+
+[02:46:41.056] <snek>
+something like this could be reasonable i think
+
+[02:46:43.589] <snek>
+i guess i can open an issue
+
+[03:02:10.476] <Steve Hicks>
+> <@devsnek:matrix.org> wrt number of variables... should we put bounds on the algorithmic complexity of variable.run/get like we do for Map/Set?
+
+My understanding is that v8 is intending to actually use a linked list, under the assumption that the number will be pretty small, so requiring sublinear complexity may be a (bit of a) nonstarter for them.
+
+[03:02:44.459] <snek>
+they're planning to start with a linked list but they've outlined a few other implementation strategies to try next
+
+[03:03:01.562] <snek>
+either way, if we expect react apps to have 100 of these, O(n) might not be great
+
+[03:04:11.719] <Steve Hicks>
+> <@devsnek:matrix.org> wouldn't that mean every time the execution context changes we need to copy the value over
+
+IIUC, it would make function calls slightly more expensive (one more pointer to copy) but async context switches less expensive.  But since function calls are likely more common, it seems like the right trade-off to put it on the agent record.
+
+[03:07:07.391] <Steve Hicks>
+> <@devsnek:matrix.org> either way, if we expect react apps to have 100 of these, O(n) might not be great
+
+Even if there's 100s, if they're not all active at once it may not matter.  I'd expect any variables involved in rendering one component shouldn't escape into unrelated calls (under the current flow-around semantics).
+
+[03:07:50.604] <Steve Hicks>
+But I'm not against speccing defensively here
+
+[11:01:26.822] <littledan>
+I think we should not spec asymptotic behavior here. First priority for engines should be to optimize the <100 common case. Better to just make a suggestion in a note.
+
+[11:01:58.559] <littledan>
+> <@devsnek:matrix.org> they're planning to start with a linked list but they've outlined a few other implementation strategies to try next
+
+Note that they = Andreu and Chengzhong ;)
+
+
+2024-07-08
+[19:04:27.649] <Justin Ridgewell>
+> <@devsnek:matrix.org> either way, if we expect react apps to have 100 of these, O(n) might not be great
+
+React Contexts do not need AC, and I don’t think they’re even compatible beacuse of React’s fiber batching mechanism.
+
+[19:06:02.477] <Justin Ridgewell>
+> <@stephenhicks:matrix.org> IIUC, it would make function calls slightly more expensive (one more pointer to copy) but async context switches less expensive.  But since function calls are likely more common, it seems like the right trade-off to put it on the agent record.
+
+Sorry, what new thing are we putting on the agent record?
+
+[19:26:36.173] <Steve Hicks>
+The proposal as written puts `[[AsyncContextMapping]]` on the agent record, and #95 also adds `[[ThrowAsyncContextMapping]]`.
+
+[19:27:43.101] <Steve Hicks>
+to what extent that's just an implementation detail is unclear to me - if an engine wanted to hold it on the execution context, that might be just as feasible?
+
+[19:46:00.340] <Andreu Botella>
+I think for `[[AsyncContextMapping]]`, it'd be implementable as a property of the execution context
+
+[19:47:18.694] <Andreu Botella>
+for `[[ThrowAsyncContextMapping]]` too I think (or I hope)
+
+[19:48:18.544] <Andreu Botella>
+HTML needs abrupt completions to hold information related to when the exception was thrown, that currently isn't passed along in the spec
+
+[19:48:41.871] <Andreu Botella>
+the idea would be that in a future where that is added to the JS spec, the throw context would be part of that data
+
+[19:49:49.169] <Andreu Botella>
+I haven't fully checked whether the behavior with #95 would be equivalent to that, but ideally it would be
+
+[19:54:12.685] <littledan>
+> <@jridgewell:matrix.org> React Contexts do not need AC, and I don’t think they’re even compatible beacuse of React’s fiber batching mechanism.
+
+Can you elaborate on this? I know it doesn’t *need* it, but I thought it might be a good fit if async await were to ever be enabled on the client side in conjunction with hooks
+
+[20:04:22.748] <Justin Ridgewell>
+Component functiosn aren’t executed recusively, they’re pushed into a stack to be processed later on. When you return the `<Ctx.Provider value=…><Foo /></Ctx.Provider>` VDOM, that `Foo` component won’t be executed within the sync execution of `Ctx.Provider`. If `Foo` were to `useContext(Ctx)`, that would be tracked as part of the component’s internal state (which itself is stored in a AC), it woulnd’t store the context on its own AC variable.
+
+[20:07:02.751] <Justin Ridgewell>
+[Searching React’s codebase](https://github.com/search?q=repo%3Afacebook%2Freact+%22AsyncLocalStorage%3C%22&type=code) leads me to think there’ll be a single AC/ALS for the VDOM (and another specifically for Server request state)
+
+[20:07:30.336] <Justin Ridgewell>
+Which is exactly how I would implement this.
+
+[20:35:35.024] <snek>
+that's good to hear
+
+
+2024-07-09
+[07:21:16.417] <littledan>
+> <@jridgewell:matrix.org> Component functiosn aren’t executed recusively, they’re pushed into a stack to be processed later on. When you return the `<Ctx.Provider value=…><Foo /></Ctx.Provider>` VDOM, that `Foo` component won’t be executed within the sync execution of `Ctx.Provider`. If `Foo` were to `useContext(Ctx)`, that would be tracked as part of the component’s internal state (which itself is stored in a AC), it woulnd’t store the context on its own AC variable.
+
+I don’t get it; isn’t this what AsyncContext.Snapshot is for?
+
+[07:22:14.315] <littledan>
+I thought, in the server, an AsyncContext variable for the hooks state
+
+[07:27:57.138] <littledan>
+In general, I think conceptually, React Context is doing the same thing as AsyncContext. It just depends on the framework saving and restoring snapshots all over the place 
+
+[07:30:34.410] <littledan>
+This is an important question because if we wanted to use AsyncContext variables for other things, like having an ambient AbortSignal, we would be depending on frameworks doing this snapshotting. Otherwise it wouldn’t work.
+
+[16:00:53.115] <Steve Hicks>
+right, this is basically "the ecosystem adoption problem".
+
+[16:03:34.894] <Chengzhong Wu>
+We are on the call now
+
+[17:23:11.769] <littledan>
+How did the call go? I am having some trouble understanding the strength of the requirement that Matteo and Stephen were talking about in the notes
+
+[17:23:44.968] <littledan>
+I couldn’t really understand why taking a callback as a parameter wouldn’t work for those cases
+
+[17:23:50.541] <littledan>
+Sorry I missed it
+
+[17:25:12.349] <Andreu Botella>
+it's not that it wouldn't work, but that it wouldn't be idiomatic, or it'd take a lot more boilerplate than the alternative
+
+[17:25:15.732] <littledan>
+I actually don’t understand what is being asked for. How broad should the .set take effect?
+
+[17:25:28.600] <Andreu Botella>
+for tests, if you have set/enterWith, you could set the context in `beforeEach`
+
+[17:25:54.296] <littledan>
+Sure, I can see that, I guess what I don’t understand is *how* bad it is
+
+[17:26:14.002] <littledan>
+How bad would it be if we deferred enterWith/set for “later”?
+
+[17:28:23.586] <littledan>
+In general, there is an idiom where you store a mutable object in the asynccontext variable, and accessing the variable gets that object and then gets what it is wrapping. Every time you are tempted to do .set, you .get the variable and then set what it is wrapping. Are these semantics what we want for enterWith, or is it supposed to take effect within a more narrow scope?
+
+[17:29:23.976] <littledan>
+This is the difference between “trivial” and “a massive design change”
+
+[17:29:43.179] <Andreu Botella>
+I think Stephen was arguing for a more narrow scope
+
+[17:29:58.444] <littledan>
+(Because we could make some sugar for the idiom I described, if desired)
+
+[17:30:33.890] <littledan>
+> <@abotella:igalia.com> I think Stephen was arguing for a more narrow scope
+
+It would be good to hear from both Stephen Belanger and Matteo Collina here
+
+[17:30:59.841] <littledan>
+If you do want a narrower scope: how would you like to define that scope?
+
+[17:33:47.534] <littledan>
+(In case I wasn’t clear: the broad scoped version is easier)
+
+[17:34:02.755] <Stephen Belanger>
+> <@abotella:igalia.com> it's not that it wouldn't work, but that it wouldn't be idiomatic, or it'd take a lot more boilerplate than the alternative
+
+No, there’s a lot of cases where taking a callback just doesn’t work. The example of storing a database connection in the top-level of one file and then trying to use it in another, for example. A common bootstrapping practice with top-level await.
+
+There are also quite a few cases where APMs need to use enterWith because we just don’t have the ability to wrap a desired scope in any sort of callback—we can’t change how user code behaves yet need to be able to flow context around it.
+
+[17:35:16.799] <littledan>
+> <@stephenbelanger:matrix.org> No, there’s a lot of cases where taking a callback just doesn’t work. The example of storing a database connection in the top-level of one file and then trying to use it in another, for example. A common bootstrapping practice with top-level await.
+> 
+> There are also quite a few cases where APMs need to use enterWith because we just don’t have the ability to wrap a desired scope in any sort of callback—we can’t change how user code behaves yet need to be able to flow context around it.
+
+Great, do you think you could reference a case where DataDog needs to do this? I had trouble tracing through what it was used for in the open source code
+
+[17:35:52.489] <littledan>
+ it definitely is used there, I just don’t understand the usage 
+
+[17:35:53.495] <Stephen Belanger>
+As I described in the call, the semantics are essentially the same—the scopes still exist—just decoupling the changing of the value from the providing of a scope means the scope can be raised upward or made implicit in many cases. An implicit scope around the execution of the application, for example, would solve the database connection sharing problem.
+
+[17:36:36.311] <littledan>
+“The scopes still exist” when is a scope created?
+
+[17:36:55.589] <Stephen Belanger>
+I need to find time to write up a proper explanation of exactly how and why this works…hopefully I can find some time for that at some point…
+
+[17:37:28.337] <littledan>
+Maybe you can fill in parts of the notes if you said something that wasn’t captured
+
+[17:38:41.473] <littledan>
+I don’t understand what an implicit scope around the application means… doesn’t the default value handle that?
+
+[17:40:58.981] <Andreu Botella>
+not if the `AsyncContext.Variable` is created by a tracing library rather than by user code
+
+[17:42:09.351] <littledan>
+What is the difference in what the tracing library does, in this case?
+
+[17:42:16.708] <littledan>
+Is it one variable shared for many things?
+
+[17:43:14.467] <littledan>
+I mean, are we running multiple applications in the same process? 
+
+[17:44:08.862] <Stephen Belanger>
+Imagine a variable is created in fastify for it to manage its context. A user then wants to store their database connection in that after the fastify app has already been constructed and therefore already has its variable set up. They then expect that database connection to be readable in the top-level of another file that runs after that point.
+
+[17:44:52.242] <Stephen Belanger>
+You can’t do that without an implicit scope, and default values don’t work either because the variable already exists.
+
+[17:48:06.337] <littledan>
+Is the scope narrower than global here? Is this per request/response? Just trying to understand the scenario 
+
+[17:48:43.214] <littledan>
+Is Fastify in a position to say, “this is the outer bounds, so future set calls apply only here”?
+
+[17:49:01.646] <littledan>
+What I don’t understand is where implicit scope bounds need to be set
+
+[22:00:19.094] <snek>
+this is about whether the proposal should support an api like AsyncLocalStorage#enterWith? What's the reason to not support it?
+
+[22:16:49.626] <Steve Hicks>
+For the `beforeEach` case, I expect test runners could adapt pretty easily by providing a wrapping adapter - something like
+
+```
+aroundEach((test) => v.run(value, test));
+```
+
+would get the job done.
+
+[22:32:10.938] <Steve Hicks>
+> <@devsnek:matrix.org> this is about whether the proposal should support an api like AsyncLocalStorage#enterWith? What's the reason to not support it?
+
+The reason is that it breaks encapsulation.  The current proposal means that you have strong guarantees that a variable won't change during the course of a function, but if a child task can `enterWith` a new value, then it can affect the parent task in unexpected ways.  It also runs afoul of the requirements imposed by SES, and is unlikely to be accepted by the committee.
+
+That said, if you want to make your own `enterWith`able variable, it's easy enough:
+
+```
+class EnterableVar<T> {
+  private readonly internal: AsyncContext.Variable<[T]>;
+  constructor(opts = {}) {
+    this.internal = new AsyncContext.Variable({...opts, defaultValue: [opts.defaultValue]});
+  }
+  run(val, fn) {
+    return this.internal.run([val], fn);
+  }
+  get() {
+    return this.internal.get()[0];
+  }
+  enterWith(val) {
+    this.internal.get()[0] = val;
+  }
+}
+```
+
+[23:54:52.428] <Stephen Belanger>
+> <@stephenhicks:matrix.org> The reason is that it breaks encapsulation.  The current proposal means that you have strong guarantees that a variable won't change during the course of a function, but if a child task can `enterWith` a new value, then it can affect the parent task in unexpected ways.  It also runs afoul of the requirements imposed by SES, and is unlikely to be accepted by the committee.
+> 
+> That said, if you want to make your own `enterWith`able variable, it's easy enough:
+> 
+> ```
+> class EnterableVar<T> {
+>   private readonly internal: AsyncContext.Variable<[T]>;
+>   constructor(opts = {}) {
+>     this.internal = new AsyncContext.Variable({...opts, defaultValue: [opts.defaultValue]});
+>   }
+>   run(val, fn) {
+>     return this.internal.run([val], fn);
+>   }
+>   get() {
+>     return this.internal.get()[0];
+>   }
+>   enterWith(val) {
+>     this.internal.get()[0] = val;
+>   }
+> }
+> ```
+
+That's not necessarily true with implicit scopes. If any function call is made an implicit scope then breaking out would be impossible.
+
+
+2024-07-10
+[00:18:19.803] <Steve Hicks>
+> <@stephenbelanger:matrix.org> That's not necessarily true with implicit scopes. If any function call is made an implicit scope then breaking out would be impossible.
+
+My understanding is that this would add an unacceptable amount of overhead to _every_ function call, rather than just async functions, so it's basically a non-starter.
+
+[00:18:33.575] <Steve Hicks>
+(but I could be wrong about that)
+
+[00:20:00.245] <Steve Hicks>
+i'm a little more confident that it's an unacceptable overhead for polyfilling/transpilation
+
+[00:20:58.956] <Steve Hicks>
+(which, admittedly isn't a reason not to do it... but it would probably cause us to give up on using AsyncContext any time in the foreseeable future)
+
+[00:21:33.006] <Stephen Belanger>
+It actually shouldn't because then your "scope" can be held as a stack variable and just rely on stack semantics to manage where sets/gets route to.
+
+[00:24:36.004] <Stephen Belanger>
+It's actually _faster_ to put it in the function header as otherwise you're _always_ doing heap operations whereas treating it as a stack variable lets you both locate the stack slot to modify it and also do captures on async tasks or nested scopes as stack operations.
+
+[00:30:59.735] <Steve Hicks>
+polyfilling would require adding wrapping every function body (or every function call), which is just too expensive.  Also, this wouldn't help with the `beforeEach` situation, nor would it help achieve flow-through semantics.  So it's just a (dubious) ergonomics win.
+
+[01:45:13.863] <Stephen Belanger>
+It doesn't help `beforeEach` on its _own_. It _does_ help with flow-through semantics though.
+
+[01:46:09.368] <Steve Hicks>
+> <@stephenbelanger:matrix.org> It doesn't help `beforeEach` on its _own_. It _does_ help with flow-through semantics though.
+
+How? If the child function binds its own scope, then the calling scope won't observe any changes to it.
+
+[01:47:24.441] <Stephen Belanger>
+By linking the scopes to propagate between them. That's the whole _point_ of raising out the scopes like that--you have both something you can propagate _from_ but also something to propagate _to_ using the same construct.
+
+[01:48:32.712] <Stephen Belanger>
+It's not exactly a boundary around the _function_ though, it's a boundary around a sync segment of code. As with async/await boundaries, you need to produce a graph around _calls_ just as you would with _awaits_.
+
+[01:49:04.266] <Stephen Belanger>
+Which, again, _also_ benefits from happening on the stack.
+
+[01:50:34.982] <Stephen Belanger>
+When a call would be made, you can capture the current state, inside the function you can continue that context. On exiting a function you can allow the context to flow out to the caller and then the caller stack can decide if it wants to retain that context or restore what it captured before the call.
+
+[01:50:58.798] <Stephen Belanger>
+And you can do all that with the stack frames.
+
+[01:51:22.283] <Steve Hicks>
+how is that decision expressed?
+
+[01:53:07.878] <Stephen Belanger>
+We can generate additional code around any `call` instruction to do the capture before and after it can decide what to do with the context value as it is at the time of that call exiting--that could be to _keep_ that value if we want flow-through, or it could be to grab the reference out of the stack from _before_ the call and restore that.
+
+[01:53:34.158] <Stephen Belanger>
+To be clear, I mean putting all that in the generated bytecode, not user-controllable code.
+
+[01:54:23.042] <Steve Hicks>
+What I'm unclear on is _what_ determines whether it flows through or restores?  Is it something about the call?  Something about the variable?
+
+[01:56:49.717] <Stephen Belanger>
+A snapshot is stored in the captured before the call, and the current state just gets left as-is when the nested function exits. We can then send that current state to some API to tell it if we want to continue flowing that forward, and we can send the snapshot to another API for anything that wants to flow _around_. We can also have some logic to detect if there even _is_ any active stores to delete the code that does that unless there actually _is_ a store.
+
+[01:57:14.514] <Stephen Belanger>
+That's already done for PromiseHooks--it only injects the lifecycle event code if there's actually registered hooks.
+
+[02:04:56.009] <Steve Hicks>
+But _who_ decides?  Is it user code that runs somewhere (which is a non-starter performance-wise)?  I'm trying to understand concretely what you're suggesting, so I'll give a (wrong) concrete example.
+
+```
+const result1 = await func1(param);
+const result2 = await func2(result1);
+```
+
+Suppose the first one should flow through and the second call should flow around.  Then there's gotta be something different somewhere - can you give a mock-up of what that difference might look like?
+
+[02:06:13.103] <Stephen Belanger>
+No, this is all purely runtime code. If we have two variables, as has been suggested, the snapshot and the current state can get passed to the machinery that handles the flows for those two variables and does whatever it needs to do--which is generally just a pointer-copy.
+
+[02:07:50.218] <Stephen Belanger>
+This is all generated code I'm talking about. Nothing user-facing. We'd still be applying our own flow semantics, whatever those happen to be. Just we could do that on the stack generally, if we design the system carefully.
+
+[02:07:51.903] <Steve Hicks>
+ok so now I think you're saying there's two different types of variables that have built-in different propagation strategies.  IIUC merges need to be O(1) in the number of variables.
+
+[02:08:17.915] <Steve Hicks>
+which means O(1) different semantics
+
+[02:09:58.508] <Stephen Belanger>
+Merges are a separate problem, which I don't think is _actually_ all that important. We just need _a_ correct branch to link back to. Building merge contexts would be the ideal for APMs, but we can work around their absence well enough. We _can't_ work around having _no_ branch to link to though.
+
+[02:10:42.550] <Stephen Belanger>
+Ideally merges would be solved too, but that's much lower priority to me.
+
+[14:19:13.002] <Matteo Collina>
+> <@stephenhicks:matrix.org> The reason is that it breaks encapsulation.  The current proposal means that you have strong guarantees that a variable won't change during the course of a function, but if a child task can `enterWith` a new value, then it can affect the parent task in unexpected ways.  It also runs afoul of the requirements imposed by SES, and is unlikely to be accepted by the committee.
+> 
+> That said, if you want to make your own `enterWith`able variable, it's easy enough:
+> 
+> ```
+> class EnterableVar<T> {
+>   private readonly internal: AsyncContext.Variable<[T]>;
+>   constructor(opts = {}) {
+>     this.internal = new AsyncContext.Variable({...opts, defaultValue: [opts.defaultValue]});
+>   }
+>   run(val, fn) {
+>     return this.internal.run([val], fn);
+>   }
+>   get() {
+>     return this.internal.get()[0];
+>   }
+>   enterWith(val) {
+>     this.internal.get()[0] = val;
+>   }
+> }
+> ```
+
+Unfortunately that does not work to "fix" the use case. I don't see how you can think it would. You lose any sense of "globality" of the variable.
+
+[15:55:26.888] <Andreu Botella>
+Now that I think some more about the web needs for cross-realm keys in the mapping, I think those keys could be mapped to values which aren't JS values but spec-internal records 🤔
+
+[15:55:45.331] <Andreu Botella>
+how do we encode that into the spec?
+
+[15:56:58.924] <Andreu Botella>
+I guess we could just assert on `.get()` that the value is a JS value
+
+[16:03:39.050] <Steve Hicks>
+> <@mcollina:matrix.org> Unfortunately that does not work to "fix" the use case. I don't see how you can think it would. You lose any sense of "globality" of the variable.
+
+I don't understand - can you give a concrete example where it behaves differently/non-globally?
+
+[16:12:32.018] <Steve Hicks>
+Are you thinking about 5.6.3.4-5.a where it says "if SameValueZero(p.\[\[AsyncContextKey\]\], _asyncVariable_) is true, ..."?  As far as I'm aware, there's no idea of reference equality for records anywhere else in the spec, so that might be a new concept that we probably don't want to have to define.
+
+[16:13:36.328] <Andreu Botella>
+I was thinking on the *values* being records, the comparison on keys would not change
+
+[16:13:42.136] <Steve Hicks>
+maybe PrivateName does something like that, though?
+
+[16:13:55.960] <Andreu Botella>
+it'd be an assertion after that line, checking that the value is an ECMAScript language value
+
+[16:15:36.009] <Andreu Botella>
+well, it'd be turning that line into a multiline if
+
+[16:15:45.048] <Andreu Botella>
+and having the assertion inside the then, before returning
+
+[16:16:00.355] <Steve Hicks>
+I just checked and PrivateName is indeed a record that's compared by reference, e.g. https://tc39.es/ecma262/#sec-privateelementfind
+
+[16:16:43.267] <Steve Hicks>
+(but maybe I'm a step or two behind you here)
+
+[16:17:11.518] <Steve Hicks>
+what does mapping _to_ records do to help with cross-realm keys?
+
+[16:19:54.929] <Andreu Botella>
+well, the reason I was thinking of cross-realm keys was because of web specs using AsyncContext internally, and their keys might need to be cross-realm
+
+[16:20:17.344] <Andreu Botella>
+but the same kind of use case might also need records as values, since those keys would not ever be exposed to JS
+
+[16:20:39.900] <Andreu Botella>
+it's not directly to help with cross-realm keys, it's to help with the problem *that* solves
+
+[16:21:01.725] <Andreu Botella>
+it's better than having to wrap those records into a JS object somehow
+
+[16:21:50.565] <Steve Hicks>
+ah gotcha, so if the web spec isn't exposing the AsyncContext.Variable at all but just storing a random record as the value type - that makes sense
+
+[16:22:17.748] <Steve Hicks>
+That seems worth a textual note somewhere
+
+[16:22:37.660] <Steve Hicks>
+since otherwise just reading the ES spec would make it very confusing why the assertion is there
+
+[16:22:47.766] <Andreu Botella>
+definitely
+
+[16:45:39.735] <nicolo-ribaudo>
+> <@abotella:igalia.com> it's better than having to wrap those records into a JS object somehow
+
+What is the problem with doing this?
+
+[16:46:00.741] <nicolo-ribaudo>
+An object with an internal slot holding the record
+
+[16:48:17.342] <Andreu Botella>
+> <@nicolo-ribaudo:matrix.org> What is the problem with doing this?
+
+it's less ergonomic, especially for web specs, and if implemented literally it might keep a reference to the realm the object is created when there's no need for it
+
+[16:49:05.433] <Andreu Botella>
+I don't expect a lot of specs to use this, but it wouldn't only be used by, say, HTML
+
+[16:49:19.160] <Andreu Botella>
+`scheduler.yield()` does seem to have a clear use case for it
+
+[16:50:43.051] <Andreu Botella>
+but maybe that's niche enough that specs that use it can do the extra work
+
+[16:52:58.669] <nicolo-ribaudo>
+For specs there could be an AO StoreRecordInAsyncContext and GetRecordFromAsyncContext, that abstracts away the wrapping 
+
+[16:53:30.524] <nicolo-ribaudo>
+This is more of a decision for the spec editor though, let's discuss it during the editors stage 2.7 reviews :)
+
+[17:34:39.568] <Andreu Botella>
+I'm currently working on an explainer that would describe how web specs would have to deal with AsyncContext
+
+[17:35:30.022] <Andreu Botella>
+I'll go with "this is the complicated way that you have to do this currently, but we expect to add AOs to make things more ergonomic in the futuure"
+
+[21:40:35.642] <Justin Ridgewell>
+> <@littledan:matrix.org> I don’t get it; isn’t this what AsyncContext.Snapshot is for?
+
+How would you capture it? Components return VDOM, not snapshots. Even ignoring that, the way React implements Context via special handling of the VDOM structure, it would require invoking the batched queue within new function calls, breaking the purpose of the batching code (to avoid recursion)
+
+[21:47:15.785] <Justin Ridgewell>
+> <@abotella:igalia.com> for tests, if you have set/enterWith, you could set the context in `beforeEach`
+
+I remember this being brought up in https://github.com/nodejs/node/issues/53037#issuecomment-2136202299. It seems like the test frameworks could just add an API that allows set a `Snapshot` instance that test will be run within.
+
+[22:02:45.231] <Justin Ridgewell>
+Something like:
+```js
+describe("asynct context", () => {
+  const ctx = new AsyncContext.Variable();
+
+  beforeEach(() => {
+    ctx.run(1, () => {
+      jest.setSnapshot(new AsyncContext.Snapshot());
+    });
+  });
+
+  it('run in snapshot', () => {
+    expect(ctx.get()).toBe(1);
+  });
+});
+```
+
+[22:22:12.206] <Stephen Belanger>
+That seems to kind of defeat the _point_ of AsyncContext which is to _not_ need to change APIs and pass things around manually. 😅
+
+[22:26:27.089] <Justin Ridgewell>
+I think `beforeEach` is already a weird API, becuase it’s purpose is to do setup work that would be done by the user’s code already by the time the call is being made. Having a `setSnapshot` API allows the user’s real code to not change and still keep a strong encapsulation of the variable.
+
+[22:29:26.486] <Stephen Belanger>
+That also doesn’t solve that this problem is not unique to test frameworks, it’s a generalized _pattern_ of wanting to share data across disconnected but sequential async systems. This whole scenario is what _most_ use of ALS in Node.js has been.
+
+[22:30:13.618] <Stephen Belanger>
+You get the same problem with middleware layers in routing frameworks.
+
+[22:31:01.038] <Stephen Belanger>
+And also most lifecycle event plugin systems.
+
+[22:31:41.560] <Stephen Belanger>
+And of course most APM instrumentation, which is the source of my concern specifically.
+
+[22:32:57.306] <Stephen Belanger>
+Through flow is what most existing context users expect.
+
+
+2024-07-11
+[16:11:41.769] <Steve Hicks>
+> <@mcollina:matrix.org> Unfortunately that does not work to "fix" the use case. I don't see how you can think it would. You lose any sense of "globality" of the variable.
+
+Bumping this - can you elaborate on what you mean by "globality"?  I'm clearly missing something because I don't understand what's missing with the approach of indirecting via a mutable holder object.
+
+[16:25:08.204] <littledan>
+> <@jridgewell:matrix.org> How would you capture it? Components return VDOM, not snapshots. Even ignoring that, the way React implements Context via special handling of the VDOM structure, it would require invoking the batched queue within new function calls, breaking the purpose of the batching code (to avoid recursion)
+
+you could put an AsyncContext.Snapshot instance in each VDOM node, to be restored when rendering? maybe that's too expensive.
+
+[16:26:35.570] <littledan>
+For tests, as well as middleware: what if there were a context object that you could set variables on, and then when running the inner thing, you do the series of .run calls? this gives you a more ergonomic way to do what Justin suggested above.
+
+[16:27:58.402] <littledan>
+```js
+describe("asynct context", () => {
+ const ctx = new AsyncContext.Variable();
+
+  beforeEach(() => {
+    jest.setAsyncContextVariable(ctx, 1);
+  });
+
+  it('run in snapshot', () => {
+    expect(ctx.get()).toBe(1);
+  });
+});
+```
+
+[16:31:00.545] <littledan>
+> <@stephenhicks:matrix.org> Bumping this - can you elaborate on what you mean by "globality"?  I'm clearly missing something because I don't understand what's missing with the approach of indirecting via a mutable holder object.
+
++1 I'm also trying to understand here. If we're looking for just globality, I don't see how this approach fails--just call enterWith and not run, and you'll be altering the thing in the outer scope. The only thing is, it doesn't give you a callback-less *narrowing* of the scope.
+
+
+2024-07-15
+[10:47:51.887] <Chengzhong Wu>
+FYI: https://github.com/tc39/proposal-async-context/pull/98 defines the module top level context
+
+
+2024-07-18
+[12:26:37.114] <Andreu Botella>
+so for events in the web integration, the current idea (since we discussed it with various web platform folks in the Web Engines Hackfest) is to add a property to the event object containing the `AsyncContext.Snapshot` for the originating/causal event (possibly `null`)
+
+[12:27:19.611] <Andreu Botella>
+does anyone want to pitch in with ideas for the name of that property? `originatingContext`? `causalContext`? `causalContextSnapshot`?
+
+[12:27:28.587] <Andreu Botella>
+I'm not sure any of those are great, does anyone have ideas?
+
+[13:04:56.887] <littledan>
+I vote that we try to consistently use the term “snapshot” when referring to context maps
+
+[13:05:17.514] <littledan>
+But there are many possible ways to call this while including that word
+
+[16:31:52.926] <Steve Hicks>
+Relevant words: origin(al|ating)?, trigger(ing)?, causal, dispatch(-time)?, unrestored, outer, source, init(ial|iating), starting, previous, flow(-through)?
+
+[16:33:04.643] <Steve Hicks>
+I'm partial to `originSnapshot`, `dispatchSnapshot`, or `initialSnapshot`, I think.
+
+[16:37:04.780] <nicolo-ribaudo>
+Origin already has a meaning on the web, I would prefer anything else
+
+[16:48:10.770] <Steve Hicks>
+Ok, then (1) `originalSnapshot`, (2) `originatingSnapshot`, (3) `dispatchSnapshot`, or (4) `initialSnapshot`.
+
+[17:51:28.544] <snek>
+`asyncContextSnapshot`
+
+[17:58:27.701] <Stephen Belanger>
+`dispatchContext` makes sense to me in this specific context as it indicates it's specifically when the event dispatch call happened.
+
+[18:06:46.914] <snek>
+i would be sad if this didn't include at least "async" in it
+
+[18:07:17.524] <snek>
+dispatchAsyncContextSnapshotNotAnOriginDoNotConfuseWithAnOrigin
+
+[18:27:58.856] <Steve Hicks>
+Tomorrow is the deadline for adding agenda items for advancement at the August plenary - are we still on target to present something?
+
+[19:10:57.721] <nicolo-ribaudo>
+I've seen from the outside how much work has gone in the web integration, I think a status update on that would be very valuable 
+
+[19:13:46.909] <Justin Ridgewell>
+To everyone not following the TC39 General room, there’s been some discussion on `AsyncContext`:
+- https://matrixlogs.bakkot.com/TC39_General/2024-07-16
+- https://matrixlogs.bakkot.com/TC39_General/2024-07-17
+- https://matrixlogs.bakkot.com/TC39_General/2024-07-18
+
+[19:23:05.176] <Justin Ridgewell>
+In particular, @bakkot has some dislike of through-await continuation semantics in:
+- https://matrixlogs.bakkot.com/TC39_General/2024-07-17#L56
+- https://matrixlogs.bakkot.com/TC39_General/2024-07-17#L67
+- https://matrixlogs.bakkot.com/TC39_General/2024-07-17#L75
+
+Which had to be resolved in https://matrixlogs.bakkot.com/TC39_General/2024-07-17#L80-L81
+
+[19:49:43.317] <bakkot>
+specifically:
+
+```js
+async function f() {
+  await scheduler.yield();
+  await someLibrary.doWork();
+  await scheduler.yield(); // this should not be affected by the `doWork` call
+}
+```
+
+as long as that's maintained, I'm not worried
+
+[19:50:38.397] <bakkot>
+obviously if `doWork` closes over an async context variable which has a mutable object or whatever then it can affect it, just like if it closed over a regular variable; that's fine
+
+[19:51:18.563] <bakkot>
+(assuming there aren't any such which exist by default)
+
+[19:51:48.684] <Justin Ridgewell>
+For the last few weeks, we’ve been discussing Contunation variables which behave differnetly than `AsyncContext.Variable` does: https://github.com/tc39/proposal-async-context/pull/94
+
+[19:54:48.337] <Justin Ridgewell>
+```js
+const aVar = new AsyncContext.Variable();
+const cVar = new ContinuationVariable();
+
+function foo() {
+  return aVar.run(2, () => {
+    return cVar.run(2, () => {
+      // aVar.get() === 2
+      // cVar.get() === 2
+      return Promise.resolve();
+    });
+  });
+}
+
+aVar.run(1, () => {
+  cVar.run(1, async () => {
+      // aVar.get() === 1
+      // cVar.get() === 1
+
+      await foo();
+
+      // aVar.get() === 1
+      // cVar.get() === 2
+  });
+});
+```
+
+[19:56:46.940] <Justin Ridgewell>
+Continuation variables keep the data that’s set when the promise resolves (like a callback passing data), while `AsyncContext.Variable`s keep the data that’s set immediately before awaiting a promise (like a parameter).
+
+[19:59:38.917] <bakkot>
+surely it should be called `set` or something in that case, yes? there's no reason to use the `run(val, cb)` pattern if the value is persisted after the callback finishes
+
+[20:00:19.899] <Chengzhong Wu>
+It's not "persist" as you'd expect after the callback finishes
+
+[20:01:24.432] <Justin Ridgewell>
+Yah, there’s a difference between sync mutation (which SES folks very much disliked) and the Promise holding context data from its resolution (which SES folks maybe won’t object to)
+
+[20:01:34.524] <Chengzhong Wu>
+```js
+const cv = new ContinuationVariable();
+
+const p1 = cv.run(1, () => asyncFunction());
+const p2 = cv.run(2, () => asyncFunction());
+cv.get(); // undefined
+await p1;
+cv.get(); // 1
+await p2;
+cv.get(); // 2
+```
+
+or...
+
+```js
+const cv = new ContinuationVariable();
+
+cv.set(1);
+const p1 = asyncFunction();
+cv.set(2);
+const p2 = asyncFunction();
+cv.get(); // 2
+await p1;
+cv.get(); // 1
+await p2;
+cv.get(); // 2
+```
+
+[20:02:52.884] <Justin Ridgewell>
+Continuation _could_ be implmemented via mutation, but doesn’t _need_ to be.
+
+[21:05:33.383] <Steve Hicks>
+> <@bakkot:matrix.org> (assuming there aren't any such which exist by default)
+
+So you're saying that if there were a global `AsyncContext.Variable<AbortSignal>` that might be a problem?  IIUC this is something littledan and I are interested in pursuing.  On the other hand, maybe it's fine because the signal itself is read-only, and you need access to the controller to actually mutate it...?
+
+[21:06:37.018] <bakkot>
+I'd have to think more about that but it's mostly the mutable cases I'm concerned about yes
+
+[21:07:33.399] <bakkot>
+but signals are not frozen objects
+
+[21:07:51.307] <Steve Hicks>
+no, but you need additional access to effect a mutation on them
+
+[21:07:56.191] <bakkot>
+no you don't
+
+[21:08:07.821] <Steve Hicks>
+oh, you mean a side channel like adding a prop
+
+[21:08:14.524] <bakkot>
+```
+x = (new AbortController).signal; x.y = 0; x.y // 0
+```
+
+[22:15:52.929] <littledan>
+one option is just to let you add reactions to the signal, and not actually expose it
+
+[22:17:14.290] <littledan>
+like imagine https://gist.github.com/littledan/47b4fe9cf9196abdcd53abee940e92df?permalink_comment_id=5094185#implicit-propagation-of-abortsignal but there's no `ambient` getter and only the whenAborted call
+
+
+2024-07-19
+[11:10:51.362] <Andreu Botella>
+I wonder if `dispatchSnapshot` as a property of events would be clear to developers who have no clue what AsyncContext even is or what it's meant for
+
+[11:11:01.788] <Andreu Botella>
+well, I guess we don't need it to be clear, we just need them not to use it by mistake
+
+[12:46:21.335] <littledan>
+An important thing is that it’s 
+googleable
+
+[12:47:17.000] <littledan>
+We could be very explicit and say causalAsyncContextSnapshot. Too long?
+
+[12:59:14.728] <littledan>
+Anyway, all of these options should be googleable/searchable in mdn so this name search doesn’t have a big downside risk 
+
+[13:04:51.366] <Chengzhong Wu>
+I think it is ok to have a single property name to be generic but specifically searchable with its holder's name
+
+[13:06:20.755] <littledan>
+It might be acceptable, but will be not as convenient for some people
+
+[13:07:09.872] <littledan>
+Especially here, this will come up on a lot of autocompletes and people will be trying to figure out what it is
+
+[17:49:54.174] <Andreu Botella>
+Hey, we're discussing whether any of you have use cases for having the dispatch snapshot on user-created events
+
+[17:51:31.785] <Andreu Botella>
+So 1) should it be there at all, and 2) if so, should the default behavior would be to take the snapshot, or to have it as null
+
+[17:52:02.485] <Andreu Botella>
+One use case is polyfills, but the property could be added with `Object.defineProperty`
+
+[17:52:43.157] <Steve Hicks>
+For user-created events, could you define `class SnapshottingEvent extends Event { dispatchSnapshot = new AsyncContextSnapshot(); }` and then just dispatch that?
+
+[17:53:37.506] <Andreu Botella>
+yeah
+
+[17:54:02.447] <Andreu Botella>
+so I guess the discussion is rather, are there use cases for having the `dispatchSnapshot` property populated by default?
+
+[17:54:07.166] <Steve Hicks>
+So then the question is whether the dispatching code should need to be concerned about it
+
+[17:57:51.416] <Steve Hicks>
+I don't have a good sense here...  putting it on the Event constructor wouldn't be exactly accurate w.r.t. being the _dispatch_ snapshot, if event objects are shared or preallocated.  To really be accurate, you'd want `dispatchEvent` to populate it, but then what does that function use to decide whether to populate it or not...?
+
+[18:01:35.747] <Andreu Botella>
+usually the creation and dispatch times is the same, and even for web platform events the spec text I'm proposing would set it when the event is created (not sure if that difference would be observable for any event)
+
+[18:01:50.414] <Andreu Botella>
+so I guess technically `dispatchSnapshot` wouldn't be an accurate name
+
+[18:05:02.574] <Steve Hicks>
+event creation time seems very reasonable
+
+[18:05:18.548] <Steve Hicks>
+what's the reasoning to not put a snapshot on _every_ event?
+
+[18:05:51.376] <littledan>
+well, we don't want to use the registration-time snapshot--the we are back to Zalgo fallback logic
+
+[18:05:55.390] <littledan>
+(if we care about that)
+
+[18:06:06.883] <littledan>
+many events only have one relevant snapshot, and that's the registration-time one
+
+[18:06:32.882] <Steve Hicks>
+sure, but for those the dispatchSnapshot (name tbd) would just be empty
+
+[18:07:03.390] <littledan>
+that was another point that Andreu and I were chatting about: should the property be missing, or filled in with null? Andreu convinced me the latter is better
+
+[18:07:16.590] <littledan>
+it's more consistent to say, it's an attribute of Event
+
+[18:07:23.519] <Steve Hicks>
+or filled in with the top-level snapshot?
+
+[18:07:32.871] <littledan>
+> <@stephenhicks:matrix.org> what's the reasoning to not put a snapshot on _every_ event?
+
+some events would require quite some complexity around various specs to find the right one
+
+[18:07:47.043] <littledan>
+what we don't want to do is *change* the logic defining the snapshot *later*
+
+[18:07:55.905] <littledan>
+> <@stephenhicks:matrix.org> or filled in with the top-level snapshot?
+
+why would this be useful?
+
+[18:08:12.453] <littledan>
+I thought we wanted to let people know *whether* there was a more interesting causal snapshot
+
+[18:08:59.436] <Steve Hicks>
+> <@littledan:matrix.org> some events would require quite some complexity around various specs to find the right one
+
+I don't imagine doing any searching here - for consistency this property is just the snapshot when the event is created.  If there's another snapshot that's more relevant, it would need a different property
+
+[18:09:28.625] <Stephen Belanger>
+As APMs tend to view what we are patching somewhat generically, it'd be in _our_ interest for the snapshot to _always_ be there regardless of origin.
+
+[18:09:35.827] <Andreu Botella>
+> <@stephenhicks:matrix.org> I don't imagine doing any searching here - for consistency this property is just the snapshot when the event is created.  If there's another snapshot that's more relevant, it would need a different property
+
+the issue is that for spec-internal async algorithms, there would be a lot of internal tracking that would need to be done
+
+[18:09:46.385] <Andreu Botella>
+and that's not trivial
+
+[18:10:02.969] <littledan>
+there's always a snapshot used when running the event handler, there's just not always an *additional* causal snapshot presented
+
+[18:10:03.738] <Andreu Botella>
+the idea is to handle that for a subset of use cases in the initial rollout
+
+[18:10:09.086] <Andreu Botella>
+and then incrementally increase that set
+
+[18:10:26.423] <littledan>
+if we always provided one, we'd want to change some of them later as we incrementally increase accuracy
+
+[18:10:42.540] <littledan>
+but the other option is for it to be null, to say "no additional causal information to see here"
+
+[18:10:52.589] <Steve Hicks>
+> <@littledan:matrix.org> I thought we wanted to let people know *whether* there was a more interesting causal snapshot
+
+I see where you're going with this, but I'm concerned about the consistency of whether we're in an empty snapshot or not in a snapshot at any given time
+
+[18:10:55.755] <littledan>
+this field is not a feature that ordinary programmers should use
+
+[18:11:01.652] <Stephen Belanger>
+> <@littledan:matrix.org> there's always a snapshot used when running the event handler, there's just not always an *additional* causal snapshot presented
+
+That's the registration time though, right? APMs need the dispatch context.
+
+[18:11:06.035] <littledan>
+> <@stephenhicks:matrix.org> I see where you're going with this, but I'm concerned about the consistency of whether we're in an empty snapshot or not in a snapshot at any given time
+
+there is never an empty snapshot
+
+[18:11:13.932] <Steve Hicks>
+this seems like it would be implying that the event loop runs outside of any snapshot
+
+[18:11:16.683] <littledan>
+the event runs in the registration time snapshot
+
+[18:11:20.121] <littledan>
+no
+
+[18:11:29.549] <littledan>
+we're talking about the *additional* causal snapshot, which you can .run if you want
+
+[18:11:33.119] <Steve Hicks>
+s/empty snaphot/host-created initial snapshot/ whatever
+
+[18:11:41.361] <littledan>
+yeah that doesn't come up here
+
+[18:11:50.981] <littledan>
+that only comes up for modules
+
+[18:12:01.544] <Andreu Botella>
+> <@stephenbelanger:matrix.org> That's the registration time though, right? APMs need the dispatch context.
+
+I don't see making sure that the dispatch context is tracked for every single event with an asynchronous source as feasible in a short amount of time
+
+[18:12:03.923] <Stephen Belanger>
+> <@littledan:matrix.org> we're talking about the *additional* causal snapshot, which you can .run if you want
+
+Yes, that is the one APMs need. The registration time snapshot is not useful to us.
+
+[18:12:17.529] <littledan>
+> <@stephenbelanger:matrix.org> That's the registration time though, right? APMs need the dispatch context.
+
+right, so we're talking about the details for how to provide that information
+
+[18:12:35.445] <Steve Hicks>
+> <@littledan:matrix.org> that only comes up for modules
+
+IIUC scripts also load an initial snapshot via the same operation
+
+[18:12:42.979] <littledan>
+yes that too, but not events
+
+[18:13:09.475] <Stephen Belanger>
+> <@abotella:igalia.com> I don't see making sure that the dispatch context is tracked for every single event with an asynchronous source as feasible in a short amount of time
+
+I mean, if the plan is to reserve a slot for it to _be there_ but just not having all sources _supported_ immediately, that's probably fine. Most APMs don't really do full structural tracing in the browser yet anyway. 🤷
+
+[18:13:41.268] <littledan>
+> <@stephenbelanger:matrix.org> I mean, if the plan is to reserve a slot for it to _be there_ but just not having all sources _supported_ immediately, that's probably fine. Most APMs don't really do full structural tracing in the browser yet anyway. 🤷
+
+yes, that's the idea. Rather than getting it wrong sometimes, we'll have the value be null for cases where the browser hasn't figured out yet how to provide the information.
+
+[18:13:45.687] <Stephen Belanger>
+I mostly just want to be sure we're going in a direction that won't block us from being able to support that in the future.
+
+[18:14:30.558] <littledan>
+I worry that if we always provide something for the sake of it, it could disrupt existing programs to change that snapshot. By contrast, the contract for "null" would be "the platform might give you something later, but not now"
+
+[18:14:56.268] <littledan>
+because if we always give you something for the sake of it, we'd end up using the registration time snapshot as the fallback
+
+[18:15:01.205] <Stephen Belanger>
+Yeah, that seems acceptable to me.
+
+[18:15:10.463] <littledan>
+(but you don't need to be given that--you're already running in the registration time snapshot)
+
+[18:15:27.482] <Steve Hicks>
+My thought here is that any given property should have a clear and easily-understandable rule for where its snapshot comes from
+
+[18:15:34.592] <Stephen Belanger>
+For more _immediate_ term we mostly only care that async/await is handled appropriately, thus my push on through-flow.
+
+[18:15:49.865] <Steve Hicks>
+so if it's anything other than "the snapshot when the event was (created|dispatched)" then it should be a _different_ property
+
+[18:16:08.835] <Stephen Belanger>
+All the _other_ asynchrony is Node.js-provided, so we can just make whatever changes we need to make to Node.js to capture and restore in the correct places.
+
+[18:17:09.850] <Steve Hicks>
+what I want to avoid is "for event X, .dispatchSnapshot comes from Y, for event Z, .dispatchSnapshot comes from W, for event U, .dispatchSnapshot is null, etc"
+
+[18:17:39.246] <Steve Hicks>
+this would be a nightmare both to reason about and to polyfill.
+
+[18:17:50.539] <littledan>
+The idea is, there is no property for the registration time (it just gets run in that snapshot) and there is a property for this causal one (often null, but the rules for filling it are complex and evolving)
+
+[18:17:57.211] <littledan>
+We could also expose the registration time snapshot as a property
+
+[18:18:01.499] <Steve Hicks>
+On the other hand, if (say) we wanted to expose the .sendSnapshot for XHR events, that could be a different property with different rules
+
+[18:18:09.071] <littledan>
+Causal snapshots are just inherently complex but they may be useful 
+
+[18:18:09.622] <Stephen Belanger>
+There are some subtleties like timers which we implement and so those should probably follow the spec for how flow works, but _technically_ we implement those ourselves so we can violate the spec a bit if we need to for our use case. 😅
+
+[18:18:19.220] <Andreu Botella>
+> <@stephenhicks:matrix.org> so if it's anything other than "the snapshot when the event was (created|dispatched)" then it should be a _different_ property
+
+For browser-internal asynchronous events, this "creation/dispatch time" would be propagated browser-internally, as if there were awaits inside the browser
+
+[18:18:40.799] <Andreu Botella>
+for XHR, you could imagine `.send()` as starting a background fetch, and creating the event after that await
+
+[18:18:55.724] <littledan>
+> <@abotella:igalia.com> For browser-internal asynchronous events, this "creation/dispatch time" would be propagated browser-internally, as if there were awaits inside the browser
+
+This is exactly the complex case where Anne is worried about trying to do too much at first
+
+[18:19:18.274] <Steve Hicks>
+> <@abotella:igalia.com> for XHR, you could imagine `.send()` as starting a background fetch, and creating the event after that await
+
+yes, which is why I don't see it as appropriate to use the same snapshot property for this use case
+
+[18:19:38.199] <littledan>
+We could make two properties, I was just talking about the causal one
+
+[18:19:51.359] <Steve Hicks>
+I think "causal" is too loaded a name
+
+[18:20:13.968] <littledan>
+Ugh I don’t care what we call it, the complex one
+
+[18:20:49.826] <littledan>
+I just thought there was no need to expose the registration time snapshot in a property
+
+[18:20:57.331] <littledan>
+Since we are already running the event there
+
+[18:21:03.891] <Andreu Botella>
+> <@stephenhicks:matrix.org> yes, which is why I don't see it as appropriate to use the same snapshot property for this use case
+
+so if you were trying to polyfill XHR based on fetch (maybe to run some browser code on Node.js), you'd have to change the value of those properties?
+
+[18:21:08.538] <littledan>
+But we could if it is useful 
+
+[18:21:26.454] <Steve Hicks>
+but that's what I'm saying - we've simplified the rules for which snapshot to run in to _not_ be complex, I think we can do the same for these properties by keeping them similarly well-defined, and deferring the logic of selecting which one is needed to the holder of the event object
+
+[18:22:20.618] <Steve Hicks>
+> <@littledan:matrix.org> I just thought there was no need to expose the registration time snapshot in a property
+
+who's talking about registration snapshot as a property?
+
+[18:23:01.344] <Stephen Belanger>
+I think part of the problem is that AsyncContext seems to be viewed as an isolated data type rather than a runtime feature. For example, I went through and watched all the SES review meetings the other day and they circled a whole lot around the idea of the internal context map being a mutable global, but if you consider it as a runtime-level thing there are _lots_ of mutable globals. They eventually figured out it's like passing an implicit parameter, but didn't get _quite_ so far as realizing that it's essentially just a reserved register for passing context same as you would do for passing lexical scope.
+
+[18:24:10.997] <Stephen Belanger>
+And for through flow, it's the same as just having an extra reserved register for multiple-return with one return value reserved for outward flowing context.
+
+[18:26:16.515] <Stephen Belanger>
+If you think of it at the level of being a runtime feature the internals of the type actually become kind of irrelevant from the SES perspective.
+
+[18:26:29.232] <Andreu Botella>
+in every case I've looked at, when there is a synchronous dispatch context, there is no relevant asynchronous dispatch context
+
+[18:26:42.249] <Andreu Botella>
+so it would be two properties where at least one of them would always be null
+
+[18:28:10.458] <Stephen Belanger>
+Considering it at the runtime level also makes the context segments between awaits make a lot more sense as you can then visualize it alongside the execution DAG and flowing context along the same edges as the execution data would flow.
+
+[18:28:23.278] <Stephen Belanger>
+Context is very much a _runtime_ feature, _not_ a data type.
+
+[18:28:35.635] <Steve Hicks>
+> <@abotella:igalia.com> so it would be two properties where at least one of them would always be null
+
+I'm not quite sure I understand what you mean by each of those two terms (synchronous vs asynchronous dispatch context), but could it ever be useful to know which it is?  Or is there value in simplifying the rules so that you don't need to do complex logic to figure out how to populate it?
+
+[18:29:22.795] <Andreu Botella>
+if you call into some API from JS, and that synchronously dispatches an event, that is a synchronous dispatch context (e.g. `el.click()`)
+
+[18:29:57.942] <Andreu Botella>
+the async dispatch context is when you call into some API that causes some async operation behind the scenes that eventually fires an event
+
+[18:30:28.820] <Steve Hicks>
+gotcha, so async would be like xhr send.  And in some cases there's neither (like a UI click)
+
+[18:30:33.763] <Andreu Botella>
+right
+
+[18:32:30.092] <Andreu Botella>
+there are some cases where there are multiple possible async dispatch contexts, but those are the extreme minority (in the subset of events I've looked at, this can only happen for media events, and would not be the usual case)
+
+[18:33:12.146] <Steve Hicks>
+Is anyone else tracking what I'm saying about trying not to be smart here, though?  It still seems like a pretty big win in terms of future direction/flexibility if we keep the scope narrow by simply saying .dispatchSnapshot is this-and-only-this, and if we need something else in the future, it will be a different property.  This lets us be _very_ consistent with applying it immediately to all events, while still have flexibility to add different snapshots later.  The alternative means we need to be very conservative.
+
+[18:34:02.276] <Steve Hicks>
+how many different async dispatch contexts have you identified?
+
+[18:34:18.500] <Andreu Botella>
+for media events?
+
+[18:34:21.648] <Steve Hicks>
+(in short, I'm allergic to special cases)
+
+[18:34:29.669] <Steve Hicks>
+no, across all events
+
+[18:34:57.668] <Andreu Botella>
+what do you mean by "different async dispatch contexts"? how would you categorize them?
+
+[18:35:30.634] <Steve Hicks>
+e.g. xhr send would be one, media events is one or a few
+
+[18:36:17.171] <Steve Hicks>
+what other events have dispatches triggered asynchronously from a concrete point in code?
+
+[18:36:46.638] <Steve Hicks>
+are there a bunch more, or is it just a small handful?
+
+[18:37:00.562] <Andreu Botella>
+there are a bunch more
+
+[18:37:14.834] <Andreu Botella>
+a lot of events are dispatched asynchronously
+
+[18:37:32.156] <Andreu Botella>
+e.g. setting `img.src` eventually fires a `load` event
+
+[18:40:23.060] <Andreu Botella>
+some events are sometimes dispatched synchronously and sometimes asynchronously – e.g. `window.print()` will print synchronously if the page is fully loaded, but it will wait if it's not loaded yet, so the `beforeprint` and `afterprint` events can be dispatched sync or async
+
+[18:41:34.369] <Andreu Botella>
+I don't have a list in front of me of different event behaviors, but many (maybe most?) that are triggered by some JS code are asynchronous
+
+[18:41:38.721] <littledan>
+> <@stephenhicks:matrix.org> who's talking about registration snapshot as a property?
+
+the only thing that can be reliable is the registration time one, because the other one is very context-dependent and complex, and sometimes involves API designers making a subjective choice between a couple options
+
+[18:42:19.255] <littledan>
+so if you want a reliable property, we can add the registration one, but that wouldn't give us this other information
+
+[18:43:28.505] <Andreu Botella>
+I think the only cases where there would be a subjective choice would be cases like the media events, those would be the extreme minority I think
+
+[18:44:55.113] <Steve Hicks>
+> <@littledan:matrix.org> the only thing that can be reliable is the registration time one, because the other one is very context-dependent and complex, and sometimes involves API designers making a subjective choice between a couple options
+
+right, but there's no point because it's already the one the callback is run in.  What I'm saying is that we can maybe reduce the complexity and context-dependence by defining many narrowly-scoped properties, such that each individual one is simple, well-defined, and straightforward, even if it usually doesn't apply.
+
+[18:46:25.254] <Steve Hicks>
+I think we need to put ourselves in the shoes of someone who's accessing these properties.  Are they likely to be looking for "just give me any meaningful causal context, I don't care where it comes from" or will they tend to know exactly the property they need in order to get a specific shapshot from a single well-defined point in time?
+
+[18:46:39.227] <Steve Hicks>
+(I don't have an answer to this)
+
+[18:47:35.054] <Andreu Botella>
+In cases where you have multiple async dispatch contexts, like media events, I don't think you can split them out into narrowly scoped types of contexts
+
+[18:47:38.979] <Andreu Botella>
+> An example of this is HTML media playback events, where if the user clicks play, and in short succession JS code calls videoEl.load() and then videoEl.play() in two different contexts, all three data flow branches will merge, resulting in a single load event being fired.
+
+
+[18:47:45.849] <Andreu Botella>
+this is essentially a merge, just inside the browser
+
+[18:48:08.985] <Andreu Botella>
+how would you narrowly scope those branches?
+
+[18:49:11.936] <Steve Hicks>
+would either or both `videoEl.load()` and/or `videoEl.play()` by itself have triggered the event?
+
+[18:49:17.932] <Andreu Botella>
+yeah
+
+[18:49:20.721] <Andreu Botella>
+both
+
+[18:49:28.908] <Andreu Botella>
+IIRC, but I'm fairly sure
+
+[18:50:09.268] <Steve Hicks>
+naively, I'd suggest `loadSnapshot` and `playSnapshot` would be analogous to XHR's `sendSnapshot`, and one or both may be populated depending on the circumstances?
+
+[18:50:45.722] <Steve Hicks>
+(for transparency, I don't have a particular horse in this race, I'm just trying to make sure we're considering all the options)
+
+[18:50:58.047] <Andreu Botella>
+okay, I guess I didn't explain this clearly enough
+
+[18:51:50.426] <Andreu Botella>
+if a video is stopped, IIRC `.load()` will start fetching it, `.play()` will start fetching and then play when ready. But only one `load` event is fired, when the load starts(?)
+
+[18:51:58.775] <Andreu Botella>
+so you could call `.play()` multiple times
+
+[18:52:05.126] <Andreu Botella>
+and that would result in a single load event
+
+[18:52:09.040] <Steve Hicks>
+ah
+
+[18:52:18.905] <Steve Hicks>
+so it's a debouncing issue
+
+[18:52:24.882] <Andreu Botella>
+exactly
+
+[18:52:53.650] <Steve Hicks>
+seems reasonable to go with the first one?
+
+[19:20:44.571] <littledan>
+> <@stephenhicks:matrix.org> right, but there's no point because it's already the one the callback is run in.  What I'm saying is that we can maybe reduce the complexity and context-dependence by defining many narrowly-scoped properties, such that each individual one is simple, well-defined, and straightforward, even if it usually doesn't apply.
+
+oh, I see. So, for example, if we initially are interested in a causal context for where errors were thrown or promises were rejected, we could have a property name which is specifically for that, like evt.throwSnapshot
+
+[19:21:03.823] <littledan>
+I like this idea!
+
+[19:21:14.853] <littledan>
+then it should be easier to find docs which describe where that comes from
+
+[19:21:31.340] <littledan>
+I imagine it should be just as usable by APMs right?
+
+[23:33:46.973] <Stephen Belanger>
+_Probably_ fine. Might be some challenges with selecting the appropriate context in some cases, but we do _generally_ need to be able to better support context merges, so that's somewhat an _us_ problem that needs to be dealt with.
+
+[23:57:17.450] <littledan>
+So this is (hopefully) a primitive that gives you both (sometimes) so it’s a good basis?
+
+
+2024-07-20
+[00:19:16.883] <Steve Hicks>
+(aside: I assume we did whatever we needed to to get on the agenda for next month?)
+
+[00:28:32.154] <Steve Hicks>
+What about null vs "empty"?  I think the important example to consider here is the dispatchSnapshot for an event dispatched directly from the event loop, rather than programmatically.  I'll say upfront that I think having it be null for this case is desirable, since there's no good way to determine that some non-null value is "empty".  But I can also see a consistency argument for it being `HostGetTopLevelAsyncContextMapping(null)` - this is the initial value for agentRecord.[[AsyncContextMapping]], and is therefore presumably its value at the exact time that the event is created/dispatched.  So any other value (including `null`) is presumably more complicated to spec (and also more challenging to polyfill).
+
+[01:57:50.348] <Andreu Botella>
+Polyfills are a reason why I think, regardless of what we end up doing by default, there needs to be a way to have `dispatchSnapshot` be null
+
+[01:58:56.412] <Andreu Botella>
+the event constructor's second argument is an options bag, that could be an additional option there
+
+[02:02:55.956] <Andreu Botella>
+about challenging to spec, since we're considering a small initial rollout, events would have a null snapshot by default, with an option in the spec to use the current context instead
+
+[02:03:47.609] <Andreu Botella>
+so distinguishing null vs the empty context would not be complicated, because only event dispatches that could have a causal context would be updated to use that option
+
+[02:33:24.987] <Steve Hicks>
+What I was suggesting before was that we might not need to do a small initial rollout if we just scope it narrowly - instead, _every_ event gets a `dispatchSnapshot`, and we handle other use cases with different properties.
+
+[02:38:36.502] <Andreu Botella>
+wouldn't there still have to be a small initial rollout for those other properties?
+
+[02:39:25.340] <Steve Hicks>
+maybe?  but they would also be narrowly-scoped so it should also be possible to roll them out 100%
+
+[02:39:59.036] <Steve Hicks>
+though they would only ever include a small subset of events
+
+[02:40:09.614] <Steve Hicks>
+i.e. `throwSnapshot` only makes sense on error/rejection events
+
+[02:41:36.080] <Andreu Botella>
+if we think of the future when we've achieved 100% rollout, I don't think the distinction between the different scopes will make sense
+
+[02:43:53.649] <Steve Hicks>
+Ultimately the difference is in conceptualizing what `fooSnapshot` means.  What I'm suggesting is that for any given `foo` you can look up _exactly_ what it means, whereas the alternative is that you need to puzzle through "okay, this is a 'bar' event, so _its_ `fooSnapshot` comes from when such-and-such happened"
+
+[02:45:41.440] <Steve Hicks>
+it's an argument for homogeneity and comprehensibility.
+
+[02:47:01.458] <Andreu Botella>
+for homogeneity, wouldn't that also have to apply to events which are dispatched synchronously from some API? `el.click` for example
+
+[02:47:17.503] <Steve Hicks>
+i guess homogeneity is a matter of perspective, because the property names themselves would be heterogeneous, but the meaning of any given property is homogeneous
+
+[02:47:46.945] <Steve Hicks>
+but yes, I would include those as well - el.click would set the dispatchSnapshot to the snapshot in which click was called.
+
+[02:48:02.860] <Andreu Botella>
+why dispatchSnapshot? why not clickSnapshot?
+
+[02:48:41.427] <Steve Hicks>
+every event gets a dispatch snapshot and it's always defined the same way - since click dispatches synchronously, it doesn't need a separate snapshot
+
+[02:49:19.496] <Andreu Botella>
+but wouldn't you also have to look up what exactly that means for each event if you're trying to use it?
+
+[02:51:29.233] <Steve Hicks>
+No, you just need to know whether the event is dispatched while executing ecmascript code or else by the event loop.  If the former, it's always going to be whatever snapshot was active when the event started dispatching, and if the latter then it's always null (or possibly but hopefully not HostGetTopLevelAsyncContextMapping)
+
+[02:52:44.463] <Steve Hicks>
+The bit about null is slightly problematic because as it's currently spec'd, the `[[AsyncContextMapping]]` _isn't_ set to null during the event loop, so it would require a bit of special casing, which I'd rather avoid
+
+[02:53:13.199] <Andreu Botella>
+if you're a developer trying to use the snapshot of an event for something, you would usually be writing code that works for multiple different event dispatches, and you'd also need to know what web API call dispatches the current event
+
+[02:53:21.487] <Andreu Botella>
+I don't see how that's different for async dispatches
+
+[02:53:23.047] <Steve Hicks>
+If the mapping lived on the execution context, it might be easier to make it null during the event loop
+
+[02:56:13.700] <Steve Hicks>
+I assume you already know what event you're responding to, and you certainly know you're in an event handler at all, since you need to read something off of an event object in the first place.  But that's what I was getting at before - are you more likely to just want _whatever_ non-null snapshot you can get, or are you more likely to want fine-grained control to get the snapshot from a particular time?
+
+[02:56:33.669] <Steve Hicks>
+And as I said above, I don't know the answer to that.
+
+[02:57:10.081] <Steve Hicks>
+but userland code could easily maintain a mapping from event types to property names, if it wanted to
+
+[02:58:09.431] <Steve Hicks>
+whereas putting that special casing directly in the engine (and polyfills) is unconditionally expensive and cuts off expressibility and understandability
+
+[03:00:23.056] <Andreu Botella>
+Yes, you know you're in an event handler, and you know what event you're responding to. But if you're saying that for async dispatches developers might need to know which web API call's context is the dispatch snapshot, I don't see why that is not also the case for sync dispatches. The fact that the event is dispatched synchronously doesn't change anything other than possibly the current state of non-local variables the event listener might have access to.
+
+[03:01:06.768] <Andreu Botella>
+You're registering the event in a different place from where it is dispatched in both cases
+
+[03:02:14.736] <Steve Hicks>
+I think the difference is that async dispatches are inherently heterogeneous, whereas sync dispatches have a lot more in common between them.  Also, async dispatches are _much_ more likely to prefer the default registration context anyway.
+
+[03:04:56.861] <Steve Hicks>
+One theory I have is that one-time callbacks are more likely to want registration-snapshot, while multiply-called callbacks are more likely to want a causal snapshot.  I also believe async dispatches tend to correlate more with one-time listeners.
+
+[03:05:33.560] <Steve Hicks>
+(this isn't a hard rule, of course - abort event is one-time and synchronous, for instance)
+
+[03:07:35.248] <Steve Hicks>
+But what it sounds like you're worried about is an async-dispatch event where neither the registration snapshot, nor whatever synchronous dispatch snapshot if there happens to be one, is correct - but I can't come up with any examples of that.
+
+[03:09:21.554] <Steve Hicks>
+i mean, i guess that's the point of the follow-ups - throwSnapshot, or sendSnapshot, etc
+
+[03:09:52.997] <Andreu Botella>
+I don't think there would be any cases where an event would have both non-null synchronous and asynchronous dispatch snapshots
+
+[03:09:55.925] <Steve Hicks>
+but again, I think those are niche cases where you probably know exactly what you need
+
+[03:12:12.578] <Andreu Botella>
+> <@stephenhicks:matrix.org> One theory I have is that one-time callbacks are more likely to want registration-snapshot, while multiply-called callbacks are more likely to want a causal snapshot.  I also believe async dispatches tend to correlate more with one-time listeners.
+
+that makes sense, but shouldn't it be up to the event listener to use the snapshot or not depending on whether it's one-time?
+
+[03:12:41.413] <Andreu Botella>
+the event listener knows that far better than the browser/spec
+
+[03:14:15.262] <Andreu Botella>
+I can see how for error and unhandledrejection, using the same property might be confusing, and maybe there it makes sense
+
+[03:15:57.896] <Andreu Botella>
+huh, I think I see where the disconnect between us is
+
+[03:16:11.385] <Andreu Botella>
+you're seeing the whole of XHR boilerplate as one single thing that you do to set up the XHR events
+
+[03:16:36.901] <Andreu Botella>
+and so creating the XHR object vs `xhr.load()` vs `xhr.send()` are just parts of that process
+
+[03:16:54.910] <Andreu Botella>
+and you'd have to look up exactly what part of that causes the event
+
+[03:18:40.857] <Andreu Botella>
+but in that case, is there any need for developers to distinguish between those snapshots, since they'll almost always happen in the same context?
+
+[03:19:05.900] <Steve Hicks>
+right, which is also the same context that the listener is registered in
+
+[03:19:37.129] <Andreu Botella>
+well, I think you can reuse an XHR object for multiple connections
+
+[03:19:39.362] <Steve Hicks>
+so in most cases, no, the difference is irrelevant - but it's still a difference that people just won't know or have a good sense of
+
+[03:19:41.578] <Andreu Botella>
+but that's not commonly done
+
+[03:19:42.416] <Steve Hicks>
+you can
+
+[03:20:03.403] <Steve Hicks>
+and in that case, the distinction would matter
+
+[03:20:44.855] <Andreu Botella>
+the distinction between registration and load/send, yes, but not between load and send
+
+
+2024-07-23
+[17:01:02.924] <Andreu Botella>
+Hey, I opened a PR with a detailed write-up of the web integration, PTAL: https://github.com/tc39/proposal-async-context/pull/100
+
+
+2024-07-24
+[15:29:38.846] <littledan>
+Awesome! Let's get this on a WHATNOT agenda soon.
+
+[22:00:26.141] <Steve Hicks>
+I got some feedback from Peter Burns (of Web Components and Lit): https://docs.google.com/document/d/1nAgNZni5F2zU6ET88suvtwSu15y5sEFMngF75tkc8Hk/edit
+
+[22:02:54.920] <Steve Hicks>
+tl;dr is that the current proposal isn't particularly helpful in his estimation - partly due to the always-registration-time semantics, and partly due to a mismatch where the DOM tree and the execution tree aren't necessarily aligned 1:1, and they tend to favor the former over the latter.
+
+[22:04:42.114] <Steve Hicks>
+what he'd like to see is a bifurcation of functions where some (e.g. schedulers) would use registration contexts and others would just "do nothing" - i.e. just use whatever synchronous context was already there, don't do any restoration.
+
+[22:04:54.347] <Steve Hicks>
+And the web component lifecycle callbacks would want to be the latter
+
+[22:06:21.534] <Steve Hicks>
+My take on all this is that we may still have some iterating to do on the dom integration... :-/
+
+[22:07:56.431] <littledan>
+"do nothing" isn't always so easy to define because it may come after some async step--there isn't always JS on the stack immediately before
+
+[22:08:30.099] <littledan>
+for web component lifecycle, sometimes there is and sometimes there isn't JS on the stack, right?
+
+[22:09:06.597] <littledan>
+like for parser-constructed DOM
+
+[22:09:47.437] <littledan>
+anyway if we can define these cases, I think it'd be fine to add that to the spec. It'd be some kind of WebIDL extended attribute.
+
+[22:13:44.259] <littledan>
+anyway this seems to be swinging back in a direction which I proposed previously: that we apply the snapshot with the "most information", that is, to "do nothing" when it can possibly make sense. The downsides to this were (1) complexity of getting this all figured out on the first go (2) "Zalgo"/it's complicated for people to mentally model what's going on
+
+[22:27:30.012] <Steve Hicks>
+The zalgo situation is the most concerning part. I'd be more comfortable if it's statically determined per API. So something like - lifecycle callbacks are always unwrapped, events are always wrapped. Unwrapped callbacks have an opt-out by manually wrapping them. Wrapped callbacks _may_ have an opt-out via a snapshot property. I'm still not convinced that it's a problem to sometimes run a callback in the top-level/initial snapshot (e.g. if it's dispatched from the parser).
+
+[22:34:33.678] <Stephen Belanger>
+The safest escape from Zalgo is generally just not create it in the first place, so I feel like if we _consistently_ “do nothing” it might be okay. Some Web APIs are just detached from any reasonable context flow and so would probably be fair to propagate nothing unless a manual wrap is made. 🤷
+
+[22:37:25.692] <Stephen Belanger>
+From a technical purity perspective I’d like to think of that as a root/unit context which all else descends from, but thinking of it in that way doesn’t necessarily require making any specific action to describe it that way programmatically. Rather, it requires explicitly not doing something as Dan says where we may reach a point where a thing could trigger synchronously and so we may want to specify those APIs to explicitly bail out from the current context.
+
+[23:19:46.190] <Steve Hicks>
+Maybe the most constructive thing to do would be to comment on #100?
+
+[23:45:24.373] <Justin Ridgewell>
+I don’t think AC is really useful for Lit’s design, because everything is easily accessible from the `Element` (`this`) instance
+
+[23:46:21.165] <Justin Ridgewell>
+React’s functional components + hooks are the best example of need, because the API doesn’t use a context object to place values on, it has to be ambient.
+
+
+2024-07-25
+[02:11:30.241] <Stephen Belanger>
+I think React is actually kind of a _bad_ basis in a way, because I feel it’s pointing us down a road that is only useful for functional code and not so much for procedural code.
+
+[02:44:56.831] <littledan>
+I don’t understand why running it in the top level snapshot wouldn’t also amount to Zalgo to the same extent as falling back to the registration context is
+
+[02:51:00.632] <littledan>
+“Consistently do nothing” just isn’t an option for certain APIs which people have been bringing up here
+
+[02:54:36.602] <Stephen Belanger>
+> <@littledan:matrix.org> I don’t understand why running it in the top level snapshot wouldn’t also amount to Zalgo to the same extent as falling back to the registration context is
+
+There’s not really a way to bind _out_ of registration-time. The other option being “have no context at all” is maybe not super helpful or intuitive, but you can at least fix that. Whereas if there is an _expectation_ of not having a context then that seems like a reasonable solution to me.
+
+[02:54:45.680] <Stephen Belanger>
+But yes, an imperfect solution.
+
+[03:01:21.216] <littledan>
+I’ve been polling framework authors. Everyone is excited about AsyncContext, they all think it will work well for them for one or two variables like Justin said, and no one thinks it would be especially important to build stuff like React Context on top of
+
+[03:01:57.482] <littledan>
+So I think we can forget about my point about needing saving and restoring contexts from JS to avoid an allocation 
+
+[03:10:02.475] <Stephen Belanger>
+We literally just landed that exact capability for CPED in V8 because AsyncLocalStorage in Node.js, Deno, and Cloudflare all _need_ it. 😅
+
+[03:48:51.209] <littledan>
+> <@stephenbelanger:matrix.org> We literally just landed that exact capability for CPED in V8 because AsyncLocalStorage in Node.js, Deno, and Cloudflare all _need_ it. 😅
+
+Which capability?
+
+[03:49:26.733] <Stephen Belanger>
+Saving and restoring context from JS.
+
+[03:50:49.728] <Stephen Belanger>
+We just landed some code to generate turbofan code for setting and getting the context slot from pure generated code so we don’t have to go to native/builtins.
+
+[04:07:50.013] <littledan>
+So how are you setting the cped?
+
+[04:14:21.724] <Stephen Belanger>
+See: https://github.com/v8/v8/commit/7857eb34db42f339b337c6bdfb0d10deb14862f3
+
+[04:17:57.052] <Stephen Belanger>
+Basically we’re generating code to be able to interact with the context slot on the isolate from optimizable JS code.
+
+[04:21:17.085] <Stephen Belanger>
+Node.js very frequently needs to set and get the stored value from both native and JS side. We have lots of native handles for async code that needs to capture when they are constructed and restore when their callback runs. We also have lots of JS-side things like the timer queue which needs to be able to do the same captures and restores from JS efficiently.
+
+[04:46:03.435] <Steve Hicks>
+> <@littledan:matrix.org> I don’t understand why running it in the top level snapshot wouldn’t also amount to Zalgo to the same extent as falling back to the registration context is
+
+It's not zalgo because it's statically determinable from the registration site. If you register a lifecycle hook in a particular context you know for certain that it will *not* hold onto a reference of that context - that's valuable. The alternative is that it holds onto a reference in case the lifecycle event is caused externally - that's the unpredictability/inconsistency I'm worried about.
+
+[05:02:50.476] <Justin Ridgewell>
+> <@stephenbelanger:matrix.org> Node.js very frequently needs to set and get the stored value from both native and JS side. We have lots of native handles for async code that needs to capture when they are constructed and restore when their callback runs. We also have lots of JS-side things like the timer queue which needs to be able to do the same captures and restores from JS efficiently.
+
+I think this is separate? This reads to me as optimizing the JS <-> C++ interface. If you were to have this optimized interface and then wrap the return value in a pure JS object, would that cause a large performance regression? That’s essentially what Dan suggested.
+
+[05:05:27.695] <Justin Ridgewell>
+In the last meeting Dan suggested changing the `new Snapshot()` API (that returns a new object wrapping the internal context mapping) with a `getSnapshot()` immutable API that always returns the same object.
+
+[05:05:51.377] <Justin Ridgewell>
+Purely as a performance optimization for frameworks that need to take lots of snapshots.
+
+[05:21:29.764] <James M Snell>
+For workers, like node.js we have lots of things that are implemented entirely in c++ that need to be able to grab and preserve and manually propagate the current context across non-javascript async boundaries. For instance, any time we perform native I/o we have to grab a reference to the current snapshot and manually restore that when we are entering back into JS to continue. We build on v8's cped API for this. It's not an optimization as there are some things we use this for that only exist at the c++ layer... That is, we effectively have a c++ API equivalent to AsyncLocalStorage for things like metrics, etc
+
+[05:33:03.094] <Stephen Belanger>
+Yes, the C++ side is certainly a requirement. I was more referring to the JS equivalent interfaces though which don’t call into native code and so don’t incur the native barrier cost. We _can_ just expose the C++ API to JS, but it’s _much_ slower.
+
+[05:34:12.566] <Stephen Belanger>
+Thus the effort to expose generated code versions of setting and getting the context slot. My benchmarks show it being up to 120x faster than the native interface.
+
+[05:34:26.348] <James M Snell>
+Yep, we absolutely need both with as little cost as possible.
+
+[05:34:38.021] <Stephen Belanger>
+Which makes the difference between ALS being viable and _not_ viable in many companies.
+
+[05:36:48.611] <James M Snell>
+The new API absolutely won't be viable for us in workers unless we have both. There's no doubt about it 
+
+[05:39:36.102] <Stephen Belanger>
+Yep, same for many of our Node.js customers. The overhead of ALS is way too expensive, and the _majority_ of the cost is just in how frequently that set and get are called—especially the get. That’s just about the hottest code in all of Node.js. 😅
+
+[05:40:59.533] <Stephen Belanger>
+My rewrite should make it more viable for a lot of customers, but even still, it’s hard to convince some customers when they see single digit overhead numbers in other languages and then like 30%+ sometimes in Node.js. 😐
+
+[05:44:36.070] <Stephen Belanger>
+Anyway, point is: it needs to be _fast_ or it doesn’t help us. Server JS environments are doing _way_ more frequent async activity than any browser environment ever would, so performance will impact us significantly.
+
+[09:17:24.927] <Chengzhong Wu>
+Host APIs on manipulating the snapshot can definitely be optimized without strict 1:1 map to the JS built-ins. CPED extras binding is this kind of optimization that is not restricted by the ecma262
+
+[18:25:24.715] <littledan>
+> <@stephenhicks:matrix.org> It's not zalgo because it's statically determinable from the registration site. If you register a lifecycle hook in a particular context you know for certain that it will *not* hold onto a reference of that context - that's valuable. The alternative is that it holds onto a reference in case the lifecycle event is caused externally - that's the unpredictability/inconsistency I'm worried about.
+
+the same lifecycle event might be called without a JS context (from the parser directly loading an html file after a blocking script which registers the element) or from one (calling a constructor or setting innerhtml)
+
+[18:26:08.410] <littledan>
+> <@jasnell:matrix.org> For workers, like node.js we have lots of things that are implemented entirely in c++ that need to be able to grab and preserve and manually propagate the current context across non-javascript async boundaries. For instance, any time we perform native I/o we have to grab a reference to the current snapshot and manually restore that when we are entering back into JS to continue. We build on v8's cped API for this. It's not an optimization as there are some things we use this for that only exist at the c++ layer... That is, we effectively have a c++ API equivalent to AsyncLocalStorage for things like metrics, etc
+
+makes sense, I think browsers need the same
+
+[18:27:09.251] <littledan>
+> <@stephenbelanger:matrix.org> Anyway, point is: it needs to be _fast_ or it doesn’t help us. Server JS environments are doing _way_ more frequent async activity than any browser environment ever would, so performance will impact us significantly.
+
+yeah, so I think we all agree on this. The question then is: does AsyncContext lend itself to fast implementation? (e.g., do we need enterWith/set to fix performance?)
+
+[18:43:39.983] <Stephen Belanger>
+`enterWith`/`set` is not about performance, it's about usability. There _are_ some cases where it can eliminate additional closures, but it's much more about a lot of patterns being difficult or impossible to express effectively when a closure is required--like you need to nest for both async functions and generators, and you need these additional closures in a lot of places where the given scope would exactly match what the runtime could have given itself automatically.
+
+[18:45:13.262] <Stephen Belanger>
+Also, flowing forward makes a lot more _sense_ with a `set` style interface as it is treated more like an actual _variable_ reference and not some callback thing pretending like it's a variable.
+
+[18:46:58.128] <Stephen Belanger>
+It also better matches the reality that context is actually a _runtime capability_ not a _type_. Context variables are just interfaces to the runtime semantics the same as regular variables are to lexical scope.
+
+[18:48:01.293] <Stephen Belanger>
+Treating context as an isolated type and not a runtime capability leads to poor usability designs.
+
+[20:42:53.838] <littledan>
+For the slides: I put a slide about web framework feedback in the deck, as the first slide, since it might make sense for that to come before the issues
+
+
+2024-07-29
+[16:33:13.557] <Steve Hicks>
+> <@littledan:matrix.org> the same lifecycle event might be called without a JS context (from the parser directly loading an html file after a blocking script which registers the element) or from one (calling a constructor or setting innerhtml)
+
+Exactly - I think we may have opposite understandings of what "zalgo" means in this case.  We agree on the facts that the same callback may be called from either a JS or a non-JS context, but we differ on our understandings of what it means to not release zalgo given that fact.  It sounds like you're saying that the callback's execution context should be stable/predictable independent of the circumstances that triggered it, while I'm saying that the _relationship between_ the callback's execution context and the circumstances that triggered it should be stable.  I don't think the former is actually viable, because the only thing that's stable is that there _is_ a snapshot, but the actual snapshot is still unpredictable.
+
+One point of clarification - my proposal would allow escaping your calling environment and getting access to the HostGetTopLevelAsyncContextSnapshot if you can listen to an event that you know will get called from non-JS.  Is that a problem?  I still see it as more consistent, so if this does pose a problem, them I'm at a bit of a loss as to the correct way to deal with it.
+
+[19:36:26.850] <littledan>
+I don’t see how falling back to the top level context (or a null context) makes the relationship stable
+
+[19:37:22.389] <littledan>
+I am not claiming that Zalgo is the most important thing, just that I don’t see a different in Zalgo-ness between “fall back to top level” vs “fall back to registration time”. In either case you will be tempted to just use that snapshot, and it will be missing the information you are hoping for some of the time
+
+[21:06:58.604] <littledan>
+let's see if we can have a call and discuss this soon. Sorry I often have conflicts with my work schedule with the regular asynccontext call.
+
+[21:07:12.458] <littledan>
+maybe inviting Peter Burns
+
+[21:07:17.583] <littledan>
+or maybe just us, either way
+
+
+2024-07-31
+[20:20:46.365] <Steve Hicks>
+I haven't had a chance to work through the zalgo question any further due to some work travel, but I'll see if I can get Peter on a call maybe on Monday
+
+[21:03:31.482] <littledan>
+that'd be great, I'd be happy to join such a call
+

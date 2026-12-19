@@ -1,0 +1,76 @@
+Thread 2025-05-22-01 in TC39 Test262 Maintainers
+
+2025-05-22
+[23:56:16.524] <Hans>
+Hello maintainers. I have an issue with a staging test (specifically `is-subset-of`) and I think either the test or the spec is wrong somehow. I'll paste my findings and questions in this thread.
+
+[23:59:11.685] <Hans>
+Here's the spec for `Set.prototype.isSubsetOf`:
+
+```
+5. Let thisSize be the number of elements in O.[[SetData]].
+6. Let index be 0.
+7. Repeat, while index < thisSize,
+       a. Let e be O.[[SetData]][index].
+       b. Set index to index + 1.
+       c. If e is not empty, then
+              i. Let inOther be ToBoolean(? Call(otherRec.[[Has]], otherRec.[[SetObject]], « e »)).
+              ii. If inOther is false, return false.
+              iii. NOTE: The number of elements in O.[[SetData]] may have increased during execution of otherRec.[[Has]].
+              iv. Set thisSize to the number of elements in O.[[SetData]].
+```
+
+The test does the following;
+
+1. create a Set with \[1,2,3\]
+2. create a SetLike that, everytime we check if it has a value v, deletes that value from the first set.
+3. asserts there's no values left after the call to `isSubsetOf`
+
+This seems to make sense, but according to the algorithm, that would only work if we make a copy of the set elements in the first place. No such copy is required.
+
+Explanation:
+
+Here's what happens if we run the test using the pseudocode from the spec:
+
+1. index = 0, set = \[1,2,3\], size = 3, e = 1, Call other.[\[Has\]](vector://vector/webapp/e)
+2. The SetLike, removes 1 from the original set
+3. index = 1, set = \[2,3\], size = 2, e = 3. \<\< - WE SKIPPED AN ELEMENT BY INCREMENTING INDEX
+4. The element we skipped will remain in the set at the end.
+
+The test thus fails because we use indexing and skipped an element, and it asserts that we're going through all elements.
+
+I'm assuming V8/SpiderMonkey/etc are doing something different than the spec that passes that test?
+
+Remarkably, `isSupersetOf`, strangely, uses an iterator, not indexing.
+
+Note: I can't make a copy of the set's element because its elements might change during the call (there's a test for it too).
+
+
+2025-05-23
+[00:00:12.062] <Hans>
+Does this look like an actual error or is it me?
+
+[00:01:04.114] <Hans>
+The test's substep in question: https://github.com/tc39/test262/blob/main/test/staging/sm/Set/is-subset-of.js#L220-L248
+
+[08:17:29.197] <Ms2ger>
+The confusion is in what Set#delete() does
+
+[08:17:45.438] <Ms2ger>
+In  your step 3, set is not [2, 3] but [empty, 2, 3]
+
+[22:37:02.869] <Hans>
+That is confusing. I would have expected Set to not have holes. So it’s expected to act like an array with O(n) insertions?
+
+[22:38:46.055] <Hans>
+Essentially the model in my mind was more `Map<any, never>` (pardon my typescript) but it seems the expectation is akin to `Array<T>` with a special interface. 
+
+[23:18:05.956] <bakkot>
+The specification of Set (and Map) should be understood as an illustrative fiction; actual implementations do not work like it
+
+[23:18:41.283] <bakkot>
+It is written that way to make it clear what behavior is expected but implementations can (and should) use faster data structures which provide the same observable behavior
+
+[23:18:54.866] <bakkot>
+#tc39-general:matrix.org is a better place to talk about that if you have further questions though
+

@@ -1,0 +1,1650 @@
+2023-03-01
+[02:18:42.118] <zero-one>
+this might be a dumb question, but at step 4 of https://url.spec.whatwg.org/#host-parsing , what exactly is meant by "UTF-8 decode"?
+
+[02:18:59.817] <zero-one>
+decoded into... UTF32? i.e, the codepoint value?
+
+[02:19:44.728] <zero-one>
+the link to the encoding spec doesn't really clear it up for me
+
+[02:36:39.003] <Domenic>
+It means "run the algorithm given at that link"
+
+[02:36:58.432] <Jeremy Roman>
+It's not super explicit; the algorithm at that link yields an I/O queue of scalar values
+
+[02:37:29.631] <zero-one>
+yeah, but the algorithm just says that UTF-8 has a decoder, it doesn't explain what that means
+
+[02:37:33.678] <zero-one>
+and to run it
+
+[02:37:39.995] <Domenic>
+Well, if you try to implement it, I wonder where you get stuck
+
+[02:37:44.804] <Domenic>
+You need to keep following the links
+
+[02:38:01.157] <Domenic>
+https://encoding.spec.whatwg.org/#concept-encoding-run , https://encoding.spec.whatwg.org/#concept-encoding-process , etc.
+
+[02:38:16.646] <Jeremy Roman>
+at no point does it ever actually construct a string though
+
+[02:38:43.384] <Jeremy Roman>
+(that I could find)
+
+[02:38:53.453] <Domenic>
+Eventually you end up running the UTF-8 decoder's [handler](https://encoding.spec.whatwg.org/#handler). That is defined at https://encoding.spec.whatwg.org/#ref-for-handler%E2%91%A3 .
+
+[02:40:34.616] <Jeremy Roman>
+process an item pushes said code points into the I/O queue output, and process a queue does so until it fails or reaches the end of the input queue
+
+[02:41:10.265] <Jeremy Roman>
+but UTF-8 decode simply returns that I/O queue of scalar values (code points)
+
+[02:41:44.014] <Jeremy Roman>
+whereas infra describes a string as consisting of code units and then handwaves at ECMA-262 to say that if you have code units you can think of them as code points
+
+[02:43:00.047] <Jeremy Roman>
+even though afaict the linked section of ECMA-262 only actually describes how to interpret code units as code points (and not the reverse), the intent seems to be that a conversion takes place and the URL spec is operating on infra strings
+
+[02:43:43.157] <Jeremy Roman>
+(because nothing else would be sensible)
+
+[02:43:53.828] <Domenic>
+The conversion is defined here: https://encoding.spec.whatwg.org/#from-i-o-queue-convert . I think it is intended to be explicit, but it used to be implicit, and maybe not all cases were updated...
+
+[02:44:48.171] <Domenic>
+Or maybe https://github.com/whatwg/infra/issues/319 is saying that it's meant to be implicit, but not defined yet
+
+[02:45:35.270] <Andreu Botella>
+Yeah, the idea was to have implicit conversions between I/O streams and strings/lists, but looking back at it I'm not sure that's a great idea anymore
+
+[02:45:55.761] <Andreu Botella>
+That was my first relatively large spec contribution 😬
+
+[02:48:03.085] <Jeremy Roman>
+I think there probably should be an explicit algorithm that does the UTF-16 encode on the scalar values; just kinda saying that somehow you end up with a string that UTF-16 decodes into the same scalar values feels magical to me
+
+[02:48:08.881] <Jeremy Roman>
+though dunno if it's a big deal
+
+[02:48:27.204] <zero-one>
+as an amateur trying to implement all these specs, i wonder why we don't just assume UTF-8-encoded input for the URL parser
+
+[02:48:34.480] <zero-one>
+given that you have to do the conversion several times anyway
+
+[02:49:06.893] <zero-one>
+and in 2023, i have to imagine that implementations not using UTF-8 anyway are few and far between
+
+[02:49:43.480] <Jeremy Roman>
+afaik implementations actually pass UTF-16 to the URL parser quite frequently
+
+[02:49:53.172] <Jeremy Roman>
+because ECMAScript defines strings as having 16-bit code units
+
+[02:50:00.226] <Jeremy Roman>
+even though that's now what's spoken on the wire
+
+[02:51:16.360] <Jeremy Roman>
+https://infra.spec.whatwg.org/#strings
+
+[02:52:23.694] <zero-one>
+i guess if the URL parser is tightly coupled to a js engine, it makes more sense
+
+[02:52:29.516] <zero-one>
+but if there's an IO boundary there, then idk
+
+[02:55:13.353] <Jeremy Roman>
+short version is the use of UTF-8 on the wire and 16-bit code units in ECMAScript means there's nothing that doesn't end up with some amount of transcoding around the place
+
+[02:55:31.071] <Andreu Botella>
+In the case of the URL parser, the `encoding` argument (which is the HTML page's encoding) affects how query strings are encoded, but not the rest of the URL
+
+[02:55:33.673] <Jeremy Roman>
+at least for valid sequences of Unicode scalar values that's lossless
+
+[02:55:45.514] <Andreu Botella>
+The reason behind this is probably historical
+
+[02:56:07.566] <zero-one>
+> <@abotella:igalia.com> In the case of the URL parser, the `encoding` argument (which is the HTML page's encoding) affects how query strings are encoded, but not the rest of the URL
+
+ah
+
+[02:59:49.941] <Jeremy Roman>
+> <@abotella:igalia.com> The reason behind this is probably historical
+
+good old hysterical raisins
+
+[03:03:48.662] <Andreu Botella>
+I just remembered this ISO-2022-JP weirdness that affects query string percent-encoding: https://encoding.spec.whatwg.org/#pit-of-iso-2022-jp
+
+[08:53:26.858] <Ms2ger>
+TabAtkins: 
+```
+WARNING: Error downloading anchors/anchors-ur.data, full error was:
+
+WARNING: Error downloading anchors/anchors-vi.data, full error was:
+
+Updated 2398/2400, 1 errors...
+FATAL ERROR: Done, but there were 2 errors (of 2400 total) in downloading or saving. Run `bikeshed update` again to retry.
+
+```
+
+[14:13:32.575] <annevk>
+I think implicit conversion is still fine. Though if we wanted to avoid that we'd need a bunch of wrapper algorithms instead. Putting the burden on each caller to do the conversion seems bad.
+
+Defining the URL parser as byte sequence -> URL is an interesting idea and it definitely makes sense for implementations. Conceptually though scalar value string -> URL seems a lot cleaner.
+
+And as most formats tend to do a byte sequence -> scalar value string conversion early on it's probably also better for callers. Though again that might only be true in concept as implementations could certainly store those URL inputs as byte sequences too.
+
+[14:21:45.851] <Ms2ger>
+> <@ms2ger:igalia.com> TabAtkins: 
+> ```
+> WARNING: Error downloading anchors/anchors-ur.data, full error was:
+> 
+> WARNING: Error downloading anchors/anchors-vi.data, full error was:
+> 
+> Updated 2398/2400, 1 errors...
+> FATAL ERROR: Done, but there were 2 errors (of 2400 total) in downloading or saving. Run `bikeshed update` again to retry.
+> 
+> ```
+
+Not sure what I did, but I managed an update and now everything seems to work again
+
+[14:26:12.668] <annevk>
+WebIDLpedia \o/ https://dontcallmedom.github.io/webidlpedia/
+
+
+2023-03-02
+[00:20:04.837] <annevk>
+mfreed: any chance you could look at the remaining popover issues/PRs this week?
+
+[09:22:16.657] <hsivonen>
+miketayl_r: Does Privacy Budget currently sometimes deny `getHighEntropyValues` or cause it to alter its response or does `getHighEntropyValues` always succeed and return actual high-entropy values?
+
+[09:24:35.953] <hsivonen>
+> <@hsivonen:mozilla.org> miketayl_r: Does Privacy Budget currently sometimes deny `getHighEntropyValues` or cause it to alter its response or does `getHighEntropyValues` always succeed and return actual high-entropy values?
+
+I'm somewhat skeptical of the practicality of Chrome implementing https://bugs.chromium.org/p/chromium/issues/detail?id=1259413 or any other browser implementing a user-visible prompt with the first and promoted-to-Web-developers implementation having been out there without a prompt.
+
+[15:11:27.902] <annevk>
+So many leftover popover issues. And review already took quite a while. Sigh.
+
+[18:44:33.945] <Dominic Farolino>
+postMessaging a SharedArrayBuffer cross-agent-cluster should result in a DataClone error, right? Per https://html.spec.whatwg.org/multipage/structured-data.html#structureddeserialize:~:text=is%20%22SharedArrayBuffer%22%2C%20then%3A-,If%20targetRealm%27s%20corresponding%20agent%20cluster%20is%20not%20serialized.%5B%5BAgentCluster%5D%5D%2C%20then%20then%20throw,-a%20%22DataCloneError (step 12 > 1).
+
+[18:48:06.929] <Andreu Botella>
+The spec says to throw a DataClone error thrown when deserializing a `SharedArrayBuffer` from a different agent cluster (so not in `postMessage`; instead, you'd get an `error` event at the other end rather than a `message` event), but I don't think that is even possible
+
+[18:49:12.723] <Dominic Farolino>
+yeah I can't reproduce an error event on the receiving end in either Chrome or Firefox, unless I'm doing it wrong
+
+[18:50:16.916] <Andreu Botella>
+I had the mental model that it was impossible to `postMessage` anything to a different agent cluster, but I'm not actually sure if that's right
+
+[18:51:09.197] <Dominic Farolino>
+postMessage is mostly for things in a different agent cluster
+
+[18:51:15.155] <Dominic Farolino>
+i.e., cross-origin iframes
+
+[18:51:46.184] <Dominic Farolino>
+its just that SharedArrayBuffers are restricted to moving between agents _inside_ an Agent cluster, since we don't have cross-origin shared memory
+
+[18:52:19.949] <Andreu Botella>
+my mental model was mostly based on `Worker.prototype.postMessage`, I think
+
+[18:52:28.842] <Andreu Botella>
+since I was working on that in the context of Deno
+
+[18:52:30.011] <Dominic Farolino>
+I see
+
+[18:56:42.045] <annevk>
+Dominic Farolino: since you don't know upfront whether it'll go cross-agent-cluster the error happens when deserializing
+
+[18:58:33.671] <Dominic Farolino>
+Right, I knew that part (I didn't clarify that in my question). I just can't observe the error being thrown on the receiver side
+
+[18:59:24.569] <annevk>
+Dominic Farolino: there's no `messageerror` event?
+
+[19:00:09.758] <Dominic Farolino>
+Sheesh. I thought I could catch it with `window.onerror`, sorry :/
+
+[19:01:10.126] <Dominic Farolino>
+Heh, yep that works
+
+[19:01:32.382] <annevk>
+Ah great, this was all a bit of a crapshoot at some point so it's nice that at least parts of it work as intended now.
+
+[19:04:35.129] <Dominic Farolino>
+Yeah I definitely missed the part of https://html.spec.whatwg.org/#posted-message-task-source that says "If this throws an exception, catch it, fire an event named messageerror at targetWindow [...]". Cool, thanks
+
+
+2023-03-03
+[01:27:42.833] <Domenic>
+> <@annevk:matrix.org> So many leftover popover issues. And review already took quite a while. Sigh.
+
+There are some Google folks brainstorming on how we can do better in cases like this. I think there are ways we can make the process less painful (a major part of their concern) but ultimately I also think for large features like this you sometimes just have to accept you'll discover spec bugs in the second implementation. I think that's happened with many other large features too, e.g. service workers.
+
+[01:31:47.377] <annevk>
+This isn't anything like introducing a new environment though. Or at least, I don't think it is.
+
+[01:32:40.250] <annevk>
+I think automated formatting would go a long way toward making the process less painful.
+
+[01:36:09.018] <Domenic>
+I agree it would be less painful, but many of the issues you all are finding aren't formatting issues
+
+[01:36:32.778] <Domenic>
+Some of them are theoretically tooling-detectable (e.g. mismatched algorithm declarations vs. call sites) but several are just solid consistency finds, better APIs, ...
+
+[13:52:10.385] <annevk>
+That's true, but at least I notice I find it hard to spot those when there's formatting errors. And I worry that once I've put a bunch of effort into pointing out various errors, I might no longer be as vigilant the next time around, but that might vary depending on how much time has passed.
+
+[15:39:42.079] <Dominic Farolino>
+Heh, any chance specfmt could help there? (specifically with the formatting)
+
+[16:17:09.886] <annevk>
+Dominic Farolino: if it gets to a stage where it's part of CI somehow, yes
+
+
+2023-03-06
+[23:22:50.771] <annevk>
+dlrobertson: you wrote the 1000th Fetch commit \o/
+
+[23:23:56.223] <dlrobertson>
+Ha! I'll make a plaque for this
+
+[23:24:05.015] <dlrobertson>
+Definitely my greatest achievement to date
+
+[23:25:34.979] <dlrobertson>
+expect a acceptance/life-achievement speech posted to the youtubes shortly 😆
+
+
+2023-03-07
+[14:21:49.918] <annevk>
+Adam Rice: all those isURL libraries do seem to do the equivalent of a hypothetical URL.canParse. Why do you expect that callers want something else? What would they want?
+
+[14:24:59.891] <Adam Rice>
+Thanks for checking. I thought they might want a validation that the input "looks" like a URL, eg. it only has one colon after the scheme, no punctuation in the hostname, no double-slashes in the path, stuff like that.
+
+[14:27:23.701] <Adam Rice>
+I don't know what to make of the fact that there are three different libraries that do the equivalent of `new URL` inside a try ... catch. I guess we need to "pave the cowpath" here.
+
+[14:35:58.074] <annevk>
+Adam Rice: some do offer additional things like isHTTPURL() (not sure how to case that properly), but that's on top
+
+[15:57:43.035] <Eric Portis (he/him)>
+Noam Rosenthal: I need to do some thinking about https://github.com/whatwg/html/issues/8143#issuecomment-1457636957 (particularly the "it's easy" bit...), but my first reaction is, what about audio and video?
+
+[16:01:25.574] <Noam Rosenthal>
+Eric Portis (he/him): yea, easier than with images, I'll reword.
+
+[16:03:42.277] <Noam Rosenthal>
+Eric Portis (he/him): you mean like CSS video backgrounds? Is that a thing? Video/Audio elements have a `crossorigin` attribute
+
+[16:06:48.280] <Eric Portis (he/him)>
+Ok so adding `crossorigin` falls under the "it's easy" part, hm. background-image: url(whatever.mp4) might actually work in Safari? I should test that. But generally not a thing.
+
+[16:07:34.292] <Noam Rosenthal>
+Eric Portis (he/him): adding `crossorigin` in conjunction with usually having a lot more images from different sources on the page than video/audio
+
+[16:08:08.616] <Noam Rosenthal>
+but I think starting with images and perhaps expanding to audio/video if we see a need/value/adoption is reasonable
+
+[16:08:54.512] <Noam Rosenthal>
+note also that no-cors video/audio has strange issues with service-workers because of range (206) requests
+
+[16:41:05.813] <Noam Rosenthal>
+Eric Portis (he/him): btw for CSS images I hope to get this in at some point: https://github.com/w3c/csswg-drafts/pull/8222 but it won't make CORS CSS images "easy" (only "possible")
+
+[17:37:09.949] <Eric Portis (he/him)>
+Noam Rosenthal:  amazing, thank you!! (also thanks for plugging CSS image fetching into Fetch (https://github.com/w3c/csswg-drafts/pull/6715)... 🙌🏻🙏🏻)
+
+[18:45:03.261] <TabAtkins>
+Noam Rosenthal: apologies for the delay on #8222, will get to it as soon as i can
+
+
+2023-03-08
+[07:18:22.928] <Domenic>
+jsdom/whatwg-url, and thus Live URL viewer, has finally figured out its IDNA issues. Fun examples like https://jsdom.github.io/whatwg-url/#url=aHR0cHM6Ly94bi0tNC0wYmQxNTgwOGEuLi4v&base=YWJvdXQ6Ymxhbms= and https://jsdom.github.io/whatwg-url/#url=aHR0cDovL3huLS1sczhoPS8=&base=YWJvdXQ6Ymxhbms= now match the spec.
+
+[08:46:23.644] <zcorpan>
+The spec PR preview links for html are in alphabetical order. Is it possible to make them be in the spec's natural order instead?
+
+[08:47:36.241] <zcorpan>
+or maybe a link to an annotated ToC would be better
+
+[14:20:59.702] <annevk>
+Domenic: oh that's great, good place to be in before Unicode considers our feedback
+
+[19:48:44.926] <Lucas Carlesso>
+Is there a contradiction between the description of the b and strong elements? If strong can be used to "distinguish the part that really matters from other parts that might be more detailed, more jovial, or merely boilerplate." And "to denote the part of the text that the user is intended to read first." would not it also cover "key words in a document abstract" and "an article lede", which are given as use cases for the b element?
+
+
+2023-03-09
+[08:10:25.714] <hsivonen>
+https://github.com/WebKit/standards-positions/issues/140#issuecomment-1461388677 indicates that WebKit has a bucket-based privacy mechanism for `navigator.languages`. Where can I read a description of the mechanism?
+
+[08:56:26.637] <Domenic>
+Maybe https://github.com/WebKit/WebKit ? :)
+
+[08:57:40.118] <hsivonen>
+> <@domenicdenicola:matrix.org> Maybe https://github.com/WebKit/WebKit ? :)
+
+I was hoping for something other that trying to locate the relevant bits in the source.
+
+[08:59:03.239] <Domenic>
+I got as far as https://github.com/WebKit/WebKit/blob/main/Source/WTF/wtf/Language.cpp#L98, seems promising
+
+[09:08:23.677] <hsivonen>
+AFAICT, the actual minimization happens in `minimizedLanguagesFromLanguages` of `NSLocale`. Is that a private undocumented API?
+
+[19:41:41.122] <zcorpan>
+Chris Harrelson: what is the chromium status is for https://github.com/w3c/csswg-drafts/issues/8261 ?
+
+[19:42:13.206] <zcorpan>
+emilio: ^ same for firefox :) looks like we render visible boxes on release for U+0000
+
+[19:44:39.969] <zcorpan>
+(context: https://bugzilla.mozilla.org/show_bug.cgi?id=1818910 )
+
+[20:31:34.679] <timothygu>
+annevk: is it too late to add something to the Unicode meeting agenda? https://github.com/whatwg/url/issues/760 seems like a UTS 46 bug
+
+
+2023-03-10
+[01:08:12.821] <annevk>
+timothygu: are you willing to file? I can also file
+
+[01:08:43.318] <timothygu>
+annevk: it'd be great if you could do it, considering you already have a list of other related issues
+
+[01:09:49.154] <annevk>
+timothygu: I already submitted those, but I can next week I guess
+
+[01:09:53.627] <annevk>
+timothygu: https://corp.unicode.org/reporting/error.html is the form
+
+[01:10:46.553] <timothygu>
+Hmm okay, I can try to write it up. I'll update the ticket if I do
+
+[01:24:41.374] <Domenic>
+The fact that Unicode people updated ICU but not TR46 seems bad... is that common?
+
+[12:23:10.897] <sideshowbarker>
+Is anybody aware of a list somewhere of web-platform features that are implemented in Chromium/Blink but not enabled/shipped in Edge?
+
+[12:24:13.619] <sideshowbarker>
+I guess I could write something to generate a list myself based on BCD data, but would like to same myself the time if possible
+
+[12:26:14.093] <sideshowbarker>
+for example, I’m aware of [the case of AVIF not being enabled in Edge](https://caniuse.com/avif) and would like to identify other such cases 
+
+[12:26:55.783] <sideshowbarker>
+(and I’m aware already that the AVIF case happens to be due to a licensing issue)
+
+[13:48:11.422] <annevk>
+I was going to write that ICU only recently became part of Unicode, but apparently that happened in 2016... So yeah, that does seem bad.
+
+[14:45:55.991] <annevk>
+hsivonen: I regret not paying closer attention to `Intl.`; those APIs pulling in end user preferences is such a bad idea
+
+[17:58:10.587] <emilio>
+zcorpan: I'd ask jfkthame
+
+[17:58:11.610] <emilio>
+(sorry I replied to this earlier but bad internet connection)
+
+[17:58:12.279] <emilio>
+So I just noticed it hadn't been sent
+
+
+2023-03-12
+[07:33:01.925] <Domenic>
+Anyone able to be a good reviewer for CSSOMView / MouseEvents stuff? A community contributor to jsdom is trying to improve the test coverage, and it looks like browsers aren't doing great, so getting some opinion on which of the browser/test/specs should change would be helpful: https://github.com/web-platform-tests/wpt/pull/38912
+
+[13:44:52.790] <Noam Rosenthal>
+Domenic: yes I encountered these exact issues when I was chasing layout thrashing in wikipedia. e.g. https://bugs.chromium.org/p/chromium/issues/detail?id=1054515. My opinion is that interop around mouse events is terrible. Perhaps this can go into interop2024?
+
+[13:45:29.440] <Noam Rosenthal>
+it needs a concentrated cross-vendor effort to get fixed
+
+[13:52:12.890] <Noam Rosenthal>
+IIRC there was some reluctancy to touch any of this because of backwards compatibility
+
+
+2023-03-13
+[08:08:35.915] <sideshowbarker>
+Sam Sneddon [:gsnedders]: jgraham it’d be great if one of you could either give me owner access to the html5lib-tests repo, or else take a look at https://github.com/html5lib/html5lib-tests/pull/152 and figure out why the workflow isn’t running.
+
+I suspect it may be because the repo has some setting that requires approvals for workflows in PRs before they can run.
+
+Otherwise, I don’t know what would be preventing the workflow from running there.
+
+[10:44:25.697] <Sam Sneddon [:gsnedders]>
+> <@noamr:matrix.org> Domenic: yes I encountered these exact issues when I was chasing layout thrashing in wikipedia. e.g. https://bugs.chromium.org/p/chromium/issues/detail?id=1054515. My opinion is that interop around mouse events is terrible. Perhaps this can go into interop2024?
+
+documenting all the cases where it's caused problems (like layout thrashing in Wikipedia) seems like it would both be a lot of effort _but_ would probably make a much more compelling argument in favour of including it in Interop
+
+[10:49:47.754] <jgraham>
+Yeah, seems like it would be an investigation, right? Unless we already have a very clear idea of what the behaviour should be and the problem is just that people aren't implementing it right. I don't off the top of my head have loads of examples of it causing webcompat issues, but maybe if it's a perf footgun that would be enough of an argument.
+
+[11:07:55.967] <Noam Rosenthal>
+Sam Sneddon [:gsnedders]: the wikipedia case was documented here: https://techblog.wikimedia.org/2020/11/23/web-performance-case-study-wikipedia-page-previews/
+
+[11:10:24.836] <Noam Rosenthal>
+I think the spec is actually clear enough, but implementations do all kinds of funny stuff which created de-facto interop issues
+
+[11:12:13.204] <Noam Rosenthal>
+e.g. offsetX/Y issues in chromium: (1) computed lazily instead of when the event comes - layout thrashing and inaccurate results. (2) computed from the nearest block element (ignores inline). Other implementations have other similar issues, it's kinda described in the aforementioned WPTs
+
+[12:05:53.693] <Jake Archibald>
+annevk: is there a spec definition for a user agent stylesheet that isn't html specific?
+
+[12:06:53.070] <Jake Archibald>
+Context: we want view transitions to work in other document types, and we need somewhere to put the default styles. I could invent a "view transition user agent stylesheet".
+
+[12:44:03.248] <Domenic>
+> <@jakea:matrix.org> annevk: is there a spec definition for a user agent stylesheet that isn't html specific?
+
+Each spec defines their own. E.g. SVG's is at https://www.w3.org/TR/SVG2/styling.html#UAStyleSheet , MathML's is at https://w3c.github.io/mathml-core/#user-agent-stylesheet
+
+[12:44:42.170] <Jake Archibald>
+Ahh cool, I'll do the same then
+
+[12:44:44.562] <Jake Archibald>
+Cheers!
+
+[12:53:45.136] <Domenic>
+By this, I hope you mean, will send a PR to each of them? Unless you are creating a new markup language, those should be the three canonical UA stylesheet specs on the web.
+
+[12:57:47.703] <Jake Archibald>
+Domenic: oh, my plan was to create a global view transition UA stylesheet. Would that not be easier for implementers, rather than fragmenting the feature across multiple specs? As a middle ground, could the change to HTML/SVG/MathML say something like "Include the [=global view transition user agent stylesheet=]"?
+
+[12:59:07.094] <Domenic>
+Jake Archibald: so, if something is applicable to all elements, then usually it isn't done via the UA style sheet. It's done via changing the relevant CSS infrastructure directly. E.g. there's no need to add `* { display: inline; }` to the UA stylesheet, because the initial value for `display` is `inline`.
+
+[13:00:25.809] <Domenic>
+Or, e.g., if you want to change how something behaves on the root element (regardless of what type of root element), you'd use language like https://w3c.github.io/csswg-drafts/css-display/#root
+
+[13:02:37.663] <Jake Archibald>
+Domenic: In our case, we have default styles for pseudo-elements https://drafts.csswg.org/css-view-transitions-1/#ua-styles, but we also create dynamic styles in the UA stylesheet that are scoped to the document https://drafts.csswg.org/css-view-transitions-1/#ref-for-document-view-transition-style-sheet%E2%91%A3. I'm in the process of removing the HTML requirement here (eg replacing `html` with `:root`)
+
+[13:06:30.017] <Domenic>
+It looks like there is no good precedent for this. Every other CSS spec has done the bad thing, and ambiguously monkeypatched "the UA stylesheet" (which one of the three?). Sometimes even as a recommendation instead of a requirement. https://drafts.csswg.org/css-pseudo-4/#highlight-ua-styles https://w3c.github.io/csswg-drafts/css-lists-3/#marker-properties
+
+[13:09:34.541] <Domenic>
+I don't know what a good pattern would be, if CSS doesn't have the infrastructure to handle default styles on psuedo-elements without using something like a "UA stylesheet". Ideas:
+
+1. Someone (CSS? HTML?) defines a "global all-namespaces UA stylesheet".
+2a. Each CSS spec monkeypatches that as it desires.
+2b. Everyone sends PRs against that in a coordinated fashion.
+2c. Everyone sends PRs adding "also include [this portion defined over here]".
+
+[13:10:06.923] <Domenic>
+2b and 2c are the only ones that have a hope of detecting conflicts or ordering issues
+
+[13:11:40.375] <Jake Archibald>
+Domenic: Ok, I'll proceed with https://github.com/w3c/csswg-drafts/pull/8572, but also file an issue proposing 1 and 2c with the csswg
+
+[13:11:51.282] <Jake Archibald>
+I'll note it as an issue in our spec too
+
+[13:12:10.482] <Jake Archibald>
+Specifically the lack of coordination in the current model
+
+[13:12:23.261] <Domenic>
+Sounds great
+
+[13:12:43.538] <Domenic>
+I think also your spec might be easier to read if all the UA styles were in one place, but maybe you want to delay that until we have a 2c model.
+
+[13:19:24.926] <Jake Archibald>
+Domenic: We went back and forward on that. I guess all in one place is better for implementers. Whereas documenting the default UA styles with each pseudo seems better for reference.
+
+[13:54:48.787] <Sam Sneddon [:gsnedders]>
+> <@jakea:matrix.org> Domenic: We went back and forward on that. I guess all in one place is better for implementers. Whereas documenting the default UA styles with each pseudo seems better for reference.
+
+Having _both_ is always an option, like how we have an IDL index at the end of most specs.
+
+[13:56:34.556] <Jake Archibald>
+Sam Sneddon [:gsnedders]: hah, I had the same thought, but I'm not keen on maintaining it twice. I guess I could write a script to gather them up. I wonder if bikeshed has a plugin system…
+
+[13:58:36.437] <Sam Sneddon [:gsnedders]>
+> <@jakea:matrix.org> Sam Sneddon [:gsnedders]: hah, I had the same thought, but I'm not keen on maintaining it twice. I guess I could write a script to gather them up. I wonder if bikeshed has a plugin system…
+
+There's always "file a bug on BS"
+
+[13:59:58.828] <Sam Sneddon [:gsnedders]>
+> <@domenicdenicola:matrix.org> I don't know what a good pattern would be, if CSS doesn't have the infrastructure to handle default styles on psuedo-elements without using something like a "UA stylesheet". Ideas:
+> 
+> 1. Someone (CSS? HTML?) defines a "global all-namespaces UA stylesheet".
+> 2a. Each CSS spec monkeypatches that as it desires.
+> 2b. Everyone sends PRs against that in a coordinated fashion.
+> 2c. Everyone sends PRs adding "also include [this portion defined over here]".
+
+there should probably be some bug _somewhere_ tracking the problem of the fact we essentially have multiple UA stylesheets with no defined cascade between them… is there?
+
+[14:02:13.270] <Jake Archibald>
+Filed https://github.com/w3c/csswg-drafts/issues/8573. But yes, the HTML, MathML and SVG stylesheets should say they appear 'after' this universal UA stylesheet.
+
+[14:38:21.636] <Sam Sneddon [:gsnedders]>
+> <@jakea:matrix.org> Filed https://github.com/w3c/csswg-drafts/issues/8573. But yes, the HTML, MathML and SVG stylesheets should say they appear 'after' this universal UA stylesheet.
+
+does https://github.com/w3c/csswg-drafts/issues/8573#issuecomment-1466263142 seem fair?
+
+[14:46:05.783] <Jake Archibald>
+replied. I think it's ok in some cases
+
+
+2023-03-14
+[12:04:15.784] <annevk>
+TabAtkins: the lack of static with the same identifier support is actually preventing some features from happening: https://github.com/speced/bikeshed/issues/2270
+
+[12:04:52.123] <annevk>
+TabAtkins: if you have some kind of roadmap I think it would be nice if we could prioritize this
+
+[17:18:00.695] <TabAtkins>
+Can do.
+
+
+2023-03-15
+[09:38:02.720] <Jake Archibald>
+annevk Domenic : When's the appropriate time to move the view transitions HTML monkey patches into the HTML spec? (https://drafts.csswg.org/css-view-transitions-1/#monkey-patch-to-rendering-algorithm)
+
+[09:52:22.051] <annevk>
+Jake Archibald: if it's just "update the rendering" skipping multiple implementer interest might be okay as it's essentially just a registry thing at that point
+
+[09:53:25.678] <Jake Archibald>
+annevk: Fwiw, Mozilla have a positive position now https://github.com/mozilla/standards-positions/issues/677. But I'm also happy not to rush the changes to the HTML spec. It isn't getting in the way, just want to make sure we integrate properly
+
+[09:53:50.108] <Jake Archibald>
+(it'd be great to get a WebKit position 😀)
+
+[10:41:17.847] <Sam Sneddon [:gsnedders]>
+Am I right in thinking that `setTimeout(…, 0)` isn't special-cased anywhere? Why did I think that `0` was special-cased here?
+
+[10:43:07.694] <Andreu Botella>
+when the nesting exceeds some limit, the timeout is clamped to 4ms, but there's nothing specific to 0
+
+[10:43:30.773] <Andreu Botella>
+there is a 0 special case for JS's `Atomics.waitAsync` though
+
+[10:51:37.978] <Jake Archibald>
+Step 5 https://html.spec.whatwg.org/multipage/timers-and-user-prompts.html#timer-initialisation-steps
+
+
+2023-03-16
+[01:02:38.487] <Domenic>
+> <@jakea:matrix.org> annevk: Fwiw, Mozilla have a positive position now https://github.com/mozilla/standards-positions/issues/677. But I'm also happy not to rush the changes to the HTML spec. It isn't getting in the way, just want to make sure we integrate properly
+
+With two-implementer support, it's definitely time :)
+
+[04:50:50.792] <sideshowbarker>
+Progress on HTML Modules seems to be stalled. Is that due to lack of sufficient implementor interest? Or is it due to it being blocked by particular problems? Or because nobody has yet fully specified it?
+
+[04:56:36.003] <beau87>
+I’ve yet to get an assignment 
+
+[05:21:33.963] <sideshowbarker>
+as far as HTML Modules being specified in detail, I see that https://github.com/WICG/webcomponents/blob/gh-pages/proposals/html-module-spec-changes.md seems to have quite detailed spec changes
+…but I also see that it’s now been 3 years since it was last updated
+
+[07:30:48.259] <annevk>
+sideshowbarker: there's no detailed proposal I think and the last one got a bunch of feedback (probably not all properly recorded) that was never dealt with
+
+[08:09:27.793] <sideshowbarker>
+> <@annevk:matrix.org> sideshowbarker: there's no detailed proposal I think and the last one got a bunch of feedback (probably not all properly recorded) that was never dealt with
+
+I see. I wonder why this has never ended up bubbling up high enough in the collective priority stack for it to actually start getting anywhere.
+About other features like DSD, much has been made (rightfully) of developers speaking up to say they need the feature.
+It seems like client-side HTML includes is something that we’ve had many developers asking for relatively forever now.
+(A developer contacted me today to ask about it, which is why I ended up asking here.)
+
+[09:10:57.842] <annevk>
+sideshowbarker: probably because it's a quite complex idea that involves a lot of tradeoffs
+
+[09:11:44.537] <annevk>
+sideshowbarker: and there being more pressing problems, such as Web Components accessibility
+
+[11:52:09.775] <Domenic>
+Client-side includes are also very different from HTML imports
+
+[11:52:22.987] <Domenic>
+Client-side includes are just a way to have worse performance for more developer convenience, basically
+
+[12:21:25.413] <Ms2ger>
+annevk: I was just about to file https://github.com/w3c/hr-time/issues/152 😅
+
+[13:49:51.406] <Jake Archibald>
+`<dialog>` and `popover` seem to queue tasks to fire open/close events, even though these things always happen on the main thread. Anyone know the reasons?
+
+[16:03:20.867] <annevk>
+Jake Archibald: `popover` doesn't do that for `beforetoggle`
+
+[16:12:15.798] <Jake Archibald>
+annevk: but it does for `toggle`, meaning that event could come after the next render
+
+[16:12:41.272] <Jake Archibald>
+https://html.spec.whatwg.org/multipage/popover.html#the-popover-attribute:queue-a-popover-toggle-event-task
+
+[16:17:48.787] <annevk>
+Jake Archibald: yeah sorry, I forgot exactly why `dialog` did that; I suppose conceivably it could be moved to "update the rendering", but "update the rendering" is doing a lot which is a problem of its own
+
+[16:18:31.330] <annevk>
+Jake Archibald: one thing we've historically tried to avoid is node tree mutations triggering events, but in the select case of attribute mutations it might be okay
+
+[16:19:01.733] <Jake Archibald>
+yeah, if it was debouncing stuff, I'd expect microtasks or render steps
+
+[16:21:33.911] <annevk>
+Jake Archibald: it seems reasonable to try to change this to be closer to sync; not sure if fully sync would be compatible or desirable
+
+[16:22:01.735] <annevk>
+Jake Archibald: for `popover` the main reason for the timing was consistency with `dialog`
+
+[17:27:52.094] <Jake Archibald>
+annevk: yeah, I wondered if there was some case where a popover opens, but immediately closes or something, and in that case they didn't want an event
+
+[17:28:21.628] <Jake Archibald>
+I made some notes while reading the spec https://github.com/whatwg/html/issues/9036. Some of those might just be misunderstandings though.
+
+[17:50:18.531] <annevk>
+Jake Archibald: for a case like that we don't want two events, though that also follows dialog
+
+[17:51:11.723] <annevk>
+Jake Archibald: you prolly want to tag mfreed and ntim there (and Joey, doesn't seem to be here anymore)
+
+[17:51:37.080] <annevk>
+Jake Archibald: oh, and add the popover label
+
+[19:46:10.378] <Dominic Farolino>
+Someone asked a question today that I didn't immediately know the answer to: why must we enforce CORS check on redirects that required a preflight? Is the explicit preflight opt-in not enough to act as a proper opt-in for the redirect?
+
+
+2023-03-17
+[07:11:24.607] <annevk>
+Dominic Farolino: no, a preflight only validates if the server is capable of handling the request, it doesn't validate if a specific resource wants to hand over data; you can kinda think of it as request vs response authorization
+
+[07:19:22.763] <sideshowbarker>
+annevk: looking at https://stackoverflow.com/questions/75764299/lack-of-automatic-encoding-of-get-parameters-a-bug-chrome-and-edge and wondering what’s supposed to happen there per-spec, and why. I would think that browsers should percent-encode that square bracket, as the OP expects. But no browsers do.
+
+[08:16:36.605] <Domenic>
+> <@sideshowbarker:matrix.org> annevk: looking at https://stackoverflow.com/questions/75764299/lack-of-automatic-encoding-of-get-parameters-a-bug-chrome-and-edge and wondering what’s supposed to happen there per-spec, and why. I would think that browsers should percent-encode that square bracket, as the OP expects. But no browsers do.
+
+] is not in the percent-encode set. https://jsdom.github.io/whatwg-url/#url=aHR0cHM6Ly9leGFtcGxlLmNvbS9wYV10aD9xdT9lcnkjaGFzXWg=&base=YWJvdXQ6Ymxhbms= https://url.spec.whatwg.org/#query-percent-encode-set
+
+[08:18:56.308] <sideshowbarker>
+> <@domenicdenicola:matrix.org> ] is not in the percent-encode set. https://jsdom.github.io/whatwg-url/#url=aHR0cHM6Ly9leGFtcGxlLmNvbS9wYV10aD9xdT9lcnkjaGFzXWg=&base=YWJvdXQ6Ymxhbms= https://url.spec.whatwg.org/#query-percent-encode-set
+
+Ah ok, I assumed that because it's not a URL code point, the spec would require it to be percent encoded
+
+[08:19:44.078] <Domenic>
+https://github.com/whatwg/url/issues/753 and https://github.com/whatwg/url/issues/379 are relevant
+
+[08:21:59.913] <sideshowbarker>
+I guess the specific relevant set here is https://url.spec.whatwg.org/#query-percent-encode-set
+
+[08:22:38.620] <sideshowbarker>
+I mean, for the SO question
+
+[09:18:00.369] <annevk>
+sideshowbarker: right, the validation requirements currently match RFC 3986 and 3987 (I thought I had stopped caring about 3987 and personally I might have, but the spec seems to match still)
+
+[09:18:32.567] <annevk>
+Maybe I should say "aim to match", as Domenic likes to point out we haven't done anything close to formally proving that
+
+[09:38:28.192] <annevk>
+smaug: perhaps we could require element(s)-reflecting attributes to be connected and create more GC opportunities when they are not? Though I think this would require an element was disconnected listener to clear any cached object.
+
+[09:43:21.410] <smaug>
+requiring some manual clearing is a problem. Easy to forget. (just this week analyzed a semi-large website which was leaking like crazy because they were not clearing something - this time it was JS objects though, not DOM nodes)
+
+[09:56:35.107] <annevk>
+smaug: the disconnected listener would be part of the browser, to be clear
+
+[09:56:48.253] <smaug>
+ah
+
+[09:59:51.071] <smaug>
+connected elements are kept alive anyhow, so the reference could be then just weak, no? But do we expose GC behavior if one uses expando properties on disconnected nodes?
+
+[10:08:01.596] <smaug>
+Hmm, and connected... what if the other node is moved to another Document, and that document itself would be GCed if there weren't these references? Or do we handle not-the-same-document somehow?
+
+[10:09:46.692] <annevk>
+smaug: to handle that we'd need more listeners, which doesn't seem ideal
+
+[12:15:49.756] <annevk>
+smaug: the reason the reference is strong is because it's a JS object
+
+[12:26:31.923] <Jake Archibald>
+annevk: I filed https://github.com/whatwg/html/issues/9046 for the event timing issue. It might happen with 'input' events too.
+
+[12:31:47.861] <annevk>
+UI Events, sigh
+
+[12:33:51.254] <Jake Archibald>
+Also wrote up the throw-or-not case, which was a fun bit of research https://github.com/whatwg/html/issues/9045
+
+[12:34:17.386] <Jake Archibald>
+`<dialog>` seems pretty inconsistent with itself
+
+[12:34:19.724] <annevk>
+Jake Archibald: the concern with 4 does not apply to 3? Does each step on "update the rendering" end up running microtasks?
+
+[12:35:46.617] <Jake Archibald>
+annevk: hmm, I guess it could be a problem if the change isn't triggered by script. There are microtask checkpoints within the render steps, but those are weird.
+
+[12:35:50.914] <Jake Archibald>
+Good catch.
+
+[12:37:11.441] <Jake Archibald>
+Actually, the changes would happen in a task, and there's always a microtask checkpoint afterwards
+
+[12:37:43.762] <annevk>
+I'm not concerned about running script with attribute changes, but `input` listeners running when the tree changes seems more concerning.
+
+[12:38:20.626] <Jake Archibald>
+annevk: the use-case would be, eg, transforming the input, like making it all uppercase, or auto inserting `-` in US phone numbers
+
+[12:38:58.354] <Jake Archibald>
+By queuing a task, you risk a flash of untransformed content. Maybe `beforeinput` is better for this
+
+[12:40:00.055] <annevk>
+Jake Archibald: surely each step in "update the rendering" doesn't equal a task?
+
+[12:40:10.219] <annevk>
+I guess I don't actually really know how that works
+
+[12:40:31.489] <Jake Archibald>
+annevk: there's a microtask checkpoint after running script, no matter where in the loop it happens
+
+[12:41:24.310] <annevk>
+Right, because there's not going to be script on the stack at that point.
+
+[12:42:15.954] <annevk>
+Okay, I guess 3 could work. (Or generalize CEReaction.)
+
+[12:43:17.506] <Jake Archibald>
+Hopefully it's not a breaking change 😬
+
+[12:43:36.001] <Jake Archibald>
+Keeping it async reduces the risk I guess
+
+[14:38:02.473] <Pascal Müller>
+Hi, I'm a DOM noob. Imagine you have a site e.g. "<p>Hello <span>I</span> <a href="#">am</a><div> very</div> funny.</p><bold>Truly!</bold>". You get all the text: "Hello I am very funny. Truly". Now assume we put that text into some fancy algorithm and it gives us back "I am very" and you now wanna wrap that in a <mark></mark> tag to highlight it. How would you do that? E.g. how would I get all the nodes corresponding to "I am very" s.t. I could get the "first" and "last" and add a <mark> resp. </mark> to it? Could I e.g. do something like number all the nodes and set up some mapping? Any input is welcome. :) 
+
+[15:19:28.915] <annevk>
+Ms2ger: do you happen to know where WebAssembly.Global.prototype.type is defined?
+
+[15:20:23.520] <Ms2ger>
+annevk: https://github.com/WebAssembly/js-types/blob/main/document/js-api/index.bs
+
+[15:20:37.951] <Ms2ger>
+No built spec - https://github.com/WebAssembly/js-types/issues/23
+
+[15:28:06.967] <annevk>
+Ms2ger: https://webassembly.github.io/js-types/js-api/index.html seems to contain a definition, but I guess due to that issue you can't be sure
+
+[16:04:22.576] <annevk>
+(thanks btw!)
+
+
+2023-03-18
+[07:36:45.180] <annevk>
+asuth: zcorpan: if Gecko has any feedback on https://github.com/whatwg/fs/pull/96 Monday would be a good time to chime in, Austin and I are pretty close to calling it done
+
+[12:28:55.624] <jub0bs>
+The Fetch standard [states](https://fetch.spec.whatwg.org/#credentials) the following
+
+> Credentials are HTTP cookies, TLS client certificates, and authentication entries (for HTTP authentication).
+
+and it also [defines](https://fetch.spec.whatwg.org/#authentication-entry) authentication entries as follows:
+
+> An authentication entry and a proxy-authentication entry are tuples of username, password, and realm, used for HTTP authentication and HTTP proxy authentication, and associated with one or more requests.
+
+However, unless I'm missing something, not all authentication entries count as credentials in the sense used by CORS. For instance, `Basic Zm9vOmJhcgo=` does count as credential and, if present, will be automatically attached by the browser to _credentialed_ requests issued by the client; but `Bearer whatever` doesn't count as credential in that sense.
+
+Is the Fetch standard accurate in that respect? What am I missing? And if only some authentication entries count as credentials, is there some authoritative list of them?
+
+[15:07:00.505] <annevk>
+jub0bs: I'd support a PR renaming "credentials" to "user-agent-bound credentials"
+
+[15:08:00.510] <annevk>
+There are indeed many other forms of credentials, but they're not mediated by the user agent in some fashion
+
+[16:15:46.700] <jub0bs>
+Thanks annevk. I do like the more precise term you suggest. But then my question becomes the following: Is there a standard definition of user-agent-bound credentials?
+
+[16:38:00.712] <asuth>
+> <@annevk:matrix.org> asuth: zcorpan: if Gecko has any feedback on https://github.com/whatwg/fs/pull/96 Monday would be a good time to chime in, Austin and I are pretty close to calling it done
+
+Thanks, I'll pass it along.
+
+
+2023-03-19
+[07:29:15.973] <annevk>
+jub0bs: well, upon rereading I think you are misunderstanding authentication entries, they're entirely controlled by the user agent. That follows from Fetch's algorithms although some details are still missing
+
+[20:28:04.291] <jub0bs>
+annevk: Can you be more specific? What is the nature of my misunderstanding? Sorry, not trying to troll or anything, just trying to get to the bottom of this. 😇
+
+
+2023-03-20
+[07:43:25.549] <Jake Archibald>
+annevk: is it worth making a rule somewhere that UI related events must happen before the next render? Or at the very least, it shouldn't be a race condition 
+
+[07:48:36.722] <annevk>
+jub0bs: how would your `Bearer` example ever end up as authentication entry?
+
+[07:49:48.421] <annevk>
+Jake Archibald: probably, though should get wider input on these toggle cases first
+
+[08:36:27.498] <annevk>
+dlrobertson: I discovered the blob range tests are all wrong, working on a patch
+
+[12:21:58.657] <dlrobertson>
+> <@annevk:matrix.org> dlrobertson: I discovered the blob range tests are all wrong, working on a patch
+
+Sorry! and thanks for finding and fixing it
+
+[12:22:51.763] <dlrobertson>
+Is this in addition to [web-platform-tests/wpt#39078](https://github.com/web-platform-tests/wpt/pull/39078)?
+
+[12:25:34.163] <annevk>
+dlrobertson: no that's all, "all" was an overstatement
+
+[12:27:35.145] <annevk>
+dlrobertson: trying to get you reviewer status over in #wpt:matrix.org 
+
+[12:28:20.822] <dlrobertson>
+I'm not sure why I put the HTTP whitespace examples in the unsupported blob range section
+
+[12:28:55.047] <dlrobertson>
+I think I added those after we found out those were okay
+
+[12:29:26.456] <dlrobertson>
+Good catch and thanks for the fix!
+
+[15:47:08.525] <smaug>
+annevk: how is ORB supposed to work with CORP? The pr does ORB check before CORP.
+
+[15:51:05.731] <annevk>
+smaug: there's some discussion about allowing CORP to bypass it at the end of https://github.com/annevk/orb/issues/3
+
+[15:51:16.471] <smaug>
+aha
+
+[15:51:50.942] <smaug>
+just noticed that some requests Google docs does are blocked by ORB because of this
+
+[16:10:09.552] <annevk>
+smaug: interesting, how would they have been able to use these responses? The CORP thing was mainly considered for future formats
+
+[16:16:33.914] <smaug>
+oh, hmm, is this a beacon
+
+[16:17:34.083] <annevk>
+smaug: ah okay, for those the response is ignorable anyway, could even decide to not let the website process know about those and save some CPU cost
+
+[16:19:35.514] <smaug>
+yeah
+
+[16:26:26.626] <smaug>
+GMaps has some 204 responses, also with cross-origin-resource-policy: cross-origin, and those "fail" because or ORB
+
+[16:58:19.645] <annevk>
+smaug: that might be a real problem; I guess we need to safelist 204
+
+[16:58:35.245] <annevk>
+smaug: I wonder if we should still try to validate something about the body, perhaps that it doesn't have one
+
+[16:59:04.279] <smaug>
+annevk: actually, this case was then from csp-report, again something where response isn't interesting 
+
+[17:00:07.807] <annevk>
+smaug: also, it seems that ORB happens post-cache, so 204 should have been transformed into a 200 already
+
+[17:00:45.778] <smaug>
+But about CORP, I think it is very surprising that CORP: cross-origin doesn't bypass ORB
+
+[17:02:46.968] <annevk>
+smaug: I could see it as some kind of perf improvement or indeed for new formats, but other than that it seems like it would make mistakes easier
+
+
+2023-03-21
+[02:15:11.100] <Dominic Farolino>
+I guess we never figured out the WHATWG spec issue where the style sheets randomly fail to load huh?
+
+[02:17:01.373] <Dominic Farolino>
+It just happened to me and I see a 'The FetchEvent for "https://resources.whatwg.org/standard.css" resulted in a network error response: an "opaque" response was used for a request whose type is not no-cors' warning in DevTools (3 times for 3 different scripts)
+
+[03:17:21.513] <Domenic>
+Yep. It honestly seems like a browser bug. There's no way that <link rel=stylesheet crossorigin> should ever result in an opaque response.
+
+[07:31:17.846] <annevk>
+The only way that can happen is if there's some whatwg.org website where we link to that style sheet without `crossorigin`
+
+[07:31:48.435] <annevk>
+Perhaps historical versions end up poisoning the cache?
+
+[07:32:46.592] <annevk>
+One thing we haven't tried is renaming the style sheet and ensuring all new places that link to it have the attribute set, but then we have versioning :/
+
+[08:27:09.483] <annevk>
+dlrobertson: found some more issues, now also in the spec; out-of-range start/end values are normalized by the File API, but then result in an inaccurate `content-range` header
+
+[08:27:36.574] <annevk>
+dlrobertson: they probably need to be normalized upfront; the default for end is also wrong, it should be total - 1
+
+[08:29:05.739] <annevk>
+I'll work on some patches
+
+[10:15:23.212] <Noam Rosenthal>
+annevk, Domenic can either of you review https://github.com/whatwg/fetch/pull/1614? It's been pre-reviewed by Jeffrey Yasskin and others already
+thanks!
+
+[13:09:25.510] <dlrobertson>
+annevk: Yeah it looks like we don't check the end value of the range. The start value we use for the content range comes from parsing a [single-range-header](https://fetch.spec.whatwg.org/#simple-range-header-value), and if I'm reading things right would mean we'd return failure from the parser and return a network error in fetch
+
+[13:10:45.900] <dlrobertson>
+Good catch!
+
+[13:21:32.343] <annevk>
+dlrobertson: I would not have discovered this if I hadn't tried to implement it; that was a very humbling experience (and continues to be)
+
+[13:22:38.387] <dlrobertson>
+hahaha I know the feeling all too well... I've _technically_ picked up the bug to fix this in gecko
+
+
+2023-03-22
+[09:06:17.637] <Jake Archibald>
+annevk: I addressed the nits on https://github.com/whatwg/dom/pull/1170 - is it good to go?
+
+[10:34:09.878] <annevk>
+Jake Archibald: I can't land it due to CI errors (and there's a newline that's being eaten, but I can fix that); I can look into those later today I suspect as I guess they're not your fault
+
+[10:50:15.600] <Jake Archibald>
+annevk: huh, I don't see the newline thing. Yeah, the CI error is `LINK ERROR: Ambiguous for-less link for 'descendant'` which is unrelated to my change.
+
+[11:37:20.307] <annevk>
+Jake Archibald: the heading used to have two preceding newlines unless I'm missing something
+
+[11:42:15.619] <Jake Archibald>
+ohhhhhhh
+
+[11:42:17.938] <Jake Archibald>
+I see now
+
+[11:42:43.711] <Jake Archibald>
+fixed
+
+[12:18:23.624] <annevk>
+css2 claiming all the tree in the global scope terms while it should probably reuse the concepts of DOM is unfortunate
+
+[12:18:41.990] <annevk>
+Fortunately adding for=tree isn't a lot of work, but still
+
+[12:44:05.652] <annevk>
+Noam Rosenthal: I gave it a pass, it didn't seem like all existing feedback was addressed though
+
+[12:46:20.553] <Noam Rosenthal>
+annevk: oh I thought it was but perhaps I missed something. There were auto-commits from github that weren't processed for some reason earlier so perhaps it's that. Thanks!
+
+[12:47:35.468] <annevk>
+Inline comments? Maybe Fetch reached the point where it's too big for those? Those certainly always fail for HTML.
+
+[12:47:54.976] <Noam Rosenthal>
+annevk: regarding "fetching" or "obtaining", none of them represent "the response body is completely downloaded" in laymen terms. Other suggestion?
+
+[12:49:13.318] <annevk>
+has been fully obtained?
+
+[12:49:27.607] <Noam Rosenthal>
+ok will give that a go
+
+[12:49:52.558] <annevk>
+I'll fix the CI error, I guess that might be in part why you switched the element ref
+
+[12:52:51.106] <bkardell>
+> <@annevk:matrix.org> css2 claiming all the tree in the global scope terms while it should probably reuse the concepts of DOM is unfortunate
+
+Is this in response to something?
+
+[12:54:26.969] <annevk>
+bkardell: whatwg/dom CI revealing to me those conflicts exist
+
+[12:54:45.654] <annevk>
+Prolly due to Reffy doing things slightly differently
+
+[13:01:09.459] <annevk>
+TabAtkins: https://github.com/speced/bikeshed/commit/be9d81bf44e171abf9895b555844677cb451f07d resulted in `FATAL ERROR: Spurious / in &lt;a>.` for whatwg/fetch
+
+[13:01:28.031] <annevk>
+No context
+
+[13:01:52.796] <annevk>
+I guess I'll file an issue as I'm not going to try to find that
+
+[13:03:41.639] <annevk>
+In case anyone else is hit by this: https://github.com/speced/bikeshed/issues/2498
+
+[13:40:57.383] <annevk>
+dlrobertson: do you think you can look at those two blob: URL range PRs this week?
+
+[13:41:52.591] <dlrobertson>
+annevk: looking at the wpt PR now, sorry I didn't get to them yesterday
+
+[13:46:10.410] <annevk>
+dlrobertson: that's fine, I just pushed some more changes so...
+
+[15:22:07.332] <TabAtkins>
+annevk: The error messaging is fixed, but there is one new issue that'll affect this spec. I've switched Markdown's backtick-code-span syntax to being part of Bikeshed's core syntax for now (alongside the backtick-code-*blocks*, which are already core syntax), and fetch uses those backticks a good bit. (As does Infra and anyone using byte sequences using Infra syntax.) :/ Wonder if I should revert that and go back to it being gated behind the markdown shorthand flag.
+
+[15:24:29.926] <annevk>
+TabAtkins: I think I'd prefer that; I'll take a look at the current output
+
+[15:24:50.777] <TabAtkins>
+You've got some dfns that are wrapped in backticks, at least
+
+[15:25:52.312] <annevk>
+TabAtkins: yeah, getting errors for those because MDN references can no longer be matched up
+
+[15:25:56.873] <TabAtkins>
+yup
+
+[15:26:44.313] <TabAtkins>
+okay, in a meeting right now but i'll back that out today. i'm doing something *else* similarly wrong but it's much less likely to catch anything by accident.
+
+[15:27:43.084] <annevk>
+Thanks, I'll look at some non-Fetch stuff
+
+[16:38:27.290] <Ms2ger>
+TabAtkins: is the above related to https://github.com/WebAssembly/spec/pull/1626/files ?
+
+[16:55:06.044] <TabAtkins>
+the recent commit is indeed responsible for those, yes.
+
+[18:18:42.404] <Sam Sneddon [:gsnedders]>
+> <@annevk:matrix.org> css2 claiming all the tree in the global scope terms while it should probably reuse the concepts of DOM is unfortunate
+
+ergh, should probably try and figure out what we're doing with CSS 2 again. I would _like_ to drop most of the text, but the WG keeps changing its mind on what they want to do, and it's hard to edit something while the WG has no agreement on what to do.
+
+[18:26:20.633] <Sam Sneddon [:gsnedders]>
+zcorpan: given it relates to your HTML PR, https://github.com/html5lib/html5lib-tests/issues/156
+
+[18:26:32.851] <Sam Sneddon [:gsnedders]>
+(I presume the answer is "the PR shouldn't have landed in html5lib-tests)
+
+[18:44:31.443] <annevk>
+Sam Sneddon [:gsnedders]: well, the problem is really getting those tests synced with WPT, that was the main thing blocking Domenic's PR; not sure if we made progress on that? Also, if we did, I guess we might have to briefly look at the HTML <search> PR again to see everything is still correct
+
+[21:19:13.785] <TabAtkins>
+We really do need to drop most of CSS2. I wasn't capable of intervening the last time we tried it a few years ago, but we should push on it again. I don't recall what the deal was that caused a lot of stuff to need to be reverted.
+
+[21:19:52.601] <TabAtkins>
+I really do *not* want to do significant edits to CSS2 to make it play well in the ecosystem until we get all the replaced bits removed.
+
+[23:38:31.240] <Sam Sneddon [:gsnedders]>
+IIRC, there were three main options: do we just add informative notes "you may want to see [later level]", do we just drop everything from CSS 2 and make them undefined, or do we drop everything from CSS 2 and replace them with references to later levels (maybe, e.g., restricting the value space of a property to what 2.1 defines, to maintain some notion of levels). There were questions about ramifications of the latter two options under the patent policy and the existing IPR commitments. And I just haven't had the time/energy to try and figure this out, we have so many contradictory resolutions now.
+
+[23:38:54.828] <Sam Sneddon [:gsnedders]>
+Like really we need to decide "what are we doing about lower levels" in general, and hopefully what to do with CSS 2 becomes apparent from that.
+
+
+2023-03-23
+[07:23:16.888] <annevk>
+foolip: is there some way to get a higher priority on https://github.com/web-platform-tests/wpt/issues/27868? Not being able to add new HTML elements seems kinda bad. Or perhaps we should ask zcorpan if he wants to perform the import dance once more...
+
+[09:19:59.400] <foolip>
+> <@annevk:matrix.org> foolip: is there some way to get a higher priority on https://github.com/web-platform-tests/wpt/issues/27868? Not being able to add new HTML elements seems kinda bad. Or perhaps we should ask zcorpan if he wants to perform the import dance once more...
+
+I’m guessing all it would take is for someone to write the PR. Or do you expect it’s risky and it needs an RFC or someone?
+
+[09:58:09.504] <zcorpan>
+annevk: foolip : I will fix it by upstreaming mozilla's html5lib-test runner to wpt and then move the test data to wpt
+
+[10:15:08.850] <Sam Sneddon [:gsnedders]>
+> <@zcorpan:mozilla.org> annevk: foolip : I will fix it by upstreaming mozilla's html5lib-test runner to wpt and then move the test data to wpt
+
+we should check that all the other consumers of `html5lib-tests` are okay with it moving to WPT; it seems unfortunate if we stop having other implementations tested against the tests.
+
+[10:16:08.280] <Sam Sneddon [:gsnedders]>
+And AFAIK there are more other consumers of it now then when we had the prior discussion
+
+[10:17:01.568] <annevk>
+I thought the plan was to make WPT directly depend on html5lib-tests rather than html5lib in general. And then use the JS parser Henri wrote to run the tests somehow
+
+[10:18:35.907] <Sam Sneddon [:gsnedders]>
+That issue has zcorpan saying:
+
+> Having the sources files in the same format in wpt
+
+Which very much sounds like moving them.
+
+[10:18:43.966] <annevk>
+But also, copying it wholesale is preferable over doing nothing.
+
+[10:19:46.140] <Sam Sneddon [:gsnedders]>
+I still think we should do https://github.com/web-platform-tests/wpt/issues/27868#issuecomment-1039321578 as a first step, which means we avoid having to have the same version of html5lib-tests as html5lib-python uses, merely using html5lib-python as a glorified parser
+
+[10:20:57.982] <Sam Sneddon [:gsnedders]>
+(I still think moving to a JS parser is the right thing longer term, but that takes more work, especially if we want to preserve the current test names which are sha1s of the input. Tho I guess we could just move all the parsing tests to a secure context, then that becomes slightly less painful.)
+
+[10:21:00.568] <annevk>
+Thinking about it more I actually like the idea of copying it wholesale and declaring the era of html5lib-tests to be over. We manage just fine hosting host-independent URL parser tests in WPT and such.
+
+[10:30:22.848] <annevk>
+And also, lowering the bar for browser engineers to contribute HTML parser tests is probably the best thing we could be doing for the HTML parser.
+
+[10:46:57.957] <Domenic>
+At this point this problem has been unsolved for so long I am totally fine abandoning every part of the dependency chain apart from wpt. Go go Simon!
+
+[10:50:56.204] <Sam Sneddon [:gsnedders]>
+https://github.com/web-platform-tests/wpt/pull/39158 implements what I said we should do as a first step, fwiw.
+
+[11:00:14.098] <Sam Sneddon [:gsnedders]>
+I still desperately wish we had more meaningful test names
+
+[12:24:10.163] <annevk>
+Yeah what's generated there is very hard to read. Having the actual data files and operating on those would be an improvement
+
+[13:27:24.202] <zcorpan>
+Do we have a list of consumers of html5lib-tests?
+
+[14:22:56.159] <freddy>
+Do all browsers double-key their caches by first-party site (or even frame tree)? Are there WPT for this kind of behavior?
+
+[14:25:37.900] <annevk>
+freddy: there are some tests, e.g., for the CORS-preflight cache
+
+[14:28:25.870] <freddy>
+Whether a resource passed a CORS-preflight is cached? Is that web observable? I suppose caches are generally not supposed to be observable (except for timing side channels), right?
+
+[14:31:15.321] <annevk>
+freddy: the whole point of partitioning caches is because they're very much observable :-)
+
+[14:31:53.674] <annevk>
+Though I suppose you're right they're not observable in the traditional sense; timing channels count for a change.
+
+[14:32:18.262] <freddy>
+I mean, it's not like you can query a specific API, right? it's a timing side channel, i.e., a probablistic query
+
+[14:33:48.924] <annevk>
+Yeah, though there is some of that too in the larger partitioning state effort. It's observable in the traditional sense if your storage is partitioned for instance, provided you can open a popup.
+
+[14:33:56.726] <freddy>
+probably tricky to have WPT for (:
+
+[14:34:38.876] <annevk>
+freddy: well in the case of CORS preflights the server can observe, and WPT controls the server
+
+[14:35:12.359] <freddy>
+the server can observe whether the browser will do another OPTIONS request. right.
+
+[14:35:14.077] <annevk>
+freddy: that also applies to HTTP cache revalidation requests and such
+
+[14:36:35.081] <freddy>
+Ah, right. Thanks!
+
+[18:21:28.715] <annevk>
+mfreed: so is Google no longer on board with replacements for innerHTML and friends?
+
+[18:22:07.217] <annevk>
+mfreed: I don't really understand https://github.com/whatwg/html/issues/8759#issuecomment-1481321471
+
+[18:26:34.067] <TabAtkins>
+FYI: I've reverted the entire set of Bikeshed commits that started being problematic two weeks ago, so everything should work as it did two weeks ago again. I'll continue working on them in a branch. See my post-mortem https://github.com/speced/bikeshed/issues/1773#issuecomment-1481598821 for details.
+
+
+2023-03-24
+[08:38:57.456] <freddy>
+I really value Jeffrey Yasskin 's comment on the setHTML / DSD issue. I think he's spot on that we have a list of decisions and requirements that ended up not being properly documented and fully resolved. I think we need to retry and get _everyone_ in the same room.
+
+[09:42:47.142] <annevk>
+I don't disagree with the gist of his comment, but I also feel like I've been getting the least amount of clarity from Google on this set of issues.
+
+[09:44:15.077] <annevk>
+And each time we discuss it with them there's a long period with no follow-up...
+
+[09:54:09.831] <freddy>
+does that mean we need to include someone who has only been involved in background conversations so far?
+
+[10:02:24.993] <annevk>
+Dunno, not entirely sure what's going on.
+
+[12:06:40.337] <sideshowbarker>
+Is anybody planning to attend any part of the IETF meeting next week in Yokohama?
+Looking at the agenda at https://datatracker.ietf.org/meeting/116/agenda/ I don’t find much of anything relevant except for a session on Wednesday about the Web Transport protocol — https://datatracker.ietf.org/meeting/116/materials/agenda-116-webtrans-01
+
+[12:07:45.119] <annevk>
+I found a fun WebKit bug: `x =new URL("about:blank");x.toString = () => { throw 1 };w(new URL("about:blank", x));`
+
+
+2023-03-25
+[02:34:56.178] <Domenic>
+Sneaky fast-paths...
+
+[02:35:24.840] <Domenic>
+> <@sideshowbarker:matrix.org> Is anybody planning to attend any part of the IETF meeting next week in Yokohama?
+> Looking at the agenda at https://datatracker.ietf.org/meeting/116/agenda/ I don’t find much of anything relevant except for a session on Wednesday about the Web Transport protocol — https://datatracker.ietf.org/meeting/116/materials/agenda-116-webtrans-01
+
+Several people from Chrome Tokyo are attending, but not me
+
+[03:17:45.216] <sideshowbarker>
+> <@domenicdenicola:matrix.org> Several people from Chrome Tokyo are attending, but not me
+
+Do you know which sessions they're attending?
+
+[03:20:28.216] <sideshowbarker>
+Except for the WebTransport protocol session, the closest other things that I see in the agenda were some QUIC sessions and a WebRTC-related WISH sesssion
+
+[03:21:20.116] <Domenic>
+I think it's mostly for personal enrichment, so they'll probably pick which session sound interesting to them. I'd guess the HTTPWG might be relevant too?
+
+[03:21:43.479] <sideshowbarker>
+ah yeah there’s always HTTP stuff yeah
+
+[03:23:10.707] <sideshowbarker>
+I wish they had at least one informal thing that was open to anybody without need to pay the registration fee
+
+[03:24:16.917] <sideshowbarker>
+Otherwise for me personally at least, it’s hard to justify the relatively-steep registration fee, which I think is 375 USD minimum just to attend one day
+
+[03:25:08.352] <Domenic>
+Yeah I was pretty impressed with the prices as well
+
+[03:28:27.982] <jesup>
+Compared to hotel and travel costs (for 99% of attendees), the registration isn't large.   Locals are obviously different
+
+[03:30:42.321] <sideshowbarker>
+Yeah
+
+[03:53:52.125] <sideshowbarker>
+> <@domenicdenicola:matrix.org> Yeah I was pretty impressed with the prices as well
+
+The fact that the prices are so high is even more impressive when you look at the IETF’s budget figures and see that registration fees seem to only cover about _half_ of the gross cost of the meetings.
+A big part of the rest of meeting costs are covered by sponsorship — but even after all that, the IETF still ends up spending several hundred thousand dollars of their own money on meetings each year.
+I think their annual gross cost for their meetings is about 4 million USD — so, at three meetings a year, it seems like the total price tag for each meeting must be more than 1 million USD.
+
+[11:27:59.034] <annevk>
+Domenic: I vaguely recall you complaining about "base": "about:blank" at some point, I fixed it: https://github.com/web-platform-tests/wpt/pull/39203
+
+[11:28:25.406] <annevk>
+Was looking at some WebKit test failures and turns out some of the tests were wrong instead
+
+
+2023-03-27
+[07:38:59.221] <annevk>
+Domenic: diff looks a lot better now, only the problematic test is removed now
+
+[07:39:27.130] <annevk>
+I should have checked it that way sooner, didn't realize how easy that is nowadays
+
+[09:48:42.924] <annevk>
+Jake Archibald: thanks for https://github.com/WICG/scroll-to-text-fragment/issues/217#issuecomment-1484829059. What do you think makes sense? I'm still leaning towards history entry
+
+[09:50:01.423] <Jake Archibald>
+annevk: hah, I just edited my comment to lean towards history entry.
+
+[17:57:01.148] <annevk>
+I think we might have already ended up in a situation where HTML parser tests are not getting upstreamed...
+
+
+2023-03-28
+[13:43:53.147] <sefeng>
+can someone help me to understand the correct behaviour of sequential focusing when the current focused element is not in `Document's sequential navigation order`. I've filed a bug https://bugzilla.mozilla.org/show_bug.cgi?id=1824805 
+
+[13:47:32.428] <sefeng>
+I think this eventually fits into `Let candidate be the first suitable sequentially focusable area in the home document following starting point, if any; or else null `, however I don't understand what `following starting point` means
+
+[14:26:10.703] <annevk>
+sefeng: I think that's worth filing an issue on
+
+[14:26:32.866] <annevk>
+sefeng: following could mean node tree following, but could also mean some implementation-defined thing that potentially looks at the layout tree, I suppose
+
+[14:27:28.559] <sefeng>
+okay, thanks! I am confused. I'll file one
+
+[14:28:59.306] <annevk>
+sefeng: I'm also not sure I even understand how to navigate that table
+
+[14:39:42.830] <sefeng>
+Filed https://github.com/whatwg/html/issues/9081
+
+[15:15:46.177] <bkardell: away March 27>
+hmm... I just noticed that custom elements are not listed as a means of extenisbility for html (where all the others are  https://html.spec.whatwg.org/#extensibility)... seems strange to me, but...is there a reason? I tried searching issues to see if I could see it discussed, but I couldn't find anything, so  I'm curious..
+
+[15:20:25.555] <annevk>
+More context on my earlier HTML parser test comment: https://github.com/web-platform-tests/wpt/issues/27868#issuecomment-1487094289
+
+[15:21:38.106] <annevk>
+bkardell: away March 27: we lacked Ian Hickson's holistic knowledge of the HTML Standard when adding custom elements most likely; please file?
+
+[15:36:36.272] <bkardell: away March 27>
+https://github.com/whatwg/html/issues/9082 
+
+[16:44:04.714] <annevk>
+bkardell: feel free to PR stuff like that btw
+
+
+2023-03-29
+[22:20:32.054] <Jeffrey Yasskin>
+How should we decide whether to use https://html.spec.whatwg.org/multipage/webappapis.html#concept-environment-top-level-origin vs getting the node navigable's top-level traversible's active document's origin? I'm nervous that the former is implementation-defined.
+
+
+2023-03-30
+[00:24:59.903] <Domenic>
+> <@jyasskin:matrix.org> How should we decide whether to use https://html.spec.whatwg.org/multipage/webappapis.html#concept-environment-top-level-origin vs getting the node navigable's top-level traversible's active document's origin? I'm nervous that the former is implementation-defined.
+
+It is only implementation-defined for shared and service workers, FWIW.
+
+But, your question is a good one. I think they should be equivalent for Windows and all the complexity comes from the other global types (worklets, dedicated/shared/service workers).
+
+[00:25:36.032] <Domenic>
+https://github.com/whatwg/html/issues/8014 is related
+
+[00:49:44.961] <bkardell>
+> <@annevk:matrix.org> bkardell: feel free to PR stuff like that btw
+
+Done
+
+[05:23:24.706] <annevk>
+Domenic: there is also complexity when there is no Window yet
+
+[05:23:55.515] <annevk>
+Domenic: that's the main reason we have the former cc Jeffrey Yasskin 
+
+[06:25:27.718] <sideshowbarker>
+So about the spec links such as https://dom.spec.whatwg.org/#ref-for-dom-abortcontroller-abortcontroller① — to the for-developers parts of specs — that we’re currently referencing in MDN/BCD but that aren’t guaranteed to forever keep pointing to the parts we intend: I’ve been wondering if I should just go ahead and manually add stable IDs to the specs for all those
+
+[06:25:56.844] <sideshowbarker>
+that is, so the one I cited above would instead be https://dom.spec.whatwg.org/#dom-abortcontroller-abortcontroller-dev
+
+[06:26:47.932] <sideshowbarker>
+…and I mean, rather than patching Bikeshed to auto-add them, I’d just manually patch the specs with patches that add the new IDs
+
+[06:30:40.079] <sideshowbarker>
+Would anybody (especially the spec editors) object to me doing that?
+The specs that would need patching include DOM, Encoding, Fetch, File System, Fullscreen, Streams, WebSockets, IndexedDB, and a few others
+
+[06:33:35.074] <sideshowbarker>
+…and most of those specs would need less than 10 new IDs added — but a few others would need dozens of them.
+DOM would need the most — 188, and IndexedDB and Fetch and Streams would need a few dozen each
+
+[06:33:57.287] <annevk>
+sideshowbarker: I'd slightly prefer we add the generated Bikeshed ID if that doesn't change the output
+
+[06:34:38.416] <annevk>
+The more stable we can keep existing IDs the better as people might have copied them from MDN and such
+
+[06:35:29.749] <sideshowbarker>
+but we could keep the existing generated IDs while adding new ones in addition to those, right?
+
+[06:35:50.943] <sideshowbarker>
+so no existing IDs would break
+
+[06:37:49.542] <sideshowbarker>
+I can’t remember now who objected to me adding all the -①  etc. links to MDN to begin with — but whoever did, their objection was that we have no way of ensuring those generated IDs will always continue to point to the for-developers targets they currently point to
+
+[06:38:49.973] <sideshowbarker>
+In fact, we don’t have any way of knowing which of those might already now have changed to point to different parts of the specs (due to some new reference to a term being added somewhere earlier in a spec)
+
+[06:40:46.576] <sideshowbarker>
+I don’t personally feel super strongly about it either way — it’s just something that’s been open and unresolved for a while now. And the attempt I made at patching Bikeshed to auto-generate them wasn’t approved, and I’ve not managed to make time to try completely re-doing the Bikeshed patching approach in the way that was suggested as an alternative to my Bikeshed patch
+
+[06:47:52.676] <annevk>
+sideshowbarker: what I mean is that if the ID is `ref-for-dom-abortcontroller-abortcontroller①` for some element today, we just add that directly; or will Bikeshed trip on that?
+
+[07:12:43.653] <sideshowbarker>
+> <@annevk:matrix.org> sideshowbarker: what I mean is that if the ID is `ref-for-dom-abortcontroller-abortcontroller①` for some element today, we just add that directly; or will Bikeshed trip on that?
+
+Ah, yeah, I can test that and see
+
+[07:47:31.480] <annevk>
+I wonder if other browsers are interested in revisiting defining element attribute order. I guess I need to figure out where we last discussed that.
+
+[07:49:37.602] <Domenic>
+IDL interface attribute order?
+
+[07:50:03.116] <Domenic>
+Oh, no, element content attributes also have an order, don't they
+
+[07:55:35.037] <annevk>
+Yeah, I noticed some serialization tests depend on Chromium order
+
+[07:55:55.410] <annevk>
+And rniwa was like, why don't we finally fix that (not in those words)
+
+[12:20:35.917] <Ms2ger>
+I thought that was well specced and implemented?
+
+[12:57:11.691] <annevk>
+Ms2ger: the spec does seem to assume insertion order; I also can't find issues, but this was discussed a long time ago
+
+[12:57:23.579] <annevk>
+Ms2ger: perhaps we resolved on insertion order back then though
+
+[12:57:53.001] <Ms2ger>
+That was what I thought, yeah, but it's definitely been a while
+
+[12:58:42.795] <annevk>
+Ms2ger: looks like it's your commit
+
+[12:58:53.410] <Ms2ger>
+😅
+
+[12:59:00.447] <annevk>
+https://github.com/whatwg/dom/commit/061b9914c2dfdd2e22984470af7e7f39915db74f
+
+[12:59:39.953] <annevk>
+Alright, so the next question is which of Chromium and WebKit is wrong, thanks Ms2ger 
+
+[12:59:56.056] <Ms2ger>
+I vaguely recall that gecko may have had some issue with "mapped" attributes, if that's what they were called
+
+[16:04:06.705] <Maxim Vaarwel>
+Good evening to everyone and excuse me if I interrupted. I have got the question about **task** and its 'component' - **script evaluation environment settings object set**. What is this case when a task has a set with more than one environment settings object? It would be nice if somebody explain this thin moment in spec.
+
+[16:25:24.628] <hacknorris>
+i know you dont do in javascript but a general question - someone knows how to style both visited and unvisited links/anchors thru javascript? im stuck with making themes on my blog... and best i did for now was making first link colored. also i dont want for loops cause all code for themes i throw in onclick event of theme buttons, so for me it'd be a mess doing for's in one line...
+
+[17:31:17.930] <hacknorris>
+noone ?
+
+[18:36:11.906] <Dominic Farolino>
+are infra strings directly usable as ES strings? That is, in a spec, can I invoke an ES function directly with an infra string?
+
+[18:36:34.970] <Dominic Farolino>
+I don't think I have to go through the WebIDL conversion functions since infra strings aren't WebIDL string types, IIUC
+
+[18:42:57.152] <Andreu Botella>
+> <@domfarolino:matrix.org> are infra strings directly usable as ES strings? That is, in a spec, can I invoke an ES function directly with an infra string?
+
+Infra itself calls into ES functions with infra strings: https://infra.spec.whatwg.org/#parse-a-json-string-to-a-javascript-value
+
+[18:44:42.634] <Jeffrey Yasskin>
+Strictly, that's probably incorrect, since the ES-side string is an object with a bunch of properties. Because we know the details of %JSON.parse%, we know it doesn't look at anything besides the things Infra specifies, but we couldn't do that to an ES function in general.
+
+[18:47:00.924] <Jeffrey Yasskin>
+I'd argue that a WebIDL string is an Infra string, but WebIDL doesn't actually say that since it was written before Infra.
+
+[18:47:11.365] <Jeffrey Yasskin>
+(We should fix that. :)
+
+[18:47:53.488] <Andreu Botella>
+The ES-side string isn't an object
+
+[18:48:20.163] <Andreu Botella>
+I expect ToObject(anInfraString) to do the right things in terms of creating an object with `String.prototype` as its prototype
+
+[18:54:19.479] <Jeffrey Yasskin>
+https://tc39.es/ecma262/#sec-tostring doesn't actually create an object here, but I think you're right that https://tc39.es/ecma262/#sec-ecmascript-language-types-string-type defines String in the same way as https://infra.spec.whatwg.org/#string except for the maximum length. 
+
+[18:54:59.710] <Andreu Botella>
+I meant to type ToObject 🤦
+
+[18:59:22.859] <Dominic Farolino>
+Thanks!
+
+[20:25:34.829] <TabAtkins>
+> <@sideshowbarker:matrix.org> So about the spec links such as https://dom.spec.whatwg.org/#ref-for-dom-abortcontroller-abortcontroller① — to the for-developers parts of specs — that we’re currently referencing in MDN/BCD but that aren’t guaranteed to forever keep pointing to the parts we intend: I’ve been wondering if I should just go ahead and manually add stable IDs to the specs for all those
+
+I've been poking at fixing that issue, by the way. It's still a pretty complex issue, unfortunately. Switching to manually-specified IDs would be a good idea in any case, imo.
+
+[21:38:38.977] <sideshowbarker>
+> <@tabatkins:matrix.org> I've been poking at fixing that issue, by the way. It's still a pretty complex issue, unfortunately. Switching to manually-specified IDs would be a good idea in any case, imo.
+
+Yeah I think the root issue is that we never expected that we'd end up having a lot of need to link to _references_ to terms rather than just the terms themselves. That's true for Wattsi as well. But it's turned out there is some need ー and not just for the developer sections, but also for, e.g., linking to specific steps in algorithms. That's something I've needed to do myself when answering "exactly where does the spec say this is the required behavior" questions on Stack Overflow.
+
+[21:39:20.218] <TabAtkins>
+Indeed. And in algos I *definitely* can't auto-gen IDs to steps, because steps change their position all the time.
+
+[21:39:37.916] <sideshowbarker>
+Right
+
+[21:39:41.554] <TabAtkins>
+Dev sections are at least a little bit easier, maybe.
+
+[21:40:28.658] <Jeffrey Yasskin>
+Linking to specific steps is https://github.com/speced/bikeshed/issues/1405.
+
+[21:40:47.344] <sideshowbarker>
+> <@tabatkins:matrix.org> Dev sections are at least a little bit easier, maybe.
+
+Yup, at least they have some identifiable, shared semantic
+
+[21:41:43.783] <TabAtkins>
+That issue is about formatting a link to an (already ID'd) specific step, so it says "Step 4" or whatever. Making steps linkable is already handled, albeit requiring manual IDs.
+
+[21:41:53.685] <sideshowbarker>
+> <@jyasskin:matrix.org> Linking to specific steps is https://github.com/speced/bikeshed/issues/1405.
+
+Ah cool, I didn't know there was an existing issue. Glad I'm not the only one who does that 😄
+
+[21:42:53.317] <sideshowbarker>
+> <@tabatkins:matrix.org> That issue is about formatting a link to an (already ID'd) specific step, so it says "Step 4" or whatever. Making steps linkable is already handled, albeit requiring manual IDs.
+
+Oh, I see now
+
+[21:44:42.073] <TabAtkins>
+(An <li> with an ID already generates a floating anchor next to it, so you can easily grab the link. Same with dt/dd too, iirc?)
+
+[21:45:57.393] <Jeffrey Yasskin>
+> <@tabatkins:matrix.org> That issue is about formatting a link to an (already ID'd) specific step, so it says "Step 4" or whatever. Making steps linkable is already handled, albeit requiring manual IDs.
+
+That one's https://github.com/speced/bikeshed/issues/796.
+
+[21:46:39.396] <TabAtkins>
+Ohhh you're right, sorry. 
+
+[23:58:29.776] <Jeffrey Yasskin>
+> <@domenicdenicola:matrix.org> https://github.com/whatwg/html/issues/8014 is related
+
+Oh, I only just now read this link. From that issue, it sounds like we should avoid using an environment's top-level origin, and should instead go through the window's navigable.
+
+
+2023-03-31
+[01:14:25.794] <sideshowbarker>
+Jeffrey Yasskin: TabAtkins: If we have a general way to add arbitrary anchors to any line in a spec that we want to share a link for, is there a specific separate need for some additional syntax for manually marking up links to steps in particular?
+
+[01:21:34.123] <TabAtkins>
+That issue was specifically about adding an id to markdown lis, which isn't possible normally
+
+[01:21:57.331] <sideshowbarker>
+Ok
+
+[01:22:59.451] <sideshowbarker>
+Having Bikeshed _automatically_ generate anchors for all steps is something that'd imaginably be pretty useful. But maybe that'd be overkill
+
+[01:27:04.225] <sideshowbarker>
+> <@tabatkins:matrix.org> That issue was specifically about adding an id to markdown lis, which isn't possible normally
+
+But as long as it's being added manually anyway, can't an HTML <a> element be added _within_ the text content of the markdown li?
+
+[01:35:22.295] <sideshowbarker>
+At least, manually giving a step an ID that's the same its current step number seems fragile and imprudent, since the step number can change later. So it'd be better anyway to give it some semantic ID, or even just some opaque ID
+
+[14:16:56.418] <Yagiz Nizipli>
+We recently launched Ada URL parser v2. We shared some benchmarks in this blog post for the interested parties: https://www.yagiz.co/announcing-ada-url-parser-v2-0/
+
+[15:29:53.504] <snek>
+what if browsers had an api to get the etld+1 of a url? for a single website, downloading the entire public suffix list is a lot but since browsers already have it, and they already have url parsing apis...
+
+[15:31:06.375] <snek>
+i guess there is an old issue here... https://github.com/whatwg/url/issues/528
+
+[15:31:13.769] <snek>
+seems like it would be very easy to implement
+
+[15:32:23.861] <annevk>
+snek: needs clarity on use cases and web developer demand, e.g., Stack Overflow questions
+
+[15:32:42.043] <annevk>
+snek: if you can show a bunch of websites bundle packages for this that would probably sell it
+
+[15:33:07.105] <snek>
+that's a tough thing to show
+
+[15:33:35.199] <snek>
+for example for my use case, if i can't convince browsers to add this, i will just highlight the entire domain, rather than shipping the public suffix list in my website
+
+[15:33:44.524] <annevk>
+That's mainly why it hasn't happened yet. There's also some people that really dislike the PSL, despite everything building on top of it
+
+[15:34:11.475] <annevk>
+Please add a comment with your use case snek 
+
+[15:34:47.773] <Andreu Botella>
+Also, if this API is part of the URL spec, it would be hard for server-side JS runtimes to implement, since they don't currently include the PSL
+
+[15:36:26.206] <annevk>
+snek: also if any other utility methods come to mind I'd very much like to hear about them, ideally in the form of issues against the spec
+
+[15:36:42.394] <snek>
+sure i guess
+
+[15:36:58.974] <snek>
+i will say, my experience with whatwg is that opening issues doesn't really do anything
+
+[15:37:19.370] <snek>
+you have to go find whoever works at google on the area you are interested in and talk to them
+
+[15:37:27.367] <annevk>
+snek: some stuff can take a long time for sure, but it's better to have it recorded than not recorded
+
+[18:38:25.985] <Alexander Kalenik>
+hey, I am going through Navigables spec and got a bit confused by HTML document loading step: https://html.spec.whatwg.org/multipage/document-lifecycle.html#navigate-html which is 11.1 step in "Populating a session history entry".
+
+I found https://github.com/whatwg/html/issues/8095#issue-1300437093 and see that the problem appears to be that Fetch callbacks got introduced but this part of spec hasn't been updated yet.
+
+I'm curious if anyone can give a hint of how document loading might look with relevant Fetch spec taken into account. I have vague idea that processResponseEndOfBody should be specified to do something about firing "load" event (which is also confusing because document does not exist on the step that does fetch call so callback cannot capture it). And I am wondering on what step and using what mechanism response body should be piped into HTML parser.
+
+[22:12:15.157] <Conan Kudo>
+cwilso: hey, is there something I can follow related to this? https://github.com/whatwg/sg/issues/212
+
+[22:34:00.151] <TabAtkins>
+> <@sideshowbarker:matrix.org> At least, manually giving a step an ID that's the same its current step number seems fragile and imprudent, since the step number can change later. So it'd be better anyway to give it some semantic ID, or even just some opaque ID
+
+Right, I'm explicitly *not* doing that, precisely *because* it's fragile. Same reason I'm not auto-generating it from the content, like I do with issues; it's won't change if it's moved or other items are placed around it, but it will if it, itself, is changed for any reason.
+
+[22:34:47.685] <TabAtkins>
+> <@sideshowbarker:matrix.org> But as long as it's being added manually anyway, can't an HTML <a> element be added _within_ the text content of the markdown li?
+
+You mean write the markdown like `* <a id=foo></a> ...`?
+
+[22:35:59.363] <TabAtkins>
+I mean, someone *could* write that, but (a) it's cleaner to put the ID directly on the `li` if that's what you're linking to, and (b) I can more consistently detect an ID on the `li` and create that little visible floating anchor, while that's less reliable if the ID might come from something in the content.
+

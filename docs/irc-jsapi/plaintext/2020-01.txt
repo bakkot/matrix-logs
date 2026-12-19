@@ -1,0 +1,5590 @@
+2020-01-01
+[17:19:05.000] <rockon999>
+Hi! I had a quick question on embedded spidermonkey. I've been experimenting with adding bigint support to gjs, but I can't seem to find any publicly accessible way to *create* bigints via the C++ APIs. Is there a way I'm missing? I'm looking for something like BigInt::createFromInt64 in https://searchfox.org/mozilla-central/source/js/src/vm/BigIntType.cpp#1751
+
+[19:15:08.000] <evilpie>
+rockon999: yeah I don't think there is any public API for BigInts
+
+[19:16:02.000] <evilpie>
+even though BigInt is marked JS_PUBLIC_API
+
+[19:17:39.000] <rockon999>
+Yeah, as a rough work around I'm currently converting the (u)int64 to a string, passing it to a javascript function, calling the BigInt constructor in js, then returning the value. Because BigInt is public, once the value is created we can use it.
+
+[19:18:40.000] <rockon999>
+evilpie: I guess ideally there'd be a BigInt.h like https://searchfox.org/mozilla-central/source/js/public/Symbol.h#32
+
+[19:18:52.000] <evilpie>
+yeah
+
+[19:27:41.000] <evilpie>
+rockon999: do you want to file a bug blocking Bug 837921? Add  a very basic API for creating BigInts should be easy
+
+[19:27:47.000] <firebot>
+https://bugzil.la/837921 — NEW, nobody⊙mo — [meta] SpiderMonkey standalone embedding
+
+[19:48:58.000] <rockon999>
+evilpie: Bug 1606568 is filed!
+
+[19:48:59.000] <firebot>
+https://bugzil.la/1606568 — UNCONFIRMED, nobody⊙mo — No public API for creating/managing BigInt values.
+
+[19:49:03.000] <evilpie>
+thank you
+
+
+2020-01-02
+[13:39:03.000] <yulia>
+arai: are you around today?
+
+[13:39:13.000] <arai>
+yes
+
+[13:40:56.000] <yulia>
+I have a question for you regarding the ElemOpEmitter
+
+[13:41:32.000] <yulia>
+I am working on cleaning up optional chaining, one thing I noticed is that this might be moved to the emitters
+
+[13:41:53.000] <yulia>
+this was successful with `emitDelete` for both PropOpEmitter and ElemOpEmitter
+
+[13:42:24.000] <yulia>
+for example, there is this pattern: https://searchfox.org/mozilla-central/source/js/src/frontend/ElemOpEmitter.h#63-71
+
+[13:43:08.000] <yulia>
+By introducing a new `kind` for ElemOpEmitter, called `OptionalDelete` -- i can move the logic I had for Optional deletion into the elemOpEmitter
+
+[13:43:22.000] <yulia>
+This was successful, i did the following:
+
+[13:45:36.000] <yulia>
+https://www.irccloud.com/pastebin/xxM0OaXs/
+
+[13:45:53.000] <yulia>
+(i cut out the extra stuff)
+
+[13:46:31.000] <yulia>
+one thing I am doing here, is I am relying on something being on the stack -- an obj value that I can check and transform to True/False 
+
+[13:47:05.000] <yulia>
+This feels a bit risky to me, as I know that you have lots of checks in these emitters, I was wondering what your thoughts are on that? is it ok to rely on something being on the stack without changing the state?
+
+[13:47:50.000] <yulia>
+The reason I am trying to avoid changing the state, is I am trying (maybe hopelessly) to keep the optional chain code as close to the original property / elem access code as possible ...
+
+[13:47:56.000] <yulia>
+with the hopes that we can unify those two
+
+[13:48:01.000] <arai>
+is that about the topmost 2 values ?
+
+[13:48:20.000] <yulia>
+right, yes this would be the topmost two values, as they were already emitted
+
+[13:48:31.000] <yulia>
+for props, its one value, sorry for the confusion
+
+[13:50:31.000] <arai>
+emitter helper can modify stack across methods
+
+[13:51:08.000] <arai>
+err, let me rephrase
+
+[13:51:48.000] <arai>
+the consumer of emitter helper is supposed to do right thing about push/pop stack values between helper methods
+
+[13:52:13.000] <yulia>
+so, an expectation like "these two values exist" is a valid one?
+
+[13:52:37.000] <arai>
+so, in the `Usage` section, if it says `emit(something)`, consumer is supposed to push one value
+
+[13:52:38.000] <arai>
+yes
+
+[13:53:03.000] <yulia>
+ok, then for delete this should work
+
+[13:53:08.000] <yulia>
+i have a follow up question
+
+[13:53:34.000] <yulia>
+given a line like `a?.["b"]`
+
+[13:54:01.000] <yulia>
+I need to make a very similar check -- does the obj this is being called on exist, if so -- do the rest
+
+[13:54:14.000] <yulia>
+this works quite easily for PropOpEmitter
+
+[13:54:25.000] <yulia>
+but it isn't so straight forward for ElemOpEmitter
+
+[13:54:45.000] <yulia>
+everything is the same up to this point: https://searchfox.org/mozilla-central/source/js/src/frontend/ElemOpEmitter.h#21-26
+
+[13:55:24.000] <yulia>
+after that, the consumer is expected to call the ElemOpEmitter once to prepare for the key, then emit the key, then emitGet: https://searchfox.org/mozilla-central/source/js/src/frontend/ElemOpEmitter.h#27-29
+
+[13:55:55.000] <yulia>
+this means i can't easily fold the check for undefined into emitGet, which is something that I can do for emitGet in the PropOpEmitter
+
+[13:56:07.000] <yulia>
+I am wondering what your thoughts are here?
+
+[13:56:36.000] <yulia>
+I was thinking of folding the `emit(key)` that the consumer does into the elemOpEmitter, if it is always the same, but I am not sure if it is
+
+[13:56:51.000] <yulia>
+there did seem to be an idea for `emitKey(x)` at some point?
+
+[13:57:38.000] <arai>
+the check should be done for `obj`, and if it's undefined, `key` shouldn't be evaluated?
+
+[13:57:45.000] <yulia>
+yes
+
+[13:57:57.000] <arai>
+then, the check can be added to `prepareForKey`
+
+[14:00:01.000] <yulia>
+ok, that might be an interesting approach
+
+[14:00:06.000] <yulia>
+i will see what i can do with that
+
+[14:00:14.000] <arai>
+so, you can have `Maybe<InternalIfEmitter>` in ElemOpEmitter, and instantiate it and call emitThen in prepareForKey, and emitEnd in emitGet
+
+[14:00:25.000] <arai>
+(note that, the method name of helper classes doesn't actually says what the underlying implementation does
+
+[14:00:45.000] <yulia>
+I am also worried about hiding this functionality too much
+
+[14:00:45.000] <arai>
+it just hides the bytecode structure from the consumer
+
+[14:00:53.000] <yulia>
+it might be hard to understand from the outside
+
+[14:01:44.000] <arai>
+so that the consumer just have to call methods in the right order, without thinking about the underlying bytecode structure 
+
+[14:02:10.000] <arai>
+(and the underlying structure can be modified independent from the consumer, if necessary for performance or something
+
+[14:02:48.000] <yulia>
+this would also mean that the elemOpEmitter's implementation of optional chaining would differ slightly from PropOpEmitter -- is that a difference that matters?
+
+[14:03:15.000] <yulia>
+arguably, i could omit the ifEmitter, and just manually set the bytecode section stack depth
+
+[14:03:54.000] <yulia>
+this would mean we wouldn't need `Maybe<InternalIfEmitter>`
+
+[14:03:59.000] <arai>
+I don't think the implementation have to be same
+
+[14:04:09.000] <yulia>
+ok
+
+[14:04:12.000] <yulia>
+i will give it a go
+
+[14:04:43.000] <yulia>
+if this seems reasonable, anyway
+
+[14:04:56.000] <yulia>
+right now all of optional chaining is implemented in bytecode emitter, and its a lot
+
+[14:05:27.000] <arai>
+it's better using helper classes for branch (InternalIfEmitter)
+
+[14:05:55.000] <yulia>
+ok
+
+[14:06:01.000] <arai>
+(to simplify JIT support etc
+
+[14:06:06.000] <yulia>
+ah, i see
+
+[14:11:48.000] <arai>
+oh, I overlooked one question above.  the emitter helper is designed to be independent from ParseNode (because this was designed to match the BinAST's requirement). so it shouldn't receive ParseNode as parameter
+
+[14:12:14.000] <arai>
+so, emitting `key` should be done in the consumer
+
+[14:12:57.000] <arai>
+and helper emits only about the structure
+
+[14:15:47.000] <arai>
+(for ElemOpEmitter, I mean.    for PropOpEmitter, given `key` isn't ParseNode, it can receive `key` as parameter
+
+[14:24:19.000] <yulia>
+arai: ah, thank you for the context -- yes i was wondering about this
+
+[14:24:57.000] <yulia>
+that makes sense, i was wondering why parsenode wasn't being used.
+
+[14:44:55.000] <yulia>
+arai: would it make sense to add a `prepareForOptional` method? and keep these branches distinct?
+
+[14:46:38.000] <arai>
+in the naming convention wise, `prepareForFoo` is the method to call before emitting `foo` in the consumer
+
+[14:47:07.000] <arai>
+about the branch, yeah, if the code is very different, adding another method would make sense
+
+[14:48:28.000] <yulia>
+the truthy branch is the same, the falsy branch is very different
+
+[14:48:34.000] <evilpie>
+Happy New Year everyone!
+
+[14:48:38.000] <yulia>
+happy new year!
+
+[14:49:23.000] <yulia>
+arai: it could be `eoe.prepareForOptional; emit(key); eoe.emitGet(); eoe.endOptional();`?
+
+[14:49:37.000] <yulia>
+(with parentheses for the first one)
+
+[14:50:09.000] <yulia>
+in this way, poe, eoe, and cone could all have the same pattern
+
+[14:50:42.000] <arai>
+I prefer not to call 2 methods ad the end
+
+[14:50:58.000] <yulia>
+I see, so then just do the clean up in `emitGet`
+
+[14:51:15.000] <arai>
+or, maybe you can add subclass for optional chanining
+
+[14:51:27.000] <arai>
+and do extra things in addition to base ElemOpEmitter
+
+[14:52:03.000] <yulia>
+that sounds better... is there a way to do a subclass that could inherit from multiple different classes as its base? im not sure if thats possible in cpp...
+
+[14:52:05.000] <yulia>
+but that would be ideal
+
+[14:52:13.000] <yulia>
+something that can wrap eoe, poe, and coe
+
+[14:52:15.000] <yulia>
+cone*
+
+[14:52:29.000] <arai>
+I meant, different subclasses for each case
+
+[14:52:53.000] <yulia>
+i see, yes that would also be possible
+
+[14:53:12.000] <yulia>
+another thing i was thinking of is an `OptionEmitter`
+
+[14:53:21.000] <yulia>
+or rather -- OptionalEmitter
+
+[14:53:42.000] <yulia>
+but my worry is that i would have to have all three classes there
+
+[14:54:38.000] <arai>
+the consumers are separated for each case, right?  then adding 3 classes won't harm I think
+
+[14:55:13.000] <yulia>
+ok
+
+[14:55:27.000] <Ms2ger>
+Have a happy one indeed!
+
+[14:55:49.000] <yulia>
+arai: with the exception of cone, which uses either eoe or poe under the hood
+
+[14:56:01.000] <yulia>
+but if i have a subclass of cone, i can probably do that there
+
+[14:56:14.000] <yulia>
+ok, i think im getting a better picture of what can be done
+
+[14:57:59.000] <arai>
+if you can make the interface of optional/non-optional same, cone can be template class with PropOpEmitter/ElemOpEmitter
+
+[15:00:00.000] <arai>
+like `using CallOrNewEmitter = CallOrNewEmitterBase<PropOpEmitter,ElemOpEmitter>; using OptionalCallOrNewEmitter = CallOrNewEmitterBase<OptionalPropOpEmitter,OptionalElemOpEmitter>;`
+
+[15:05:58.000] <yulia>
+i see... this will be my first template class, so that will be something
+
+[15:57:28.000] <yulia>
+what is a `MOZ_STACK_CLASS`?
+
+[15:58:09.000] <tcampbell>
+yulia: the class may only be used as a function local variable
+
+[15:58:14.000] <tcampbell>
+(on the C++ stack)
+
+[15:58:36.000] <yulia>
+i see, i think
+
+[15:58:51.000] <tcampbell>
+typically it means that some destructor behaviour should happen automatically and in a predictable order (which being a local var gives you)
+
+[15:59:19.000] <tcampbell>
+it prevents storing them on heap where lifetime might be complicated
+
+[15:59:23.000] <yulia>
+ok
+
+[15:59:30.000] <yulia>
+is it recommended for emitters to be this?
+
+[16:00:03.000] <tcampbell>
+yes. It documents (and asserts) that the emitter will be used in a predictable way
+
+[16:00:12.000] <yulia>
+ok
+
+[16:00:14.000] <yulia>
+thanks!
+
+[16:01:50.000] <tcampbell>
+things that are stack_class will nest into nice trees which is a lot easier to reason about
+
+[16:03:43.000] <yulia>
+Is there more documentation about this somewhere?
+
+[16:05:29.000] <mgaudet>
+yulia: https://searchfox.org/mozilla-central/source/mfbt/Attributes.h#542-548 (about MOZ_STACK_CLASS, not sure about emitters) 
+
+[16:05:48.000] <yulia>
+ah, thank you!
+
+[16:06:34.000] <tcampbell>
+although it looks like MOZ_RAII is preferred these days
+
+[16:06:52.000] <tcampbell>
+(it is a *slightly* stronger restriction and closer to what people really mean)
+
+[16:30:59.000] <jonco>
+mccr8: re JS_IterateCompartments I'm not sure 
+
+[16:31:22.000] <jonco>
+mccr8: this assertion has always been there so I guess we don't end up calling it very often by this path?
+
+[16:31:36.000] <jonco>
+mccr8: but, I'm not super familiar with how this code works
+
+[16:31:55.000] <mccr8>
+jonco: ah, right, so we'd always hit the assert inside JS_IterateCompartments if we were running it when finalizing?
+
+[16:32:01.000] <jonco>
+yes 
+
+[16:32:21.000] <mccr8>
+jonco: ok, I didn't think about that. So that's fine then.
+
+[16:32:29.000] <jonco>
+cool, cheers
+
+[16:32:41.000] <jonco>
+I don't know why this suddenly started happening… 
+
+[16:33:26.000] <mccr8>
+jonco: yeah that's very odd. We probably usually unlink it in the CC. Maybe this new JS code is creating some kind of weird XPCWJS.
+
+[16:35:51.000] <mccr8>
+or maybe the WJS are leaking in some kind of way where they don't get cleaned up as quickly? Something to keep in mind if we start seeing weird WJS behavior.
+
+[16:36:03.000] <jonco>
+yeah
+
+[16:58:26.000] <yulia>
+is templating encouraged? in the codebase?
+
+[16:58:54.000] <yulia>
+i keep hitting things that, if i was writing in JS, i would use a higher order function, but i understood that templates can do this but can be hard to work with
+
+[17:01:19.000] <tcampbell>
+yeah, it is used pretty frequently
+
+[17:01:50.000] <yulia>
+ok, i will give that a shot tomorrow
+
+[17:22:48.000] <RyanVM>
+jonco: New Year's resolution? :P
+
+[17:26:13.000] <jonco>
+RyanVM: yeah, seemed like a good time to do it
+
+[18:06:13.000] <Waldo>
+hello world
+
+[18:07:19.000] <Waldo>
+pink eye sucks, I am not actually here, but my one eye is feeling *maybe* somewhat better than it did yesterday, and I am slightly stir-crazy here not really feeling up to doing much with just one eye not half-swollen shut :-)
+
+[18:08:02.000] <Waldo>
+people in Mountain View should probably not expect to physically see me in person til January 13, just to be safe -- tho I imagine the eye should be rebounding well before then to be capable of seeing with two eyes to work capably again before then
+
+[18:09:08.000] <tcampbell>
+bleh. that sounds unpleasant
+
+[18:09:53.000] <Waldo>
+this might (?) be the second day taken off for sickness in over a decade here, so I am far from complaining
+
+[18:10:45.000] <Waldo>
+I seemed to get sick and miss a day of school every year through seventh grade, then after that I think I got sick all of...twice ever?  never broken a bone, either, tho foot stress fracture is a vague approximation of it in ways
+
+[18:10:56.000] <Waldo>
+sest la vee
+
+[18:12:05.000] <Waldo>
+my dad got it a week ago, we thought the house had gotten through it without anyone else catching, I even went to a NYE party at another house leaving him behind to be safe...then I wake up NYD and an eye is weird and bah
+
+[18:13:08.000] <Waldo>
+and I'd biked near 50mi to that party so had to get someone to do a 100mi roundtrip to pick me (and bike) up
+
+[18:13:17.000] <Waldo>
+sest.  la.  vee.
+
+[18:15:58.000] <tcampbell>
+that's an ambitious ride for NYE
+
+[18:44:52.000] <Waldo>
+it was during the day mostly, my momma ain't raised me no dummy
+
+[18:45:31.000] <Waldo>
+ended about 18:45, not actually where I intended to go, when I discovered Garmin had routed me drastically off the relatively direct course I had thought it was taking me along and I was not a few miles away but rather 16mi away
+
+[18:45:59.000] <Waldo>
+no matter how much hillier the directer route was, there's no way it was "minimize time" routing
+
+[18:46:14.000] <tcampbell>
+heh
+
+[18:46:35.000] <Waldo>
+managed to shove my bike (sans wheels) into a Lyft trunk of a driver who mostly didn't speak English, which was a little entertaining, fortunately she was fine with me at least trying to fit it in
+
+[18:46:52.000] <Waldo>
+left more tip to try to compensate for the extra time
+
+[18:47:49.000] <Waldo>
+basically I was following directions, did a climb, and the climb-screen told me "next climb 16mi away" when I had been riding based on an assumption this 7mi stretch was the last before a couple 1.5mi stretches and done
+
+[18:48:57.000] <Waldo>
+the NYD ride back would have been 14:00-15:00 or so, after the kooks and drunks were well off the road, just needed to get through the more congested parts to the open highway before darkness, basically
+
+[18:49:30.000] <tcampbell>
+I had to transport a mannequin in a ride-share once. Fortunately the driver was mostly amused at having to pick me up in an alley with a torso under my arm and bag with limbs sticking out. 
+
+[18:49:45.000] <Waldo>
+wat
+
+[18:51:29.000] <tcampbell>
+probably made a good story for them
+
+[19:55:18.000] <mgaudet>
+in C++ you can't pass a template function (without specifying an instanatiation) as an argument can you? (the idea being that the specific instantiation would be chosen dynamically by the body of the function. 
+
+[19:55:29.000] <mgaudet>
+At this point you'd need to go to a macro, right?
+
+[20:00:36.000] <Waldo>
+I think it depends on the syntax of what precisely you're trying to do
+
+[20:00:49.000] <Waldo>
+you can pass foo<int> to things, typically
+
+[20:02:33.000] <mgaudet>
+right; but I can't pass the undifferentiated foo<T>, and then call inside the caller foo<int>, foo<double> etc.
+
+[20:03:23.000] <mgaudet>
+(Of course, as I write this I realize the switches I'm trying to abstract over are actually subtly different, and may not be as commonable as I think. Oops. :) 
+
+[20:06:49.000] <sfink>
+you can certainly do `template <typename T> void caller() { callee(&foo<T>); }`, but I don't think that's what you wanted.
+
+[20:07:44.000] <mgaudet>
+Yep. 
+
+[20:08:28.000] <mgaudet>
+C++20 generic lambdas would be helpful here methinks, but... we're not quite there yet. 
+
+[20:09:51.000] <Waldo>
+you could pass a template template class as your parameter, with the desired function inside the class
+
+[20:10:05.000] <Waldo>
+but I'm not sure if T::foo can have template parameters inferred that way
+
+[20:12:13.000] <mgaudet>
+(I am giving up on this for now, but... ) could you expand on what you mean by template template class? i don't quite follow (or can't imagine how this helps I guess?) 
+
+[20:15:24.000] <Waldo>
+template <template <typename T> class Foo> static void Func(int i) { switch (i) { case 0: return Foo::func(0.0); case 1: return Foo::func(17); case 2: return Foo::func(false); default: break; } }
+
+[20:15:53.000] <Waldo>
+and then template <typename T> struct F { static void func(T) { } }
+
+[20:18:30.000] <mgaudet>
+Oh! Interesting. That is definitely doable... I think. Wild looking code, but doable. I think I'll pass for now, and I'll open a followup bug to investigate. 
+
+[20:19:00.000] <Waldo>
+template templates are neat
+
+[20:19:04.000] <Waldo>
+(templates)
+
+[21:32:43.000] <tcampbell>
+confession: fighting with JSFunction::atom_ initialization
+
+[21:32:43.000] <confession>
+recorded, see https://mrgiggles.github.io/histoire/?user=tcampbell
+
+[21:56:32.000] <sfink>
+J is to the left of K on the (qwerty) keyboard. j=left, k=right. So why the #@$! does j go *down* in vi? Worse, it infected treeherder, so that j goes to the next item, which if on the same line will be on the *right*?
+
+[21:57:09.000] <sfink>
+partly, I'm bitter because I'm the one who first added j/k navigation to tbpl, and I had the ordering the other way around.
+
+[21:58:23.000] <sfink>
+but mostly it just bugs me that in every application, I have to first try pressing both to figure out which direction they're going to go in, and I strongly suspect it didn't have to be that way. Someone got it wrong at some point.
+
+[21:58:27.000] <sfink>
+</rant>
+
+[21:59:52.000] <sfink>
+oh, I guess vi has the full set hjkl, so h/l = left/right
+
+[22:00:23.000] <sfink>
+but that still doesn't help. The first two (h/j) should then go earlier, as in left/up.
+
+[22:02:51.000] <sfink>
+looks like https://ux.stackexchange.com/questions/119258/why-are-the-j-and-k-keys-associated-with-forward-back-respectively-and-why-not covers it. tl;dr - yes, it was a clusterf*#ck.
+
+[22:08:01.000] <sfink>
+as long as I'm being cantankerous, I just read through a 3 year old bug, and it was so very nice to have the review comments show up in the actual bug
+
+[22:19:46.000] <Waldo>
+from your lips to God's ears
+
+[22:35:54.000] <Waldo>
+mgaudet: https://www.mgaudet.ca/blog/2019/11/24/a-good-post-exploring-direct-air-capture link was fascinating, FYI
+
+[22:36:51.000] <mgaudet>
+Yeah, I really liked that one too!
+
+[22:37:04.000] <mgaudet>
+(hah; original source link gets a cert warning in nightly now :P) 
+
+[22:37:06.000] <Waldo>
+way too little interest in figuring out responses that do not drastically require people to dramatically change their current routines, e.g. by trying to clean up messes rather than go to extraordinary, extraordinarily expensive efforts to avoid creating them
+
+[22:37:38.000] <Waldo>
+yeah, I had to ignore that to read it, several days back
+
+[22:38:25.000] <Waldo>
+as in so many other areas, there seems to be little interest in compromise positions get you half a loaf where the alternative is getting no loaf and a lotta backlash
+
+[22:38:41.000] <mgaudet>
+Waldo: it's true. 
+
+[22:40:03.000] <mgaudet>
+Waldo: the two Saul Griffith links I posted after that I think were also really good, because he makes the point that when you factor in efficiency gains in electrification, you really needn't assume that lower energy usage equates to a worse outcome. 
+
+[22:40:48.000] <Waldo>
+mgaudet: I'm guessing those were within the last month, and I run about a month behind fully-ish reading feeds (up to saving some as tabs maybe indefinitely)
+
+[22:41:09.000] <mgaudet>
+Waldo: Fair point! Well, in a month when you get there I hope you enjoy them.
+
+[22:41:54.000] <Waldo>
+if we were actually serious at all we would be doubling down on nuclear a ton, too, and aggressively destroying as many regulatory roadblocks to getting them going as possible, but I guess some people prefer heat death of the world to fewer pollution deaths than from coal plants
+
+[22:42:02.000] <Waldo>
+(tw: mild sarcasm)
+
+[22:50:00.000] <mgaudet>
+I definitely am in favour of a lot more nuclear, though, I don't think it's the -only- path forward. It's a path, and certainly one of the easiest from a technological point of view (aka, we know how to do it already). 
+
+[23:00:24.000] <Waldo>
+whynotboth.gif, of course
+
+[23:01:21.000] <Waldo>
+the energy density is unrivaled, tho, and not even an extrapolation of a current alternative will come close to it
+
+[23:06:59.000] <mgaudet>
+confession: Rebase rebase rebase... 
+
+[23:06:59.000] <confession>
+recorded, see https://mrgiggles.github.io/histoire/?user=mgaudet
+
+
+2020-01-03
+[00:44:27.000] <sfink>
+confession: made the resurrected bzexport work for filing a new bug + submitting to phabricator via moz-phabsend (it wasn't adding the bug number to the patch, and errored out from python 2/3 incompabilities)
+
+[00:44:27.000] <confession>
+recorded, see https://mrgiggles.github.io/histoire/?user=sfink
+
+[01:12:17.000] <sfink>
+confession: cleaned up a horrific mess in my local repository, probably a result of the clang-format extension bug
+
+[01:12:17.000] <confession>
+recorded, see https://mrgiggles.github.io/histoire/?user=sfink
+
+[12:38:23.000] <wingo>
+/me grumbles at "mach bootstrap" downloading so many artifacts, even when non-artifact build is selected
+
+[12:38:28.000] <wingo>
+also happy new year :)
+
+[14:08:55.000] <allstarschh>
+jonco: ping
+
+[14:24:58.000] <jonco>
+allstarschh: hey
+
+[14:25:36.000] <allstarschh>
+jonco: hi, happy new year, also thanks for fixing weakRef bugs while I was busy
+
+[14:26:11.000] <allstarschh>
+jonco: now I am trying to enable WeakRef in test262, 
+
+[14:26:19.000] <allstarschh>
+https://bugzilla.mozilla.org/show_bug.cgi?id=1603701
+
+[14:26:20.000] <firebot>
+Bug 1603701 — NEW, allstars.chh⊙gc — Enable test262 WeakRef tests
+
+[14:26:42.000] <jonco>
+happy new year!
+
+[14:26:47.000] <jonco>
+your welcome
+
+[14:26:53.000] <jonco>
+*you're
+
+[14:27:30.000] <allstarschh>
+jonco: so when I run test262-update.py
+
+[14:27:50.000] <allstarschh>
+jonco: should I also include all the changes?
+
+[14:28:03.000] <allstarschh>
+jonco: or just changes related to WeakRef/FinalizationGroup
+
+[14:28:51.000] <jonco>
+it would be best to update all the tests in a separate bug
+
+[14:28:57.000] <jonco>
+that's what generally happens
+
+[14:29:10.000] <jonco>
+that said, have there been any updates to weak ref tests since the last update?
+
+[14:30:28.000] <allstarschh>
+jonco: no, not at all,  just update the header of the tests
+
+[14:30:49.000] <allstarschh>
+jonco: but I found when including other changes, some tests will fail now
+
+[14:33:10.000] <allstarschh>
+jonco: I'll check those failures then
+
+[14:33:47.000] <allstarschh>
+jonco: one question, how do you run test262 locally? I use the --args="--enable-weak-refs" 
+
+[14:34:11.000] <allstarschh>
+./js/src/tests/jstests.py --args="--enable-weak-refs" -o  obj-x86_64-pc-linux-gnu/dist/bin/js test262/built-ins/
+
+[14:34:34.000] <allstarschh>
+jonco: should I use the --feature-args ?
+
+[14:36:23.000] <jonco>
+oh you mean you're doing an update after moving WeakRef out of the UNSUPPORTED_FEATURES list?
+
+[14:36:48.000] <jonco>
+probably best to do it for all tests and work out why there are failures
+
+[14:37:08.000] <jonco>
+yes, you can pass the --args flag for local testing
+
+[14:37:55.000] <jonco>
+for FinalizationGroup I added a shell-option line to the end of tests/jstests.list for every test
+
+[14:38:12.000] <jonco>
+to make these work in automated testing
+
+[14:38:47.000] <allstarschh>
+jonco: yeah, so I reference from your fix in https://hg.mozilla.org/mozilla-central/rev/bf45044b7b4f
+
+[14:40:31.000] <jonco>
+ok cool
+
+[16:51:46.000] <Waldo>
+hello world
+
+[16:52:07.000] <Waldo>
+eye drops starting to take effect, so I think a half day is feasible today
+
+[16:55:06.000] <RyanVM>
+PINNNK EYYYYE
+
+[16:56:40.000] <Waldo>
+/me eyes RyanVM bloodshotly
+
+[16:57:19.000] <Waldo>
+I guess I don't actually know if the pink is from bloodshot or not
+
+[16:58:17.000] <Waldo>
+"When small blood vessels in the conjunctiva become inflamed, they're more visible. This is what causes the whites of your eyes to appear reddish or pink."  bloodshot seems truthy enough
+
+[17:27:21.000] <nbp>
+mrgiggles: pun
+
+[17:27:21.000] <mrgiggles>
+nbp: Marathon runners with bad footwear suffer the agony of defeat.
+
+[17:47:43.000] <yulia>
+confession: _stares at template classes_
+
+[17:47:43.000] <confession>
+recorded, see https://mrgiggles.github.io/histoire/?user=yulia
+
+[17:57:30.000] <Waldo>
+yulia: you rang
+
+[17:57:40.000] <Waldo>
+yulia: I enjoy templates more than I should
+
+[17:58:11.000] <Waldo>
+one might say I (•_•). ( •_•)>⌐□-□. (⌐□_□) specialize in them
+
+[17:58:43.000] <tcampbell>
+/me winces
+
+[17:59:24.000] <Waldo>
+\o/
+
+[18:01:07.000] <Waldo>
+mrgiggles: what time is it in Tokyo?
+
+[18:01:09.000] <mrgiggles>
+Waldo: it is now 2020-01-04 03:01 in Tokyo
+
+[18:02:31.000] <yulia>
+lol
+
+[18:02:34.000] <yulia>
+its not so bad
+
+[18:02:38.000] <yulia>
+just wrapping my head around it
+
+[18:02:42.000] <yulia>
+i will give it another go on monday
+
+[18:02:57.000] <sfink>
+I disagree
+
+[18:03:04.000] <Waldo>
+:-D
+
+[18:03:05.000] <sfink>
+it really is so bad
+
+[18:03:30.000] <sfink>
+or it can be, at least
+
+[18:06:04.000] <Waldo>
+could be worse
+
+[18:06:16.000] <Waldo>
+could be promise code that I am digging into now for sad reasons
+
+[18:07:13.000] <Waldo>
+I need to not create a |temporaryPromise| in |RunResolutionFunction| for a particular user, and the infrastructure is...not well amenable to this
+
+[18:09:01.000] <Waldo>
+|RunResolutionFunction| does not actually receive enough input information to distinguish such case, so I need to augment its interface somehow, and it is called in a bunch of places all of which would require careful change
+
+[18:09:57.000] <nbp>
+yulia: template class, you mean C++ right. We are not adding template class in JS?
+
+[18:11:34.000] <nbp>
+Waldo: you enjoy templates? This did not seems to be the case last time I presented you my wonderful operator, within CodeGenerator.h ;)
+
+[18:12:04.000] <Waldo>
+nbp: your problem wasn't templates, it was egregious operator overload abuse :-P
+
+[18:12:16.000] <nbp>
+with templates :P
+
+[18:12:52.000] <Waldo>
+nbp: a variadic function would have been fine and it would have used templates, but comma operator is Right Out
+
+[18:13:48.000] <nbp>
+sorry, if I did not waited for variadic template to exists.
+
+[18:20:52.000] <Waldo>
+u monster
+
+[18:21:19.000] <Waldo>
+I think we may have had it at the time, actually, but I'm not certain
+
+[20:00:18.000] <steelest>
+I'm looking for some help on using the JS_DecompileScript API. I'm not really familiar with the JSAPI, so it's not clear how to take my bytecode file and massage it into a JSScript object. I looked at JSScript::fullyInitFromEmitter but that appears to use lots of metadata from inside the supplied BytecodeEmitter which I don't have. Could anyone
+
+[20:00:18.000] <steelest>
+point me in the right direction please?
+
+[20:04:29.000] <tcampbell>
+Where did you get the bytecode from?
+
+[20:04:52.000] <tcampbell>
+Generally only the BytecodeEmitter knows all the rules to generate valid bytecode and metadata
+
+[20:06:06.000] <tcampbell>
+(JS_DecompileScript is just a way to format the JS source text that was compiled into a given JSScript)
+
+[20:06:55.000] <steelest>
+Hm. It's shipped as part of an application I'm reverse engineering
+
+[20:07:07.000] <steelest>
+It seems it used to be possible with some XDR funcs - https://github.com/molnarg/dead0007
+
+[20:07:19.000] <steelest>
+But looks like they got removed in 2012
+
+[20:08:06.000] <tcampbell>
+the XDR methods serialize a JSScript to disk and back again, but the format isn't standardized and is only compatible with the same exact build
+
+[20:08:39.000] <steelest>
+Ah ok. So do these methods still exist somewhere in another form? Specifically JS_XDRNewMem, JS_XDRMemSetData and JS_XDRScript
+
+[20:10:09.000] <tcampbell>
+https://searchfox.org/mozilla-central/rev/053826b10f838f77c27507e5efecc96e34718541/js/src/jsapi.cpp#5751
+
+[20:10:19.000] <tcampbell>
+JS::EncodeScript / DecodeScript exist
+
+[20:10:42.000] <tcampbell>
+but will only support blobs generated by the same build
+
+[20:11:08.000] <tcampbell>
+(XDR functions will also be removed in next few months in favour of a more modern system)
+
+[20:11:56.000] <tcampbell>
+if you have a blob from some application, you'd need to find the version of spidermonkey that they used and build that source
+
+[20:15:20.000] <tcampbell>
+The current code does not have any sort of decompiler. It just ensures there is a copy of the original source code around.
+
+[20:19:21.000] <steelest>
+cool, thanks very much. I don't supposed the version is embedded in these XDR files in any way
+
+[20:19:47.000] <steelest>
+Is the file magic unique per version?
+
+[20:24:51.000] <tcampbell>
+format has changed a few times. If you find a bunch of "0x9E35CA1F" byte sequences, then it is from a modern era  (last couple years)
+
+[20:25:29.000] <tcampbell>
+otherwise it is an old format that I'm not familiar with
+
+[20:53:18.000] <yulia>
+nbp: oh goodness no
+
+[23:02:08.000] <mgaudet>
+confession: Celebrated passing Y.js with an inner JSScript deferred allocation until just before JSScript::fullyInitFromEmitter... now to properly implement the various shortcuts and see if I pass other tests than Y.js
+
+[23:02:08.000] <confession>
+recorded, see https://mrgiggles.github.io/histoire/?user=mgaudet
+
+[23:05:31.000] <mrgiggles>
+new tool bustage: Bug 1606954 - `mach install` fails with "KeyError: '4.3'"
+
+[23:05:32.000] <firebot>
+https://bugzil.la/1606954 — NEW, nobody⊙mo — `mach install` fails with "KeyError: '4.3'"
+
+[23:06:27.000] <tcampbell>
+confession: Fixing code-coverage so that test cases actually fail so that I can actually fix the test case..
+
+[23:06:28.000] <confession>
+recorded, see https://mrgiggles.github.io/histoire/?user=tcampbell
+
+[23:13:40.000] <Waldo>
+confession: floundering around through promises code trying to figure out how to sensibly optimize away promise creation, but *not* optimize away ignoring an unhandled rejection of that optimized-away promise
+
+[23:13:40.000] <confession>
+recorded, see https://mrgiggles.github.io/histoire/?user=Waldo
+
+[23:58:08.000] <Waldo>
+this promise goo is utterly byzantine :-(
+
+
+2020-01-04
+[00:19:36.000] <sfink>
+confession: rebased incremental weakmap patches, fixed 1 bug in the process (I think?)
+
+[00:19:36.000] <confession>
+recorded, see https://mrgiggles.github.io/histoire/?user=sfink
+
+[00:22:14.000] <sfink>
+confession: staring helplessly at half a dozen test failures that seem to have nothing to do with my patches but seem very real when I debug them. Checking whether they happen without my stuff applied.
+
+[00:22:14.000] <confession>
+recorded, see https://mrgiggles.github.io/histoire/?user=sfink
+
+[00:28:14.000] <sfink>
+yep, happens without any patches applied :-(
+
+[00:35:31.000] <mrgiggles>
+new tool bustage: Bug 1606970 - nodejs/eslint and python 3 do not play nice on Windows on more recent mozilla-nightly + updated nodejs ( UnicodeDecodeError: 'charmap' codec can't decode byte 0x8f in position 183: character maps to <undefined> )
+
+[00:35:32.000] <firebot>
+https://bugzil.la/1606970 — NEW, nobody⊙mo — nodejs/eslint and python 3 do not play nice on Windows on more recent mozilla-nightly + updated node
+
+[20:35:31.000] <mrgiggles>
+new tool bustage: Bug 1606954 - [mozrunner] `mach install` fails with "KeyError: '4.3'"
+
+[20:35:31.000] <mrgiggles>
+tool bustage fixed: Bug 1584075 - ImportError: No module named which
+
+[20:35:32.000] <firebot>
+https://bugzil.la/1606954 — NEW, gbrown⊙mc — [mozrunner] `mach install` fails with "KeyError: '4.3'"
+
+[20:35:34.000] <firebot>
+https://bugzil.la/1584075 — NEW, nobody⊙mo — ImportError: No module named which
+
+
+2020-01-06
+[10:27:41.000] <bbouvier>
+happy new year, y'all
+
+[10:27:50.000] <bbouvier>
+jandem, good day! if it's not too late, i might add new information to the newsletter
+
+[10:28:25.000] <jandem>
+bbouvier: yes please! was going to ping you today about that :)
+
+[10:28:35.000] <jandem>
+and happy new year
+
+[10:38:45.000] <bbouvier>
+jandem, so we're looking at all activity until today, right?
+
+[10:39:02.000] <jandem>
+bbouvier: yep
+
+[10:54:11.000] <bbouvier>
+jandem, great, done
+
+[10:54:25.000] <jandem>
+merci!
+
+[12:35:07.000] <mrgiggles>
+the try tree is now closed (pushes don't show up)
+
+[12:43:06.000] <allstarschh>
+jonco: ping
+
+[12:46:37.000] <mrgiggles>
+the try tree is now open
+
+[12:53:07.000] <jonco>
+allstarschh: pong
+
+[12:53:45.000] <allstarschh>
+jonco: hi, I have a question regarding my bug 1605633
+
+[12:53:46.000] <firebot>
+https://bugzil.la/1605633 — ASSIGNED, allstars.chh⊙gc — Assertion failure: UncheckedUnwrap(weakRef)->is<WeakRefObject>(), at builtin/WeakRefObject.cpp:217
+
+[12:54:38.000] <allstarschh>
+jonco: so in my patch, I check if the wrapped weakRef is a dead wrapper, if it is, I report the error and bail out
+
+[12:55:03.000] <allstarschh>
+jonco: but I have already created the weakRef object, right?
+
+[12:55:26.000] <allstarschh>
+jonco: https://searchfox.org/mozilla-central/source/js/src/builtin/WeakRefObject.cpp#45
+
+[12:55:54.000] <jonco>
+ok
+
+[12:56:08.000] <allstarschh>
+jonco: then the finalizer of the weakRef object is called
+
+[12:56:38.000] <allstarschh>
+jonco: but the target of the weakRef is already relocated
+
+[12:57:22.000] <allstarschh>
+jonco: and the target is not updated because it isn't added to the weakRefMap, because I bail out early in the weakRefObject::construct
+
+[12:57:23.000] <jonco>
+oh right, I see
+
+[12:57:43.000] <jonco>
+so how can you fix that?
+
+[12:58:37.000] <allstarschh>
+jonco: so can my first version of patch to fix that?
+
+[12:59:33.000] <allstarschh>
+jonco: so in my first version, I didn't bail out, I relaxed the assertion https://searchfox.org/mozilla-central/source/js/src/builtin/WeakRefObject.cpp#213
+
+[12:59:57.000] <jonco>
+well bailing out early is good if there's a problem
+
+[13:00:40.000] <jonco>
+can you think of a fix to the second version of the patch to prevent this new problem?
+
+[13:03:41.000] <allstarschh>
+jonco: okay, I'll try, thanks
+
+[13:04:26.000] <jonco>
+cool, let me know how you get on
+
+[13:09:44.000] <evilpie>
+bbouvier: I looked at your bot, looks cool and easy to maintain
+
+[13:11:26.000] <evilpie>
+the bugzilla handler could probably use https://bugzilla.mozilla.org/rest/bug/35
+
+[14:25:30.000] <bbouvier>
+evilpie, yeah, glob actually opened an issue to tell me that we could use the REST api
+
+[14:25:53.000] <bbouvier>
+evilpie, please make pull requests
+
+[14:26:21.000] <bbouvier>
+(i think a few more things should be added, like an abstraction over the matrix-bot-sdk Client, maybe rewrite it in typescript to have static typing happiness, etc.)
+
+[14:29:59.000] <evilpie>
+bbouvier: ok I don't have a Matrix account yet
+
+[14:38:58.000] <tcampbell>
+hmm.. I guess the merge hasn't been pushed yet
+
+[14:58:53.000] <bbouvier>
+evilpie, and yet he opened a PR! thanks
+
+[15:19:42.000] <Ms2ger>
+So is matrix up already?
+
+[15:19:57.000] <jandem>
+not yet
+
+[15:44:11.000] <jcristau>
+jandem: train has left the station, in case you want to update /topic :)
+
+[15:44:49.000] <wingo>
+woo :)
+
+[15:45:03.000] <jandem>
+jcristau: thanks :)
+
+[15:46:49.000] <tcampbell>
+I don't see the version bump yet: https://hg.mozilla.org/integration/autoland/pushloghtml
+
+[15:48:50.000] <tcampbell>
+ah, 73 Beta tag is set
+
+[16:21:07.000] <cybai>
+jonco: around 👀?
+
+[16:21:15.000] <jonco>
+cybai: sure]
+
+[16:21:57.000] <cybai>
+yeah! I'd like to ask a question about compiling module script! wait me a minute! thanks!
+
+[16:24:08.000] <cybai>
+jonco: currently, Servo uses the CompileModule exposed from mozjs crate which will receive source buffer with u16 (https://doc.servo.org/mozjs/jsapi/fn.CompileModule.html)
+
+[16:25:11.000] <cybai>
+jonco: but, Servo will compile UTF-16 BOM successfully which makes the UTF-16 BOM tests failed in https://wpt.fyi/results/html/semantics/scripting-1/the-script-element/module/charset-02.html
+
+[16:26:03.000] <cybai>
+jonco: I'm wondering if Gecko fails UTF-16 BOM by using the branching checking here (https://searchfox.org/mozilla-central/rev/9b99e1d9c6cf83539674cb016c7373f549ba59ca/dom/script/ScriptLoader.cpp#530-542) ? Do I understand it correctly?
+
+[16:26:07.000] <cybai>
+Thanks 🙏
+
+[16:30:54.000] <jonco>
+cybai: that code is switching between UTF16 and UTF8 inputs… I don't think that's related
+
+[16:31:15.000] <jonco>
+cybai: but I don't know too much about unicode 
+
+[16:33:04.000] <jonco>
+cybai: I can't find where the rust CompileModule comes from but I assume it's just calling the JS version?
+
+[16:34:02.000] <jonco>
+oh, it's not a shim, this is just calling the JSAPI function
+
+[16:34:22.000] <cybai>
+jonco: yes, it's a binding of the JSAPI function!
+
+[16:34:43.000] <tcampbell>
+This seems like a good question for Waldo when he shows up
+
+[16:35:30.000] <jonco>
+cybai: yes that's my suggestion too ^
+
+[16:36:26.000] <cybai>
+tcampbell: jonco: thanks! I might go to sleep later 😂 (I'm in GMT+8 timezone now) will try to ping Waldo maybe later or next time! thanks!
+
+[16:36:34.000] <tcampbell>
+cybai: https://searchfox.org/mozilla-central/rev/9b99e1d9c6cf83539674cb016c7373f549ba59ca/dom/script/ScriptLoadHandler.cpp#176
+
+[16:36:39.000] <jonco>
+cybai: np
+
+[16:36:45.000] <tcampbell>
+that looks to be the code that handles it
+
+[16:37:21.000] <cybai>
+tcampbell: oh, cool! didn't find this file! let me try to read them! thanks a lot!
+
+[16:37:40.000] <tcampbell>
+yeah, I get lost in those files easily
+
+[17:14:12.000] <mgaudet>
+confession: Grumbling at MOZ_NON_PARAM. 
+
+[17:14:12.000] <confession>
+recorded, see https://mrgiggles.github.io/histoire/?user=mgaudet
+
+[17:21:12.000] <arai>
+does it work unexpectedly?
+
+[17:26:23.000] <mgaudet>
+It's totally doing the right thing, but it just meant that passing something with a variant inside is not allowed, which makes providing a default argument not possible in this case
+
+[17:26:37.000] <mgaudet>
+(tiny paper cut, but slightly sad :) ) 
+
+[17:33:54.000] <arai>
+ah, yeah, the workaround is to use reference in parameter type, but then you'll need to create static variable somewhere for using in default
+
+[17:35:32.000] <mgaudet>
+arai: ooooh a static hadn't crossed my mind. That'sd not a bad work around. 
+
+[17:52:35.000] <nbp>
+arai: What do you think about the ability to have actions in the middle of a grammar production, such as:  A ::= B . C D => { /* after B */ do_something(); }
+
+[17:54:20.000] <nbp>
+arai: /* after B */ is implied by the dot `.` location. 
+
+[17:55:19.000] <arai>
+it's for the case where both B and C are terminal, or some non-terminal that is shared with other grammar ?
+
+[17:56:09.000] <nbp>
+arai: where either B, C and D are terminals / non-terminals.
+
+[17:56:35.000] <nbp>
+arai: what do you mean by shared with other grammar?
+
+[17:57:22.000] <arai>
+I was thinking about the motivation
+
+[17:57:53.000] <arai>
+err, maybe I'm misunderstanding
+
+[17:58:08.000] <nbp>
+arai: the motivation is implementing flags, doing name collections, or implementing any other grammar rules. (such as initializer restriction after a LetOrConst)
+
+[17:59:00.000] <nbp>
+by adding the ability of having actions in the middle of a production, we can implement any Left-to-Right computation.
+
+[17:59:24.000] <nbp>
+as-if we were in an LL parser.
+
+[18:01:00.000] <arai>
+yeah, the ability itself would be nice
+
+[18:01:09.000] <arai>
+not sure about the syntax
+
+[18:02:07.000] <nbp>
+arai: I think if we do so, we would want to repeat the production rules. I had to deal once with something where the actions were in the middle of the rule, and this was aweful.
+
+[18:02:51.000] <arai>
+what do you mean by repeat the rules?
+
+[18:02:54.000] <nbp>
+arai: so the idea would be to have the generated grammar in one file, and "extensions" in multiple other files, where rules are repeated.
+
+[18:03:06.000] <nbp>
+and matched against the generated grammar.
+
+[18:04:11.000] <arai>
+do you mean replacing the current `es-simplified.esgrammar` syntax ? (I mean the syntax to write the grammar rule)
+
+[18:04:12.000] <nbp>
+I mean the generated grammar would have "A ::= B C D", and we would write in another file "A ::= B C D . => { build_A($1, $2, $3); }"
+
+[18:05:24.000] <nbp>
+The reason being that I want us to be using the ECMA grammar as much as possible.
+
+[18:05:49.000] <nbp>
+any deviation from it is a future maintenance cost.
+
+[18:06:59.000] <arai>
+what is the former file (generated grammar) for ?
+
+[18:07:19.000] <arai>
+doesn't the latter file contain all grammar again?
+
+[18:07:20.000] <nbp>
+Similar to what we have in es-simplified.grammar
+
+[18:07:54.000] <nbp>
+the later file*s* contain only the rule we care about adding semantic to them.
+
+[18:08:41.000] <nbp>
+So we will definitely repeat the grammar, and we can raise error as not being able to merge the action to any of the productions.
+
+[18:09:14.000] <arai>
+I see
+
+[18:09:38.000] <nbp>
+The advantages of having multiple files, is that we can have a file which is only dealing with Return flags, or one which is only dealing with LetOrConst and Initialization lists.
+
+[18:09:52.000] <arai>
+how do you write when you want to do something also after B and C ?
+
+[18:10:16.000] <nbp>
+You repeat the production multiple times, one for each action.
+
+[18:10:48.000] <nbp>
+"A ::= B . C D => {}   A ::= B C . D => {}   A ::= B C D . => {}"
+
+[18:11:11.000] <nbp>
+not having a `.` in an extension file would be an error.
+
+[18:12:34.000] <arai>
+I see
+
+[18:14:48.000] <arai>
+(I feel it's a bit redundant to repeat whole syntax, but simplicity would be better here
+
+[18:18:32.000] <nbp>
+I think copy and pasting is something humans are good at, and this as well has the benefit of being self-documenting :)
+
+[18:18:40.000] <nbp>
+and something we can check against.
+
+[18:21:06.000] <arai>
+while implementing the dup-early-error branch, what I was thinking was to write syntax once, and say "do this after $1, do this after $2, ...", and then convert that to non-terminal with the rule for it
+
+[18:21:57.000] <sfink>
+as someone who hasn't been following the new parser stuff, I'm a little curious how this works. Are you generating an LR-style parser, or are you backtracking, or what? If you have A ::= B . C with some action, how do you know for sure that you have the right rule before reducing C? Do you need to have undo actions to allow for backtracking?
+
+[18:23:44.000] <jonco>
+mccr8: I was wondering if we had something like AutoRestore!
+
+[18:24:00.000] <jonco>
+this would be pretty useful in SM too
+
+[18:24:13.000] <mccr8>
+Yeah, I only know about it because of a review comment on a patch I wrote many years ago.
+
+[18:25:08.000] <arai>
+iiuc, no backtracking.  and to my understanding, the rule should be added to the place where only one possibility is left
+
+[18:29:00.000] <nbp>
+sfink: https://github.com/mozilla-spidermonkey/jsparagus/issues/54 , by no longer doing an LR parser.
+
+[18:29:10.000] <bz>
+What happened to JSOP_THIS ?
+
+[18:29:18.000] <nbp>
+sfink: at least not on paper, but on the principle.
+
+[18:30:16.000] <nbp>
+sfink: The idea so far was to delay the action until you are sure that you are in the right rules.
+
+[18:31:14.000] <nbp>
+sfink: the action does not matter as long as they are executed in the same order and non-ambiguous.
+
+[18:31:14.000] <bz>
+Ah, it's JSOP_GLOBALTHIS now?
+
+[18:32:31.000] <nbp>
+sfink: "A ::= B . C D => { do_1() }   A ::= B . C E => { do_2(); }" would imply that all actions executions are delayed until you figured the first character which distinguish between D / E.
+
+[18:33:18.000] <nbp>
+sfink: which is not something you can easily do with reduce-actions in an LR grammar.
+
+[18:34:08.000] <nbp>
+sfink: and this is better achieved if you have non-aliasing data, which can somewhat be done using Traits (manipulating disjoint data)
+
+[18:35:30.000] <nbp>
+sfink: And yes, we are generating the parser from a grammar file.
+
+[18:38:28.000] <sfink>
+ah, thanks for the link. It makes sense.
+
+[18:38:31.000] <mccr8>
+jonco: there's a typo in your new comment. :P
+
+[18:38:43.000] <mccr8>
+"This as often"
+
+[18:39:06.000] <mccr8>
+I think as should be has.
+
+[18:39:11.000] <jonco>
+ah dammit
+
+[18:39:26.000] <mccr8>
+I'm not sure that is worth a followup though.
+
+[18:43:02.000] <sfink>
+I'm mostly familiar with LR parsers, and can see how you could implement this in a GLR type of gnerator, but it does seem like you'd need to know things about what the actions are doing and relying on
+
+[18:45:46.000] <nbp>
+sfink: you do not need GLR parser, if you are willing to multiply the number of states.
+
+[18:46:09.000] <nbp>
+sfink: when you are going GLR, you basically do the multiplication of states at runtime.
+
+[18:46:13.000] <sfink>
+in my mind, multiplying the number of states is one way to implement a GLR parser :-)
+
+[18:46:20.000] <sfink>
+oh, I see what you mean
+
+[19:13:36.000] <Waldo>
+jorendorff: promises terminology goo
+
+[19:13:57.000] <jorendorff>
+Waldo: ?
+
+[19:13:57.000] <Waldo>
+jorendorff: there's currently a function called RunResolutionFunction, used to call the resolve/reject function when handling a promise
+
+[19:14:17.000] <Waldo>
+jorendorff: I want to split it into two functions with different names and slightly different arguments
+
+[19:14:57.000] <Waldo>
+jorendorff: would RunResolveFunction and RunRejectFunction the proper names, or RunFulfillFunction and RunRejectFunction?  or should I sneak a *ion suffix in there, e.g. RunRejectionFunction?
+
+[19:15:20.000] <Waldo>
+jorendorff: my rough problem is "resolve" -> "resolution", but then that means the current name is a really bad one, which seems unlikely
+
+[19:15:51.000] <jorendorff>
+Waldo: I don't know as much about this code as you think
+
+[19:15:57.000] <Waldo>
+this is probably a question I could answer myself if I were slightly more fluent in promises terminology
+
+[19:16:08.000] <jorendorff>
+I think the spec says "resolve function" consistently
+
+[19:16:14.000] <jorendorff>
+never "resolution function"
+
+[19:16:23.000] <Waldo>
+jorendorff: I don't *believe* you need to know about the code, only about what people name stuff in promises APIs and their workings
+
+[19:16:39.000] <jorendorff>
+ok, so I think no *ion suffix
+
+[19:17:46.000] <Waldo>
+that was the direction I was tending, yeah
+
+[19:18:34.000] <Waldo>
+my tree has RunResolveFunction and RunRejectFunction in it, in patches that are in all-but-reviewable state
+
+[19:18:52.000] <jorendorff>
+I think it should be fulfill, not resolve, but i don't know why
+
+[19:19:28.000] <Waldo>
+:-|
+
+[19:19:58.000] <Waldo>
+anyone else here know anything about promises terminology?  the two of us seem to be science-dogging pretty good right now
+
+[19:20:05.000] <jorendorff>
+Waldo: we are talking about script-supplied handler functions, right?
+
+[19:20:37.000] <Waldo>
+jorendorff: they can be script-supplied, or they can have default behavior that gets done as C++ calls
+
+[19:20:43.000] <jorendorff>
+right
+
+[19:20:45.000] <Waldo>
+jorendorff: https://searchfox.org/mozilla-central/source/js/src/builtin/Promise.cpp#2703 is the function
+
+[19:21:25.000] <Waldo>
+jorendorff: (my basic problem I'm trying to solve is that line 2725's block I need to not happen sometimes, in order to implement ReadableStream spec changes)
+
+[19:23:32.000] <jorendorff>
+Waldo: "resolve" is what happens when you do `new Promise((resolve, reject) => { resolve otherPromise; })`
+
+[19:23:40.000] <jorendorff>
+er, `resolve(otherPromise);`
+
+[19:24:00.000] <jorendorff>
+if `otherPromise` is still pending, then your new promises is resolved, but not yet fulfilled
+
+[19:24:09.000] <jorendorff>
+it'll become fulfilled when otherPromise becomes fulfilled
+
+[19:24:51.000] <jorendorff>
+and s/fulfilled/rejected/g
+
+[19:25:15.000] <Waldo>
+okay
+
+[19:25:18.000] <jorendorff>
+Waldo: in other news what the heck happened Saturday
+
+[19:25:34.000] <Waldo>
+jorendorff: no idea at all
+
+[19:25:46.000] <jorendorff>
+Did you see the game?
+
+[19:26:00.000] <Waldo>
+jorendorff: the offense looked like it has of late...but just not getting stops on D came from nowhere
+
+[19:26:17.000] <Waldo>
+jorendorff: yeah, AUS->SJC was delayed so I just barely got home in time for it, but I caught the whole thing
+
+[19:26:42.000] <Waldo>
+watched about the second half and OT of the earlier game, too, so what I saw in that game was massively one-sided despite the score when I turned it on
+
+[19:27:08.000] <Waldo>
+did a bunch of reading on most of the flight, then I remembered there was a first game of the day I could have put on, via Southwest wifi
+
+[19:27:18.000] <jorendorff>
+yay the future
+
+[19:27:50.000] <Waldo>
+the early Targaryen family history is curiously engrossing, if you're already five books and several novellas in and are willing to read quasi-dry historical accounts
+
+[19:27:54.000] <Waldo>
+(Fire and Blood)
+
+[19:28:29.000] <Waldo>
+way too many people with vaguely similar names, tho, I'm having serious trouble keeping everyone's roles distinct in my mind
+
+[19:29:26.000] <Waldo>
+and then I read the two previous novellas in similar tone already, so I'm behind The Princess and the Queen but I know some of its principals are being talked about now but boy can I not remember which of them are which
+
+[19:29:51.000] <Waldo>
+I do like me some reading about dragons being a part of life, tho
+
+[19:29:55.000] <Waldo>
+NEED MOAR DRAGONS
+
+[22:50:14.000] <mgaudet>
+confession: Landed Bug 1592102 -- Thanks to the super kind shepherding of tcampbell, it's a much nicer result than the original patch :) 
+
+[22:50:14.000] <confession>
+recorded, see https://mrgiggles.github.io/histoire/?user=mgaudet
+
+[22:50:16.000] <firebot>
+https://bugzil.la/1592102 — FIXED, mgaudet⊙mc — Do Bytecode Emission without Allocating Scopes
+
+
+2020-01-07
+[00:01:57.000] <mgaudet>
+confession: Simple things turn out to be more complicated than expected, and I walk away today more confused than I started.
+
+[00:01:57.000] <confession>
+recorded, see https://mrgiggles.github.io/histoire/?user=mgaudet
+
+[02:06:17.000] <Waldo>
+/me mutters
+
+[02:12:35.000] <Waldo>
+this code is too complicated :-|
+
+[05:24:45.000] <arai>
+confession: reviewed bug 1604375
+
+[05:24:45.000] <confession>
+recorded, see https://mrgiggles.github.io/histoire/?user=arai
+
+[05:24:47.000] <firebot>
+https://bugzil.la/1604375 — ASSIGNED, jwalden⊙me — The ReadableStreamTee algorithm isn't up-to-date with the spec
+
+[09:55:58.000] <allstarschh>
+jonco: ping
+
+[10:02:03.000] <wingo>
+jandem: i am going to try to add MWasmRegisterResult as described in https://bugzilla.mozilla.org/show_bug.cgi?id=1607200; lmk if this is a terrible idea
+
+[10:02:04.000] <firebot>
+Bug 1607200 — NEW, wingo⊙ic — Multi-value returns in Ion wasm compiler
+
+[10:07:24.000] <jandem>
+wingo: makes sense to me I think
+
+[10:24:19.000] <jonco>
+allstarschh: hey
+
+[10:33:26.000] <allstarschh>
+jonco: hi, jonco, morning
+
+[10:33:41.000] <allstarschh>
+jonco: so I have a question regarding to define a host function in test262
+
+[10:34:15.000] <allstarschh>
+jonco: for example, I'd like to define a clearKeptObjects function in https://searchfox.org/mozilla-central/source/js/src/tests/test262/built-ins/WeakRef/prototype/deref/shell.js#43
+
+[10:35:01.000] <allstarschh>
+jonco: so I have to add that function in js/src/tests/test262-host.js?
+
+[10:36:43.000] <jonco>
+yes that seems correct
+
+[10:38:12.000] <allstarschh>
+jonco: thanks, just found out I also have to run ./test262-update.py to update the generated file
+
+[10:39:36.000] <jonco>
+ok cool
+
+[12:13:59.000] <yulia>
+I have a question about best practices... 
+
+[12:16:19.000] <yulia>
+I have a subclass of CallOrNewEmitter to handle the optional chaining case. It returns the optional subclasses of ElemOpEmitter, and PropOpEmitter. it also handles shortcircuiting for its own case. For example it handles these: `undefined?.()` and `a.b?.()`
+
+[12:16:35.000] <yulia>
+however I have another case, `a?.b()`
+
+[12:16:54.000] <yulia>
+in this case I shouldn't use the short circuiting behavior, it should be treated as a normal call
+
+[12:18:31.000] <yulia>
+`undefined?.()` and `a.b?.()` were originally handled in BytecodeEmitter as a dedicated function, similar to emitArguments. so this wasnt an issue. But since i moved it to the subclass, these two issues are now intertwined. I am wondering if i should keep my old approach, or have a separate baseclass that works for `a?.b()` and then another subclass for `a.b?.()`
+
+[12:18:51.000] <yulia>
+im not sure which would make the intent clearer from a cpp perspecitve
+
+[12:20:34.000] <yulia>
+technically, the two cases are distinct. Ones is an ordinary call, that needs to be able to handle an optional property access. The other is an optional call, that have an optional property access. The difference between these is overriding one method.
+
+[12:21:24.000] <yulia>
+maybe arai might have some ideas ^
+
+[12:23:07.000] <arai>
+/me looks
+
+[12:25:15.000] <arai>
+so, there's also `a?.b?.()` case?
+
+[12:25:33.000] <yulia>
+yes
+
+[12:25:50.000] <yulia>
+there is also (a?.b)() but i handled that separately
+
+[12:28:10.000] <yulia>
+i almost have the changeset ready for everything... i can also focus on getting that ready for review... it might make it easier to make comments
+
+[12:28:40.000] <arai>
+so, there are 4 variants about, whether the ElemOpEmitter/PropOpEmitter is optional or not, and whether call itself is optional, right?
+
+[12:30:05.000] <yulia>
+yes
+
+[12:30:35.000] <arai>
+and, ElemOp/PropOp are handled as template parameter?
+
+[12:30:55.000] <yulia>
+so, i didn't do it as a template parameter... i had a hard time figuring out how to get it to do what i wanted. 
+
+[12:31:11.000] <yulia>
+because the optional version of ElemOp/PropOp takes an extra parameter
+
+[12:31:24.000] <arai>
+ah, so, you have 2 classes for optional/non-optional?
+
+[12:31:31.000] <yulia>
+yes
+
+[12:31:36.000] <yulia>
+each emitter follows the same structure
+
+[12:31:50.000] <yulia>
+the optional variants are modified just slightly, keeping it as close to the original as possible
+
+[12:32:19.000] <arai>
+and optional call needs to be added to both, right?
+
+[12:32:27.000] <yulia>
+so for example we have PropOpEmitter and OptionalPropOpEmitter, which takes a JumpList as an extra parameter, and overrides one method to do the short circuiting
+
+[12:33:10.000] <yulia>
+OptionalCallOrNewEmitter turned out pretty nice. I use the return type to differentiate between the optional and non-optional varients
+
+[12:33:43.000] <arai>
+yeah, I think I'd better look into the code
+
+[12:33:52.000] <yulia>
+OptionalCallOrNewEmitter has two versions of `prepareForPropCallee` for example: one that returns PropOpEmitter, the other that returns OptionalPropOpEmitter
+
+[12:34:03.000] <yulia>
+ok, i will focus on cleaning it up and then ask about this again
+
+[12:34:42.000] <arai>
+is "Optional" in "OptionalCallOrNewEmitter" about optional call, or optional property access?
+
+[12:35:36.000] <yulia>
+it was originally about optional property access
+
+[12:35:44.000] <yulia>
+but then i tried to also handle the optional call, and hit this problem
+
+[12:35:52.000] <arai>
+I see
+
+[12:36:18.000] <yulia>
+ill go for the simplest version (from my perspective anyway)
+
+[12:39:04.000] <yulia>
+i feel like i must be missing a way to do this in a simpler way
+
+[13:22:46.000] <nbp>
+yulia: Are you working on the new parser or on SpiderMonkey's parser?
+
+[13:30:34.000] <yulia>
+nbp: old one
+
+[15:35:30.000] <mrgiggles>
+new tool bustage: Bug 1607470 - virtualenvs broken by referencing non-virtualenv python executable on macos, mach doc, __PYVENV_LAUNCHER__
+
+[15:35:32.000] <firebot>
+https://bugzil.la/1607470 — NEW, nobody⊙mo — virtualenvs broken by referencing non-virtualenv python executable on macos, mach doc, __PYVENV_LAUN
+
+[16:18:49.000] <evilpie>
+oh wow, the debugger has watchpoints again?
+
+[17:51:06.000] <yulia>
+arai: stuff with the Emitters starts here: https://phabricator.services.mozilla.com/D58975
+
+[17:51:14.000] <jonco>
+confession: working on browser integration for FinalizationGroup
+
+[17:51:14.000] <confession>
+recorded, see https://mrgiggles.github.io/histoire/?user=jonco
+
+[17:53:24.000] <Waldo>
+Q: when jonco is ultimately finalizing browser integration for FinalizationGroup, does that mean he is completing it...or discarding the work?  🤔
+
+[17:53:57.000] <Waldo>
+(I'll be here all week, just not in the Mountain View office)
+
+[17:54:29.000] <jonco>
+sometimes I fell like that might be a better option
+
+[17:55:11.000] <Waldo>
+let's expose GC behavior to scripts!</laundry-viking>
+
+[18:12:57.000] <arai>
+we need JSOP_IS_NULL_OR_UNDEFINED
+
+[18:16:53.000] <yulia>
+arai: yeah... i agree.
+
+[18:17:17.000] <yulia>
+im wondering if JSOP_COALESCE should have been that
+
+[18:17:42.000] <yulia>
+but i guess this is the reverse of that
+
+[18:20:12.000] <arai>
+is `obj?.prop++` possible?
+
+[18:21:29.000] <Waldo>
+why shouldn't it be?
+
+[18:21:58.000] <Waldo>
+/me notes he is not up to snuff on new ops' semantics especially so maybe there is an easy answer to this
+
+[18:23:53.000] <arai>
+according to https://github.com/tc39/proposal-optional-chaining#not-supported , it cannot be LHS of assignment
+
+[18:24:12.000] <arai>
+but iiuc it doesn't mention about ++ and -- ?
+
+[18:24:26.000] <Waldo>
+oh hm
+
+[18:24:44.000] <Waldo>
+does the proposal need to modify property access static semantics maybe?
+
+[18:26:30.000] <Waldo>
+...object property names can be literal bigints
+
+[18:26:36.000] <Waldo>
+and they turn into just numbers
+
+[18:26:39.000] <Waldo>
+this seems like trash
+
+[18:27:15.000] <Waldo>
+mgaudet: I have long wondered if there could be some sane way to not have to allocate anything, to record atoms during tokenizing
+
+[18:27:42.000] <Waldo>
+mgaudet: in principle offset/length into script source plus some sort of uniquifying could do it, seems like
+
+[18:27:56.000] <mgaudet>
+Waldo: Seems like something that needs to be done; djvj will be looking into it I think. 
+
+[18:27:57.000] <Waldo>
+mgaudet: tho embedded escapes feel like they would make for mess
+
+[18:28:38.000] <Waldo>
+or you could just keep an additional bool for "contains escapes", and in most cases the comparison of identifier-text against actual atomized thing would be quick
+
+[18:29:03.000] <Waldo>
+mgaudet: I have been thinking about this lately wrt bigint tokenizing/parsing
+
+[18:29:14.000] <Waldo>
+you don't have escapes there, but you do have separators
+
+[18:29:22.000] <mgaudet>
+right; same concerns
+
+[18:29:56.000] <sfink>
+Waldo says to not use separators in your numbers because it's slower and uses more memory
+
+[18:30:02.000] <Waldo>
+separators are easier to just ignore/skip past than escapes, but they are more-or-less unlikely() branches in the relevant code
+
+[18:30:19.000] <Waldo>
+sfink: thank you for underscoring my point
+
+[18:30:27.000] <mgaudet>
+badumtiss. 
+
+[18:30:30.000] <sfink>
+(goran)
+
+[18:30:33.000] <sfink>
+hm
+
+[18:30:38.000] <sfink>
+that didn't come out right, did it?
+
+[18:30:39.000] <Waldo>
+(I'll be here all week, just not in the Mountain View office)
+
+[18:30:57.000] <Waldo>
+(that was still just barely in up-arrow history)
+
+[18:37:26.000] <Waldo>
+...wait what, you can remove (at least your own) comments on phabricator?  yet one moar reason phabricator is trash
+
+[18:38:50.000] <mccr8>
+I can remove comments on Bugzilla. ;)
+
+[18:46:49.000] <Waldo>
+https://phabricator.services.mozilla.com/D58757#1795783 scrolled down indicates you can remove your own comments even if you do not have some sort of admin bits (unless anba leveled up when I wasn't looking)
+
+[18:47:07.000] <Waldo>
+I know BMO admins can delete comments, used to require direct DB access
+
+[18:47:26.000] <Waldo>
+now you can edit your own comments, to some degree, which is nice for typos (as long as edit history is exposed, which it is)
+
+[18:48:54.000] <Waldo>
+arai: obj?.prop++ should be pretty easily forbidden by altering GeneralParser::checkIncDecOperand, right?
+
+[18:51:15.000] <arai>
+yeah, checking that won't be a problem I think
+
+[18:51:31.000] <arai>
+wondering about the possibility because it affects the emitter helper design
+
+[19:00:30.000] <mccr8>
+I guess editing is different from deleting, true.
+
+[19:03:25.000] <Waldo>
+mgaudet: how long have you been a chair-banana?
+
+[19:03:35.000] <Waldo>
+(your out-of-context line of the day)
+
+[19:03:38.000] <mgaudet>
+O.o 
+
+[19:03:56.000] <mgaudet>
+/me backs away from computer for lunch slowly
+
+[19:04:10.000] <Waldo>
+hey, I blame you :-P https://phabricator.services.mozilla.com/p/mgaudet/
+
+[19:04:35.000] <mgaudet>
+right. Right right right
+
+[19:04:36.000] <Waldo>
+also the correct verb to use would have been "splits"
+
+[19:04:38.000] <mgaudet>
+:D 
+
+[19:04:48.000] <mgaudet>
+a couple of months methinks.
+
+[21:16:58.000] <iain>
+Working on hooking up the new irregexp import. There's a fancy new feature where each regexp runs in an interpreter for a while before tiering up to the full JIT. I finally went to see what threshold V8 set, and it is ... 1? We tier up after one execution?
+
+[21:17:08.000] <iain>
+Hardly seems worthwhile.
+
+[21:17:29.000] <iain>
+I might try setting it higher for us.
+
+[21:21:40.000] <mccr8>
+Clearly you should use machine learning to pick a value that maximizes our SunSpider score.
+
+[21:28:51.000] <iain>
+Clearly!
+
+[21:45:21.000] <Waldo>
+arai: poked the two revs you commented on, please give a look-see whenever on the tweaks
+
+[22:35:30.000] <mrgiggles>
+tool bustage fixed: Bug 1584075 - ImportError: No module named which
+
+[22:35:32.000] <firebot>
+https://bugzil.la/1584075 — NEW, nobody⊙mo — ImportError: No module named which
+
+[22:52:57.000] <Waldo>
+confession: reviewed bug 1572205
+
+[22:52:57.000] <confession>
+recorded, see https://mrgiggles.github.io/histoire/?user=Waldo
+
+[22:53:14.000] <firebot>
+https://bugzil.la/1572205 — ASSIGNED, dmajor⊙mc — Change `Maybe` to use a union for storage
+
+[22:59:27.000] <Waldo>
+confession: reviewed bug 1606511
+
+[22:59:27.000] <confession>
+recorded, see https://mrgiggles.github.io/histoire/?user=Waldo
+
+[22:59:29.000] <firebot>
+https://bugzil.la/1606511 — ASSIGNED, jdemooij⊙mc — LeakSanitizer: [@ WorkerInput]
+
+[23:00:08.000] <Waldo>
+confession: reviewed bug 1607179
+
+[23:00:08.000] <confession>
+ok, got it
+
+[23:00:09.000] <firebot>
+https://bugzil.la/1607179 — ASSIGNED, andrebargull⊙gc — Update TypedArrayObjectTemplate<NativeType>::convertValue to use if-constexpr
+
+[23:05:01.000] <sfink>
+confession: running SM(p) in a local docker image in hopes of reproducing bug 1503316
+
+[23:05:01.000] <confession>
+recorded, see https://mrgiggles.github.io/histoire/?user=sfink
+
+[23:05:03.000] <firebot>
+https://bugzil.la/1503316 — NEW, nobody⊙mo — spidermonkey shell jobs are generating unwanted minidumps
+
+[23:15:15.000] <Waldo|errand>
+back hopefully in an hour
+
+[23:18:28.000] <tcampbell>
+jorendorff: can you push a try link with the rebased version. I can't coax phabricator into giving me something valid
+
+[23:18:45.000] <jorendorff>
+tcampbell: um
+
+[23:18:58.000] <jorendorff>
+i'll have to `arc patch`
+
+[23:19:21.000] <tcampbell>
+that is what is breaking for me
+
+[23:20:10.000] <sfink>
+what you want is already uploaded in a phab revision?
+
+[23:20:43.000] <tcampbell>
+well it is a 22 part novel that is partially landed and phab is losing it's shit
+
+[23:21:06.000] <tcampbell>
+normally I `moz-phab patch D1234` and it mostly works
+
+[23:21:20.000] <sfink>
+what's the Dnnnn number?
+
+[23:21:36.000] <tcampbell>
+https://phabricator.services.mozilla.com/D58441
+
+[23:22:03.000] <sfink>
+https://gist.githubusercontent.com/hotsphink/0d96222b2145c848de6045a67baf6a38/raw/text.txt
+
+[23:22:04.000] <jorendorff>
+tcampbell: hmmmmmm. Do you have the patches locally?
+
+[23:22:50.000] <jorendorff>
+tcampbell: might be better to pull from autoland (where I just YOLO-landed parts 10-20) 
+
+[23:22:56.000] <jorendorff>
+and rebase your local patches on top of that
+
+[23:22:58.000] <tcampbell>
+oh, perfect
+
+[23:23:01.000] <sfink>
+(I'm possibly not following what you need)
+
+[23:23:29.000] <tcampbell>
+I need to update part 23/24, but there have been several edits in between. Will pull off autoland
+
+[23:23:52.000] <jorendorff>
+I meant parts 10-21
+
+[23:23:53.000] <sfink>
+I've just stopped using moz-phab or arc, so I thought I might be able to route around. But yeah, autoland sounds good.
+
+[23:24:37.000] <jorendorff>
+what are you using now?
+
+[23:24:46.000] <sfink>
+moz-phabsend, I think it's called
+
+[23:25:08.000] <tcampbell>
+I usually get away with `moz-phab patch` for finding original base, and `moz-phab apply` to cherry-pick.
+
+[23:25:09.000] <sfink>
+er, phabsend-moz
+
+[23:25:12.000] <sfink>
+I was close
+
+[23:25:14.000] <tcampbell>
+ah, interesting
+
+[23:25:30.000] <sfink>
+https://hg.sr.ht/~kwan/phabsend-moz
+
+[23:25:41.000] <sfink>
+no php involved, which makes me feel cleaner
+
+[23:26:33.000] <sfink>
+I guess that's not going to work for you, given that it's hg
+
+[23:39:31.000] <mgaudet>
+confession: Cleared out a bunch of patches from my rats nest of development (rewriting a couple for clarity). Landed some small cleanup items as well as part of the prep for Bug 1598713. 
+
+[23:39:31.000] <confession>
+recorded, see https://mrgiggles.github.io/histoire/?user=mgaudet
+
+[23:39:32.000] <firebot>
+https://bugzil.la/1598713 — ASSIGNED, mgaudet⊙mc — Defer JSFunction allocation until after Bytecode Emission is done
+
+
+2020-01-08
+[00:12:41.000] <jorendorff>
+tcampbell: I think I want to delete the Length row from the table as well
+
+[00:12:56.000] <jorendorff>
+tcampbell: and merge "Stack uses" and "Stack defs" to a single "Stack" row containing an html arrow
+
+[00:14:30.000] <jorendorff>
+tcampbell: and delete the stack budget numbers from the headings too
+
+[00:17:36.000] <tcampbell>
+Works for me
+
+[02:24:19.000] <Waldo>
+bleh
+
+[02:24:50.000] <Waldo>
+there is so much ridiculous busywork involved in just creating a promise resolved or rejected with a known value/quantity that is definitely not a promise
+
+[02:25:46.000] <Waldo>
+get the realm Promise constructor, do silly comparisons against it, test the value (already known not to be a promise) to see if it's a possibly-wrapped promise, yadda yadda yadda
+
+[02:26:32.000] <Waldo>
+/me is going to add very-simple functions that boil all that away and do the straightforward, understandable series of steps -- and also just return PromiseObject*
+
+[02:26:48.000] <Waldo>
+particularly Promise.resolve(undefined) is a really common thing to do
+
+[03:02:55.000] <Waldo>
+or rather, perhaps, Promise.resolve(non-promise)
+
+[09:11:50.000] <wingo>
+good morning :)
+
+[09:12:27.000] <wingo>
+jandem: i have a dumb question.  if i separate MWasmCall from MWasmRegisterResult (and eventually MWasmStackResult), where do i put the resume point?
+
+[09:12:55.000] <wingo>
+just after the call, or after all results have been added to the block and pushed?
+
+[09:16:10.000] <jandem>
+wingo: do you mean MIonToWasmCall? wasm calls that don't involve JS don't have resume points
+
+[09:16:20.000] <wingo>
+yes, sorry, that is what i meant
+
+[09:17:07.000] <jandem>
+resume point should go at the end of the op, when the stack looks like what it is in the interpreter/baseline
+
+[09:19:10.000] <wingo>
+i guess in that case it would gather multiple results into an array
+
+[09:19:53.000] <jandem>
+hm that seems annoying, it might be best to not optimize such calls there for now
+
+[09:20:27.000] <wingo>
+but as an intermediate step, just separating the call inst from the result inst, i would put it after pushing the single result (possibly undefined if the function returns void)
+
+[09:20:28.000] <wingo>
+yeah
+
+[09:21:30.000] <wingo>
+i guess ion would eventually do fine with it, like it would do with `let [x, y, z] = [1, 2, 3];`
+
+[09:22:06.000] <wingo>
+i.e. the caller probably destructures the result immediately
+
+[09:29:40.000] <jandem>
+yeah ideally we'd not have an allocation in that case
+
+[10:58:27.000] <wingo>
+jandem: would it be better in any way if ion synthesized the `undefined` value for the return value of a direct call from js to a void-returning wasm function?
+
+[11:00:17.000] <jandem>
+wingo: as opposed to wasm returning UndefinedValue?
+
+[11:00:21.000] <wingo>
+jandem: yeah
+
+[11:00:58.000] <jandem>
+wingo: I'm not very familiar with wasm calls but it sounds reasonable
+
+[11:01:17.000] <jandem>
+bbouvier: ^
+
+[11:02:47.000] <bbouvier>
+wingo, do you mean generating a MIR constant undefined value in this case, so it can be optimized? yeah sounds good
+
+[11:02:55.000] <wingo>
+yes
+
+[11:51:30.000] <nbp>
+confession: Reading about parser generators … how is it still possible that I can make original discoveries in this space. :amazed:
+
+[11:51:30.000] <confession>
+recorded, see https://mrgiggles.github.io/histoire/?user=nbp
+
+[12:42:42.000] <arai>
+jorendorff: are you updating Bytecode Descriptions on MDN manually?
+
+[12:42:48.000] <jorendorff>
+arai: Yes.
+
+[12:44:20.000] <arai>
+oh, the page was auto-generated  (but unfortunately I failed to keep updating because the server returns 503 when I tried submitting
+
+[12:45:19.000] <jorendorff>
+arai: ugh. that hasn't happened to me
+
+[12:45:44.000] <arai>
+it would be nice to import the change to Opcodes.h if possible
+
+[12:47:06.000] <arai>
+will check the diff
+
+[13:20:24.000] <arai>
+jorendorff: I'll fix Opcodes.h and make_opcode_doc.py
+
+[14:13:16.000] <jorendorff>
+arai: OK. What's changing?
+
+[14:14:18.000] <arai>
+so far, fixing how index is written in Opcodes.h, and index itself (importing from MDN doc), and update the syntax to match the current Opcodes.h (more markdown-like)
+
+[14:14:27.000] <arai>
+after that, I'll check the documentation itself
+
+[14:15:18.000] <jorendorff>
+arai: oh, i'm doing the same thing
+
+[14:16:04.000] <jorendorff>
+arai: the script already uses a python markdown library
+
+[14:16:11.000] <arai>
+ah, nice
+
+[14:16:20.000] <jorendorff>
+and i have a bunch of other changes
+
+[14:16:27.000] <jorendorff>
+let me send you some reviews
+
+[14:16:45.000] <arai>
+thanks :)
+
+[15:26:20.000] <wingo>
+jandem: say there is MWasmCall and MWasmRegisterResult.  is there any utility to having the MWasmRegisterResult use the MWasmCall as an input, or is the ordering in the block sufficient?
+
+[15:26:34.000] <wingo>
+i haven't found that i need anything from the call in the code for the result, fwiw
+
+[15:27:41.000] <bbouvier>
+wingo, ooc, why are you splitting MWasmRegisterResult from MWasmCall? is it to allow several result registers for a single call?
+
+[15:27:49.000] <wingo>
+bbouvier: yes
+
+[15:28:39.000] <wingo>
+i found that it simplified things, fwiw but i could have gone too far
+
+[15:29:10.000] <bbouvier>
+it makes sense, just need to be careful that LICM/GVN doesn't reorder nodes between the Call and the Result mir nodes
+
+[15:29:22.000] <bbouvier>
+(that is, insert other instructions in between)
+
+[15:29:24.000] <wingo>
+/me nod
+
+[15:29:43.000] <jandem>
+wingo: I think you're right and the explicit use would be only for documentation reasons but not strictly necessary
+
+[15:29:47.000] <bbouvier>
+so layout + setting isGuard on the instructions could be sufficient
+
+[15:29:57.000] <bbouvier>
+(isGuard makes sure they're not moved around)
+
+[15:30:41.000] <wingo>
+bbouvier: does isGuard also prevent elimination of unused results?  i guess it doesn't matter in any case
+
+[15:30:49.000] <wingo>
+because these nodes don't generate any code
+
+[15:32:27.000] <bbouvier>
+wingo, yes
+
+[16:31:17.000] <jonco>
+sfink: I updated the mark bits patch, if you want to have another look
+
+[16:31:58.000] <jonco>
+this time I fixed the incremental marking validator rather than just commenting it out
+
+[16:47:25.000] <sfink>
+https://blog.plan99.net/modern-garbage-collection-part-2-1c88847abcfd
+
+[16:47:56.000] <sfink>
+https://shipilev.net/talks/jugbb-Sep2019-shenandoah.pdf
+
+[16:55:03.000] <jonco>
+sfink: https://phabricator.services.mozilla.com/D31958#inline-358522
+
+[17:21:24.000] <allstarschh>
+jonco:https://treeherder.mozilla.org/#/jobs?repo=try&revision=fb3ffa8a27a9b279ae2e9622955b06e0fa03168a&selectedJob=284019641
+
+[17:22:53.000] <allstarschh>
+jonco: https://bugzilla.mozilla.org/show_bug.cgi?id=1603701
+
+[17:22:55.000] <firebot>
+Bug 1603701 — NEW, allstars.chh⊙gc — Enable test262 WeakRef tests
+
+[17:44:27.000] <arai>
+jorendorff: if possible, I want the bytecode value (hex) to be kept in the description (I sometimes use it to hand-disassemble the partially-generated bytecode while debugging frontend
+
+[17:44:37.000] <jorendorff>
+tcampbell: ^
+
+[17:44:52.000] <jorendorff>
+Definitely possible
+
+[17:45:14.000] <jorendorff>
+arai: Although, Disassemble should not be so fragile.
+
+[17:45:41.000] <jorendorff>
+it is a debugging tool; it should be able to handle partially-generated bytecode
+
+[17:45:42.000] <tcampbell>
+I think the concern is that it may change often
+
+[17:45:59.000] <tcampbell>
+since we are organizing them better
+
+[17:46:09.000] <jorendorff>
+right, the web page will probably get stale
+
+[17:46:16.000] <jorendorff>
+so, better to do it with code :-|
+
+[17:47:13.000] <arai>
+I see
+
+[17:48:39.000] <tcampbell>
+I usually use debugger and cast to JSOp
+
+[17:48:52.000] <tcampbell>
+`p JSOp(0x42)`
+
+[17:48:54.000] <jorendorff>
+tcampbell, arai: unrelated, I want to rename them all,  `JSOP_NOP` => `JSOp::Nop`
+
+[17:49:07.000] <jorendorff>
+that's how it's going to look in Rust
+
+[17:49:35.000] <jorendorff>
+i mean, or I could rename them all in Rust, but the qualified name style is what's preferred in C++ also
+
+[17:49:57.000] <tcampbell>
+uhh.. I'm a litle terrified at that change, but it would be nice to have
+
+[17:50:02.000] <jorendorff>
+yeah i hear ya
+
+[17:50:22.000] <tcampbell>
+I search for JSOP_ a lot when searchfox gets lost in macros and templates
+
+[17:51:14.000] <jorendorff>
+learn to search for JSOp::
+
+[17:51:24.000] <jorendorff>
+?
+
+[17:51:37.000] <tcampbell>
+you are not wrong
+
+[17:51:43.000] <jorendorff>
+tcampbell: searchfox gets so lost in the frontend
+
+[17:51:50.000] <jorendorff>
+it's sadmaking
+
+[17:52:02.000] <jorendorff>
+parser in particular
+
+[17:52:09.000] <tcampbell>
+jorendorff: maybe do a find and replace on the tree and see if it complies with enumclass?
+
+[17:52:26.000] <jorendorff>
+yeah, i think i will try that
+
+[17:52:33.000] <tcampbell>
+will need some tweaks for things like BaselineCodeGen::emit_JSOP_NOP
+
+[17:52:57.000] <jorendorff>
+i wonder if:   emitNop
+
+[17:53:17.000] <jorendorff>
+how wild would that be
+
+[17:53:58.000] <tcampbell>
+sometimes it is nice in codegen to distinguish the emitFooHelpers from emitOps
+
+[17:54:20.000] <jorendorff>
+that is true
+
+[17:54:30.000] <jorendorff>
+keep the underscore at least, then
+
+[17:54:33.000] <tcampbell>
+emitOpNop is fine if a bit silly
+
+[17:54:36.000] <jorendorff>
+emitOp_Nop
+
+[17:54:41.000] <jorendorff>
+op nop nop
+
+[17:54:42.000] <tcampbell>
+works for me
+
+[17:55:01.000] <tcampbell>
+or even emit_Nop and emitNopImpl
+
+[17:55:13.000] <tcampbell>
+any of these is fine
+
+[17:55:22.000] <jorendorff>
+emitOp_TableSwitch, for a better example, seems fine
+
+[17:55:31.000] <tcampbell>
+👍
+
+[17:55:40.000] <jorendorff>
+ok, will go after it, possibly tomorrow
+
+[17:56:32.000] <tcampbell>
+NameFunctions is blehhhh
+
+[17:57:01.000] <tcampbell>
+there are weird clever things that totally do not do the same thing for syntax vs full parse
+
+[18:05:28.000] <arai>
+JOF_TABLESWITCH and some other flags have no consumer...?
+
+[18:06:00.000] <tcampbell>
+arai:  every on has base JOF_ that defines its lazyout
+
+[18:06:04.000] <arai>
+oh, I overlooked BytecodeUtil
+
+[18:06:15.000] <tcampbell>
+we could make that more obvious
+
+[18:06:42.000] <tcampbell>
+I guess we call it JOF_TYPE(op)
+
+[18:08:07.000] <tcampbell>
+(the other flags are used for cases where more than a couple ops have some sort of semantics/attribute and we want an easy test for it)
+
+[18:10:45.000] <tcampbell>
+we probably should just have JOF_CONSTRUCT
+
+[18:10:53.000] <tcampbell>
+*should also have
+
+[18:12:00.000] <tcampbell>
+arai: for the binast flags stuff. There is no rush. I'll probably tackle it in a few weeks as I rewrite the re-lazification code
+
+[18:12:29.000] <arai>
+I see. thanks :)
+
+[18:15:20.000] <jimb>
+Is there a procedure any more for landing trivial stuff like doc fixes without opening a bug?
+
+[18:16:10.000] <arai>
+I saw "No Bug" changeset landed some days ago
+
+[18:16:41.000] <tcampbell>
+I just open a terse bug and don't overthink it
+
+[18:16:53.000] <tcampbell>
+"Fix some docs in js/"
+
+[18:17:54.000] <mgaudet>
+Phabricator and Lando will do No Bug things, but IIRC you need to do moz-phab submit --force 
+
+[18:18:34.000] <jimb>
+Yeah, I just realized I could have filed the bug in the time it took me to find relevant but ultimately unhelpful pages on developer.mozilla.org
+
+[18:18:41.000] <jimb>
+mgaudet: That's helpful - thanks.
+
+[20:03:39.000] <Waldo>
+is it just me, or is the JS::CallOriginalPromiseThen call at the end of js::ReadableStreamCancel incorrectly vulnerable to Promise[Symbol.species] munging and other observable shenanigans?
+
+[20:24:40.000] <Waldo>
+bz: is it expected that https://searchfox.org/mozilla-central/source/dom/promise/Promise.cpp#221 would have differing behavior depending what the value of Promise[Symbol.species] is?
+
+[20:33:36.000] <bz>
+Waldo: looking
+
+[20:34:17.000] <bz>
+Waldo: "no, but that method should really go away"
+
+[20:34:23.000] <bz>
+Waldo: its only consumer is DOMRequest::Then
+
+[20:34:43.000] <bz>
+See also https://bugzilla.mozilla.org/show_bug.cgi?id=1499547
+
+[20:34:45.000] <firebot>
+Bug 1499547 — NEW, nobody⊙mo — Consider removing DOMRequest
+
+[20:35:04.000] <bz>
+I should just finish bug 1500343 and remove DOMRequest....
+
+[20:35:08.000] <firebot>
+https://bugzil.la/1500343 — NEW, nobody⊙mo — Remove MutableFile/FileHandle support
+
+[20:35:12.000] <bz>
+And remove this method
+
+[20:35:56.000] <Waldo>
+should I ever have known of the existence of DOMRequest before, let alone what it might be used for?
+
+[20:36:10.000] <bz>
+Ideally, no.... ;)
+
+[20:37:23.000] <Waldo>
+<success-kid/>
+
+[21:37:26.000] <evilpie>
+oh I wonder if adding two reviewers to phab and making them non-blocking removes it from the review queue of the second person?
+
+[21:38:23.000] <Waldo>
+sorta kinda, I think
+
+[21:39:04.000] <evilpie>
+maybe I should just use blocking by default
+
+[21:41:46.000] <Waldo>
+there's a bug or something on file to make blocking the default
+
+[23:12:55.000] <jorendorff>
+GoSub and RetSub? or Gosub and Retsub?
+
+[23:13:42.000] <jorendorff>
+note that GoSub means you'll see things like `emit_go_sub()` in rust code
+
+[23:14:04.000] <jorendorff>
+`emit_gosub(); emit_retsub();` seems less ghastly at this margin
+
+[23:14:10.000] <iain>
+Seconded
+
+[23:14:50.000] <jorendorff>
+GoSub is extra funny because of VB but i went with Gosub
+
+[23:42:08.000] <Waldo>
+/me stabs phabricator
+
+[23:42:15.000] <Waldo>
+so much spamming just to update stuff :-(
+
+
+2020-01-09
+[00:08:26.000] <mgaudet>
+confession: Spent a bunch of time looking into noScriptRval, and ended up with a few asserts and documenting comments. 
+
+[00:08:26.000] <confession>
+recorded, see https://mrgiggles.github.io/histoire/?user=mgaudet
+
+[00:25:09.000] <Waldo>
+arai: out of curiosity, did you review that flab-patch by basically just walking through the existing code paths checking for sanity/consistency, do you already know this promise goo code well, or something else?
+
+[00:25:45.000] <arai>
+traced the code path
+
+[00:30:14.000] <Waldo>
+coolio
+
+[00:30:30.000] <Waldo>
+it's like the Augean stables in there IMO
+
+[00:41:21.000] <iain>
+confession: I have successfully run my first regexp with the new engine.
+
+[00:41:21.000] <confession>
+recorded, see https://mrgiggles.github.io/histoire/?user=iain
+
+[08:55:28.000] <yulia>
+hey folks, Anne asked if this change (only changing the timezone from a task) is feasible, who would be the best person to talk to? https://github.com/whatwg/html/pull/3047
+
+[09:11:22.000] <yulia>
+see also: https://github.com/mozilla/standards-positions/issues/241
+
+[11:23:49.000] <jonco>
+confession: landed patch to move GC marking information from the chunk trailer into the arena; this enables future improvements but may end up getting backed out if it regresses performance
+
+[11:23:49.000] <confession>
+recorded, see https://mrgiggles.github.io/histoire/?user=jonco
+
+[12:27:11.000] <pbone>
+jonco: Oh cool, didn't realise you were working on that.
+
+[12:27:58.000] <jonco>
+pbone: yep, been on the backlog for ages...
+
+[12:28:06.000] <pbone>
+jonco: I saw a comment somewhere that this could regress due to the way addresses get mapped to cache lines.
+
+[12:28:19.000] <jonco>
+yeah, that's the main thing I'm worried about
+
+[12:28:25.000] <pbone>
+and that maybe in the past it was in areas but we moved it to chunks because of that.
+
+[12:28:42.000] <pbone>
+Yeah, that's pretty much what I'm asking, if that was the worry or if you knew of something else also.
+
+[12:29:06.000] <pbone>
+Hopefully modern caches handle it better having more "ways".
+
+[12:30:48.000] <jonco>
+yeah, we'll see how it plays out
+
+[12:31:05.000] <jonco>
+performance tests were a wash but it's hard to tell for sure what will happen
+
+[12:31:06.000] <pbone>
+Good luck.
+
+[12:31:51.000] <pbone>
+it could just be lost in the noise unless we have a stress test that deliberatly draws it out.
+
+[13:04:56.000] <jorendorff>
+The existence of `typedef uint8_t jsbytecode;` is not really doing anyone any favors
+
+[13:05:47.000] <jorendorff>
+but, jsbytecode* so lightweight compared to what I really want, which is like
+
+[13:06:12.000] <jorendorff>
+`class BytecodePtr { Rooted<Script> script; uint8_t* ptr; public: ...};`
+
+[13:06:39.000] <jorendorff>
+oh, we already have that and should be using it most places instead of jsbytecode*
+
+[13:06:46.000] <jorendorff>
+/me looks it up
+
+[13:07:23.000] <jorendorff>
+it's BytecodeLocation. But what is that raw JSScript* doing there
+
+[13:07:31.000] <jorendorff>
+are scripts always tenured?
+
+[13:09:09.000] <jonco>
+yes scripts are always tenured
+
+[13:09:21.000] <jorendorff>
+...yes they are. so they don't move... and if it got gc'd the jsbytecode* would be invalid anyway
+
+[13:10:28.000] <jonco>
+…but they can be moved by compacting GC
+
+[13:12:27.000] <jorendorff>
+oh, right
+
+[13:12:42.000] <jorendorff>
+well, a little confused about this then
+
+[13:13:17.000] <tcampbell>
+bytecode* isn't in GC-space
+
+[13:13:31.000] <tcampbell>
+the jscript could be moved and they'd be fine
+
+[13:15:17.000] <tcampbell>
+jorendorff: the raw JSScript* was because the existing uses did not need to deal with GC. The design of that API still could use some iteration
+
+[15:28:55.000] <allstarschh>
+jonco: ping
+
+[15:33:11.000] <jonco>
+allstarschh: hey
+
+[15:33:31.000] <allstarschh>
+jonco: oh, just replied in moz-phab
+
+[15:33:45.000] <allstarschh>
+jonco: https://phabricator.services.mozilla.com/D59306#1809379
+
+[15:35:45.000] <jonco>
+allstarschh: yes, good idea!
+
+[15:36:31.000] <allstarschh>
+jonco: okay, thanks
+
+[15:39:36.000] <tcampbell>
+jorendorff: I'm wondering what to do about ImmutableScriptData. I'm currently thinking about moving it to a StencilShared.h file
+
+[15:40:06.000] <tcampbell>
+and use the same allocation between frontend and vm
+
+[15:41:01.000] <jorendorff>
+Sounds good, but why are you hesitant about that? seems like clearly the right thing
+
+[15:41:02.000] <tcampbell>
+it is complex struct though and making it work in rust will be a bucket of bytes with unsafe accessors
+
+[15:41:18.000] <tcampbell>
+*accessors that internally use unsafe
+
+[15:41:53.000] <tcampbell>
+the struct has enough info in it to self-validate, so exposing a safe interface (with debug asserts) seems possible
+
+[15:41:57.000] <jorendorff>
+I don't know yet how much it will matter. I'll know more soon. I have a patch now that adds two more fields to the JsparagusResult, and we'll keep doing more
+
+[15:42:03.000] <jorendorff>
+and converge
+
+[15:42:07.000] <tcampbell>
+👍
+
+[16:00:07.000] <mrgiggles>
+the try tree is now closed (Infra issues)
+
+[16:09:37.000] <mrgiggles>
+the try tree is now open
+
+[18:39:04.000] <sfink>
+jorendorff: I'm reviewing some structured clone stuff, and just wanted to say again that the comments you added in bug 1440372 are really, really good. And helpful. Thanks!
+
+[18:39:05.000] <firebot>
+https://bugzil.la/1440372 — FIXED, jorendorff⊙mc — StructuredClone comments
+
+[19:33:44.000] <jdm>
+can a valid JSObject pointer be null?
+
+[19:33:56.000] <jdm>
+would that be the result of converting a null JS value to an object?
+
+[19:43:58.000] <tcampbell>
+jdm: some C++ APIs will pass around JSObject-or-nullptr. Once an object is put into a Value it should not still be a nullptr.
+
+[19:44:21.000] <tcampbell>
+so I guess the answer depends on your context
+
+[19:44:55.000] <jdm>
+is it possible to get a null JSObject pointer out of a JSVal?
+
+[19:45:31.000] <tcampbell>
+https://searchfox.org/mozilla-central/source/js/public/Value.h#729
+
+[19:45:46.000] <jdm>
+aha, thanks
+
+[19:46:40.000] <tcampbell>
+that generally seems to be used for internal slots
+
+[20:19:00.000] <mgaudet>
+Regarding yesterday's question about No-bug; I also just learned today that |moz-phab --no-bug| exists. 
+
+[22:39:56.000] <jimb>
+SpiderMonkey used to have tests that OOM was correctly propagated. Does it still?
+
+[22:40:33.000] <jimb>
+I'm looking at a function that just says, oh, if an OOM happened, just call cx->clearPendingException() and proceed
+
+[22:40:40.000] <jimb>
+and I thought that was verboten and would be detected
+
+[22:41:05.000] <jimb>
+specifically: https://searchfox.org/mozilla-central/rev/ba4fab1cc2f1c9c4e07cdb71542b8d441707c577/js/src/debugger/Debugger.cpp#2347
+
+[22:42:17.000] <sfink>
+jimb: I don't know the answer, but I was just stepping through exactly that code for exactly that reason
+
+[22:42:42.000] <sfink>
+for me, it was because I had some old tests lying around in my directory (as in, tests that had been deleted relatively recently)
+
+[22:43:06.000] <sfink>
+once I discovered that, I purged them and stopped trying to figure out why that worked
+
+[22:43:17.000] <sfink>
+or rather, why that code and path is not considered to be a problem
+
+[22:43:30.000] <jimb>
+Which old tests, do you remember?
+
+[22:43:31.000] <sfink>
+I should've looked at the commit message that deleted the test
+
+[22:43:40.000] <jimb>
+Yeah, I'm curious now
+
+[22:43:49.000] <sfink>
+maybe by some miracle, I still have it in my shell history
+
+[22:44:20.000] <jimb>
+I wish I had some way of reviewing patches without having to first understand the code being patched, because this is a total rat hole
+
+[22:44:20.000] <sfink>
+maybe the jit-test gc/bug-1455709.js
+
+[22:44:22.000] <firebot>
+https://bugzil.la/1455709 — FIXED, jcoppeard⊙mc — Assertion failure: bytes_ >= bytesAtStartOfGC_, at js/src/gc/GC.cpp:2040
+
+[22:44:58.000] <sfink>
+er, no, that was something different
+
+[22:45:02.000] <jimb>
+*whew*
+
+[22:45:28.000] <jimb>
+maybe in your *gdb* buffer
+
+[22:45:52.000] <sfink>
+good thought
+
+[22:46:06.000] <sfink>
+yes!
+
+[22:46:21.000] <sfink>
+uh oh, just need to figure out what test this is
+
+[22:46:53.000] <jimb>
+GDB occasionally coughs up the command-line arguments
+
+[22:47:13.000] <jimb>
+if you just search for jit-test/tests, maybe...
+
+[22:47:15.000] <sfink>
+gc/bug-1556321.js
+
+[22:47:16.000] <firebot>
+https://bugzil.la/1556321 — FIXED, sphink⊙gc — Assertion failure: state == MarkingState::WeakMarking || state == MarkingState::IterativeMarking, at
+
+[22:47:56.000] <sfink>
+uh oh, that looks like I deleted it in one of my patches??
+
+[22:49:13.000] <sfink>
+no, I added it
+
+[22:49:35.000] <sfink>
+bleh, then it got backed out? The history is confusing
+
+[22:49:40.000] <iain>
+jimb: You might be thinking of oomtest?
+
+[22:49:46.000] <jimb>
+yeah
+
+[22:50:21.000] <jimb>
+but I wrote an oomTest test and the logic in `RunIterativeFailureTest` is not what I expected.
+
+[22:50:30.000] <iain>
+Ah, I see you have already found it
+
+[22:50:31.000] <jimb>
+It seems to be fine with injecting an error and then getting a successful completion
+
+[22:50:34.000] <iain>
+I was just about to link that
+
+[22:50:50.000] <iain>
+There are cases where it makes sense to recover from an OOM
+
+[22:50:53.000] <jimb>
+The "I'm looking at a function" is my real question
+
+[22:51:14.000] <jimb>
+iain: Okay. So what this function doing is not verboten, it is kosher
+
+[22:51:26.000] <iain>
+In the abstract, anyway
+
+[22:52:07.000] <jimb>
+I seem to recall us having undertaken some sort of SpiderMonkey-wide effort to properly handle OOM
+
+[22:52:18.000] <jimb>
+and I thought that covered correct propagation of OOM
+
+[22:52:26.000] <iain>
+This code is asserting that if we reach this point, the OOM has been properly handled
+
+[22:52:27.000] <jimb>
+and that we had some clever way of checking for that
+
+[22:52:33.000] <iain>
+At some point somebody needs to catch the OOM
+
+[22:52:42.000] <iain>
+And this is claiming that it has been caught
+
+[22:53:01.000] <jimb>
+iain: How so?? It just clears the exception and returns
+
+[22:53:16.000] <jimb>
+You're talking about my link above, right?
+
+[22:53:17.000] <iain>
+Aye, that is the rub
+
+[22:53:34.000] <iain>
+It's saying "even though something that I called had an OOM, we can still proceed"
+
+[22:53:41.000] <iain>
+Which is valid in some cases
+
+[22:53:44.000] <jimb>
+yeah
+
+[22:53:57.000] <jimb>
+That much I understand.
+
+[22:54:47.000] <jimb>
+What I'm stuck on is, how did we ever have mechanical means to distinguish code like this, that is just like `catch (e) {}` in JS, from bugs where we fail to propagate an error?
+
+[22:55:16.000] <jimb>
+Oh, we must have checked for successful return value but exception set on cx
+
+[22:55:35.000] <iain>
+Yep!
+
+[22:55:42.000] <jimb>
+which is exactly what this is: https://searchfox.org/mozilla-central/rev/ba4fab1cc2f1c9c4e07cdb71542b8d441707c577/js/src/builtin/TestingFunctions.cpp#2210
+
+[22:56:08.000] <jimb>
+Okay. So, because it's calling cx->clearPendingException(), this Debugger.cpp code is legit.
+
+[22:56:19.000] <iain>
+Or vice versa: no exception pending, but failure returned
+
+[22:56:35.000] <jimb>
+well, that's just termination, that's legit too
+
+[22:57:31.000] <jimb>
+oh, you mean, that's what RunIterativeFailureTest is checking for, in the next `else`, yes okay
+
+[22:57:35.000] <iain>
+Yeah, that
+
+[22:58:33.000] <iain>
+My understanding is that there are cases where it's okay to return failure without setting an exception, but oom is not one of those cases
+
+[23:11:52.000] <Waldo>
+wow, this is dumb
+
+[23:12:05.000] <Waldo>
+Promise_then_impl does a type-check of the passed-in "promise" value to verify that it's a promise
+
+[23:12:46.000] <Waldo>
+it then passes the resulting JSObject* to OriginalPromiseThen, which proceeds to stuff it into a Value and type-check *that*
+
+[23:13:47.000] <jimb>
+I respect the authors for following ECMAScript, but I do not like that code.
+
+[23:31:43.000] <Waldo>
+guh
+
+[23:32:50.000] <Waldo>
+js::OriginalPromiseThen inside it has all of the variables 1) promiseObj (object, from the current realm), 2) promiseVal (value, from the current realm), 3) promise (PromiseObject*, unwrapped)
+
+[23:32:59.000] <Waldo>
+this is not confusing at all
+
+[23:36:06.000] <jorendorff>
+The name OriginalPromiseThen alone deserves some sort of prize
+
+
+2020-01-10
+[00:03:36.000] <jimb>
+I'll pay $1000 cheerfully to anyone who can track down the voice in my head that says, "Well, an experienced programmer ought to be able to keep track of a little bit of complexity in their head, and not get tripped up by things like variable names" and kill it
+
+[00:04:36.000] <jimb>
+actually, it was Len Tower, one of the original GCC authors, who listened to me complain about some single-letter and letter + digit variable names in Emacs's window tree code, listened thoughtfully, and then said, "Huh, I guess there really are programmers who get stuck on stuff like that."
+
+[00:04:43.000] <jimb>
+I've never recovered
+
+[00:07:30.000] <jimb>
+Len was a nice guy usually
+
+[00:35:23.000] <pbone>
+Ouch.
+
+[00:35:45.000] <pbone>
+Names matter.  I'd send code to Len that looked like
+
+[00:35:57.000] <pbone>
+func add(a, b) { return a - b; }
+
+[00:36:09.000] <pbone>
+ask him where the bug(s) are.
+
+[01:10:17.000] <Waldo>
+I'd sub in another function for that
+
+[01:19:20.000] <pbone>
+Well, there are maybe two bugs because the specification for my program says that this function should return the product of its parameters.
+
+[01:19:30.000] <pbone>
+;-)
+
+[01:28:58.000] <Waldo>
+/me hangs a lampshade on his use of the word "sub" there
+
+[01:29:31.000] <Waldo>
+(only one-and-a-partial days left in the week and I am here for all of them)
+
+[02:07:44.000] <pbone>
+I'm aware of your punning with subroutine, but other than that I don't know if there's other layers.
+
+[02:08:23.000] <pbone>
+I've got "Waldo is amused by this fairly straightforward pun" and "Waldo is making some deep puns that I don't get" and both are equally likely ;-)
+
+[02:09:15.000] <Waldo>
+sub as in "substitute in another function to use instead", sub as in "perform the subtraction in a different function"
+
+[02:09:57.000] <Waldo>
+it is a little more sub(tle) because "sub" is a shortening of two different words that would (if directly used) *not* be a pun
+
+[03:12:43.000] <pbone>
+Waldo: Ah ic.
+
+[04:02:40.000] <Waldo>
+blah, builtin/Promise.h is #included by vm/Runtime.h
+
+[04:02:50.000] <Waldo>
+which means if you touch promises, you rebuild the world, mostly
+
+[05:33:53.000] <loganfsmyth>
+from what I can see, ScriptSource has no knowledge of whether the source was parsed as a script or a module, is there any reason that it would be difficult to add that? In my case, I'm trying to figure out if there are any logical blockers for a Debugger.Source knowing what parse goal it used. I assume it's just not available on a script source because no-one has needed it before?
+
+[05:44:12.000] <arai>
+I wonder what would happen if the same file is loaded both as script and module
+
+[05:44:35.000] <arai>
+do we reuse the ScriptSource ?
+
+[05:54:16.000] <loganfsmyth>
+yeah that was the one thing I wondered. Since ScriptSource already has other fields that are specific to an instance, I can't think of a case where the same source could be used for 2 different parse goals, but if it is possible then I could see it being an issue.
+
+[05:57:19.000] <arai>
+hm, so far I don't locate anywhere that uses some kind of cache, instead of creating new ScriptSource
+
+[06:02:20.000] <arai>
+maybe introductionType_ can be used?
+
+[06:03:05.000] <arai>
+https://searchfox.org/mozilla-central/source/dom/script/ScriptLoader.cpp#2437-2438
+
+[06:06:38.000] <arai>
+it seems to be the top level thing is scriptElement, importedModule, eventHandler, Worklet, (and some internal things for JS shell and self-hosted)
+
+[06:06:51.000] <arai>
+and other cases are eval and function ctors
+
+[06:07:51.000] <arai>
+(it's very indirect thing compared to the parse goal tho
+
+[06:43:37.000] <loganfsmyth>
+hmm, good question. You can still have `<script type=module> foo </script>` though and I'm not sure if that is `scriptElement` or `importedModule`, though I'm guessing it is still `scriptElement`?
+
+[06:47:20.000] <arai>
+ah
+
+[06:54:06.000] <arai>
+looks like it's not usable  https://searchfox.org/mozilla-central/rev/ba4fab1cc2f1c9c4e07cdb71542b8d441707c577/dom/worklet/Worklet.cpp#343-368
+
+[06:54:37.000] <arai>
+or maybe worklet is always module?
+
+[06:55:18.000] <arai>
+(I guess it's better adding new field than checking all types
+
+[06:56:36.000] <Waldo>
+arai: more promises patches coming, but they're still somewhat being tryservery so I am not *entirely* certain of their correctness (tho I did fix the one clear issue pointed out by a prior partial try-run, before I killed it)
+
+[06:57:26.000] <arai>
+okay
+
+[06:59:24.000] <Waldo>
+thanks for putting up with all these patches in grody code btw, glad *someone's* willing to do it
+
+[07:01:06.000] <Waldo>
+those patches get rid of that XXX comment I landed in the last round of patches, btw
+
+[09:24:30.000] <yulia>
+arai: are you around by any chance?
+
+[09:26:37.000] <smaug>
+allstarschh: you might have some guesses on bug 1608289. I was speculating last night in Slack#perfteam that since in Fennec chrome JS and content JS run in the same process, JS heap is already larger so there might be more space to run new JS. In Fenix content runs in separate process so perhaps heap needs to be grown during page load.
+
+[09:26:38.000] <firebot>
+https://bugzil.la/1608289 — NEW, nobody⊙mo — More GC's occurring during parsing in Fenix compared to Fennec 68
+
+[09:26:43.000] <arai>
+yes
+
+[09:27:00.000] <smaug>
+Fenix GC is after all INCREMENTAL_ALLOC_TRIGGER
+
+[09:27:41.000] <yulia>
+arai: thanks for the comments! just read through them. I have a question about one of them
+
+[09:27:56.000] <yulia>
+on this one: https://phabricator.services.mozilla.com/D58975#inline-357885
+
+[09:28:03.000] <smaug>
+allstarschh: do you know if some of the javascript.options.mem.gc* prefs could be used to tweak this behavior ?
+
+[09:28:14.000] <yulia>
+you have the following comment -> "or maybe you can have a template method that receives a lambda for code after jumpShortCircuit,"
+
+[09:28:24.000] <yulia>
+im pretty new to cpp so I am not too sure how to do this
+
+[09:28:35.000] <yulia>
+and i tried to search for examples but had no luck
+
+[09:28:43.000] <yulia>
+do you have an example that I can adapt? 
+
+[09:30:47.000] <arai>
+(a bit away-ish tho
+
+[09:30:56.000] <arai>
+(will read shortly, maybe 10 min
+
+[09:31:02.000] <allstarschh>
+smaug: checking...
+
+[09:31:10.000] <yulia>
+thanks arai!
+
+[09:33:02.000] <allstarschh>
+smaug: javascript.options.mem.gc_dynamic_heap_growth ?
+
+[09:33:47.000] <allstarschh>
+smaug: but I haven't checked fenix code, I'll check that
+
+[09:41:27.000] <arai>
+yulia: for using template for receiving lambda, here https://searchfox.org/mozilla-central/rev/ba4fab1cc2f1c9c4e07cdb71542b8d441707c577/js/src/vm/Compartment-inl.h#157-167
+
+[09:42:02.000] <arai>
+that you can call like this  https://searchfox.org/mozilla-central/rev/ba4fab1cc2f1c9c4e07cdb71542b8d441707c577/js/src/builtin/Promise.cpp#4240-4244
+
+[09:42:27.000] <arai>
+(it has extra template parameter, so ignore `class T` part
+
+[09:46:39.000] <arai>
+or simple example: https://paste.mozilla.org/Fw7CbV5i
+
+[09:49:13.000] <yulia>
+thank you, that helps a lot
+
+[10:58:12.000] <evilpie>
+my intent to unship to dev-platform is still in the moderation queue
+
+[11:29:26.000] <yulia>
+arai, one more question... do you think it makes sense with an `optionalEmitter` to keep `OptionalPropOpEmitter` and similar at all?
+
+[11:31:00.000] <arai>
+yulia: what is optionalEmitter ?
+
+[11:31:13.000] <yulia>
+It is the name of the new class
+
+[11:31:16.000] <yulia>
+(for now at least)
+
+[11:31:24.000] <arai>
+ah, I see
+
+[11:32:28.000] <arai>
+for `emitGet`, iiuc base PropOpEmitter can be used (given the shortcircuit happens before base `emitGet`, but I guess `emitDelete` needs to integrate the shortcircuit into the method itself?
+
+[11:33:41.000] <arai>
+so, having different subclasses (or maybe different methods on base classes?) for handling the shortcircuit (by calling OptionalEmitter methods) would be nice?
+
+[11:33:58.000] <yulia>
+_thinks_
+
+[11:34:12.000] <yulia>
+i think emitDelete can be handled in a similar way to emitGet
+
+[11:34:40.000] <yulia>
+the issue with it was really the difference between PropEmitter and ElemOpEmitter... if i remember correctly
+
+[11:34:41.000] <yulia>
+ok
+
+[11:34:44.000] <yulia>
+i will play around with it
+
+[11:35:04.000] <arai>
+if emitDelete works with base class + using OptionalEmitter around that, I think we don't need subclasses
+
+[11:35:08.000] <yulia>
+ok
+
+[14:13:24.000] <arai>
+jorendorff: do you have more patches for Opcodes.h and make_opcode_doc.py locally ?
+
+[14:14:15.000] <jorendorff>
+arai: Only what is in bug 1608089. I'm landing those now.
+
+[14:14:17.000] <firebot>
+https://bugzil.la/1608089 — ASSIGNED, jorendorff⊙mc — Make JSOp an enum class
+
+[14:14:39.000] <jorendorff>
+arai: Do you know why I can't select you to review a PR in mozilla-spidermonkey/rust-frontend?
+
+[14:14:47.000] <arai>
+I see
+
+[14:14:54.000] <tcampbell>
+jorendorff: I just pushed a thing patch that adds some JOF_FLAGS to opcodes.h
+
+[14:14:57.000] <arai>
+I think, I'm not a member of the project?
+
+[14:16:00.000] <tcampbell>
+(minor but might conflict)
+
+[14:17:03.000] <jorendorff>
+tcampbell: thanks.
+
+[14:17:14.000] <jorendorff>
+tcampbell: would you please add @arai-a to the mozilla-spidermonkey organization? maybe that will fix it
+
+[14:17:28.000] <jorendorff>
+https://github.com/orgs/mozilla-spidermonkey/people
+
+[14:17:28.000] <tcampbell>
+sure..
+
+[14:17:48.000] <jorendorff>
+also yulia
+
+[14:17:53.000] <yulia>
+hi!
+
+[14:17:55.000] <jorendorff>
+tcampbell: ^
+
+[14:18:01.000] <yulia>
+ah
+
+[14:18:12.000] <jorendorff>
+yulia: sorry :)
+
+[14:18:15.000] <yulia>
+haha np
+
+[14:18:45.000] <tcampbell>
+arai yulia: can you DM me your github username or email (instead of me guessing..)
+
+[14:20:00.000] <arai>
+sent
+
+[14:21:23.000] <arai>
+jorendorff: can I change Opcodes.h and jsopcode.py to use the current MDN doc section/subsection ?
+
+[14:22:18.000] <jorendorff>
+arai: What do you mean by "use" and "current" and "doc section/subsection"?
+
+[14:22:27.000] <jorendorff>
+arai: You can change stuff, sure :)
+
+[14:23:43.000] <arai>
+jorendorff: the Bytecode Documentation on MDN uses different index (Category/Type) than Opcodes.h
+
+[14:23:49.000] <arai>
+I thought you've done that?
+
+[14:24:15.000] <jorendorff>
+hmm, let's see
+
+[14:24:49.000] <jorendorff>
+arai: Current source: https://searchfox.org/mozilla-central/source/js/src/vm/Opcodes.h#209-245
+
+[14:25:00.000] <arai>
+oh
+
+[14:25:12.000] <jorendorff>
+arai: This agrees https://developer.mozilla.org/en-US/docs/Mozilla/Projects/SpiderMonkey/Internals/Bytecode
+
+[14:25:25.000] <jorendorff>
+but my changes to Opcodes.h did not make it into rust-frontend until about an hour ago, I think
+
+[14:25:34.000] <jorendorff>
+arai: I thought I merged yesterday but I was wrong
+
+[14:25:54.000] <arai>
+I was looking previous version. never mind
+
+[14:26:24.000] <jorendorff>
+It is finally there now https://github.com/mozilla-spidermonkey/rust-frontend/blob/master/js/src/vm/Opcodes.h#L209
+
+[14:28:53.000] <arai>
+joined mozilla-spidermonkey :D
+
+[14:46:09.000] <jandem>
+\o/
+
+[14:51:17.000] <jorendorff>
+:)
+
+[16:16:49.000] <jonco>
+!seen bas
+
+[16:16:50.000] <firebot>
+bas was last seen 1 day and 23 hours ago, saying 'nika: Yeah, I have no idea based on a quick look, it would require a full audit I'd say.' in #ipc.
+
+[17:10:25.000] <yulia>
+I am stuck on something really stupid: the linker isn’t finding the symbols that I defined in a new file. Is there somewhere that I need to add the file to? Everything else looks in order in terms of the file 
+
+[17:12:12.000] <yulia>
+oh god i found it
+
+[17:12:14.000] <yulia>
+i think
+
+[17:13:26.000] <yulia>
+nope :/
+
+[17:17:55.000] <yulia>
+ok, actually i finally found it. Needed to rerun config
+
+[17:18:07.000] <yulia>
+arg
+
+[17:23:08.000] <jandem>
+yeah that's a pain with standalone shell builds
+
+[17:44:04.000] <jesup>
+Is there something in js that will map to a MOZ_LOG() call?   I don't think dump() is it...
+
+[18:04:35.000] <arai>
+console.debug ?
+
+[18:09:23.000] <arai>
+jorendorff: in case you haven't noticed, I've asked your review on https://phabricator.services.mozilla.com/D58104 again
+
+[18:09:35.000] <arai>
+(the behavior of the pref is changed
+
+[18:10:02.000] <arai>
+(I'm not sure how it's notified if I ask review again on the approved revision
+
+[18:10:23.000] <jorendorff>
+arai: Sorry I missed it. Stamped.
+
+[18:11:00.000] <arai>
+thanks :D
+
+[19:05:39.000] <jesup>
+arai: that would go to the browser console, not MOZ_LOG/xpcom logging
+
+[19:06:15.000] <arai>
+oh, sorry. I misinterpreted "map"
+
+[21:39:46.000] <Waldo>
+uh
+
+[21:40:06.000] <Waldo>
+tcampbell: can you CC me on bug 1607494?
+
+[21:40:17.000] <firebot>
+Bug https://bugzil.la/1607494 is not accessible
+
+[21:42:22.000] <tcampbell>
+Waldo: done
+
+[21:44:28.000] <Waldo>
+tcampbell: I got herald-mail about the commit there
+
+[21:44:47.000] <Waldo>
+tcampbell: I guess because it's a commit and it's public there's no reason I shouldn't have, despite the sensitivity of the bug?
+
+[21:45:05.000] <Waldo>
+tcampbell: like, this *feels* very shady, but on second thought maybe it isn't?
+
+[21:45:42.000] <tcampbell>
+what is your alert on? changes to js/public?
+
+[21:46:10.000] <Waldo>
+yeah, I think so
+
+[21:46:31.000] <tcampbell>
+I think you can have herald watch either commits to hg.m.o or proposed patches depending on config
+
+[21:46:47.000] <tcampbell>
+not that I know how to control which I want..
+
+[21:50:27.000] <tcampbell>
+jorendorff: I tried to sketch it out https://usercontent.irccloud-cdn.com/file/c7DdLzHY/Stencil.svg
+
+[21:51:22.000] <tcampbell>
+or.. maybe a better MIME type.. https://usercontent.irccloud-cdn.com/file/WCGfXeb4/Stencil.png
+
+[21:52:15.000] <tcampbell>
+I wanted to group the scopes at a top-level, but all the indexing in bytecode is local to a script, so that doesn't work
+
+[22:19:00.000] <mgaudet>
+tcampbell: Looks pretty nice :) 
+
+[22:19:07.000] <mgaudet>
+tcampbell: One small note: stencil::ScopeData::numBindings isn't an array, I think.
+
+[22:22:43.000] <tcampbell>
+mgaudet: well, if you squint it is, https://searchfox.org/mozilla-central/rev/d4d6f81e0ab479cde192453bae83d5e3edfb39d6/js/src/vm/Scope.h#534-536
+
+[22:23:53.000] <mgaudet>
+mgaudet: Oh yeah, I can see that. That makes sense
+
+[22:24:22.000] <tcampbell>
+trying to find best way to abstract over the scope types
+
+[22:26:53.000] <tcampbell>
+I guess it depends if we directly allocate the final allocation or not
+
+[22:27:14.000] <tcampbell>
+I'm cleaning up scopedata now and reordering and removing dead fields
+
+[22:28:29.000] <mgaudet>
+Nice !
+
+[22:30:22.000] <mgaudet>
+confession: A stack of patches that gets me to  JSScript deferred until JSScript::fullyInitFromEmitter; I just don't understand why my last patch isn't broken
+
+[22:30:23.000] <confession>
+recorded, see https://mrgiggles.github.io/histoire/?user=mgaudet
+
+[23:55:49.000] <Waldo>
+jorendorff: so about bug 1508602 -- is there a reason we couldn't internally represent the promises returned by ReadableStreamDefaultReaderRead (that fulfill with { done: bool, value: <some value }) as just a normal PromiseObject, with a special flag set in them to indicate this sense and the value stored in the normal value slot, and then have fulfill-handling detect that and invoke the...
+
+[23:55:50.000] <firebot>
+https://bugzil.la/1508602 — NEW, jorendorff⊙mc — GetPropertyPure calls in Stream.cpp are bizarre
+
+[23:55:50.000] <Waldo>
+...handler with two arguments instead of one?
+
+[23:56:36.000] <Waldo>
+jorendorff: admittedly this is shoving extra logic into a path that probably won't be handling reader-read results most of the time, but a MOZ_UNLIKELY(the flag is present) seems pretty cheap
+
+[23:57:56.000] <Waldo>
+and certainly the rest of the promise-handling code is going to swamp one predictable flag-check
+
+
+2020-01-11
+[00:03:04.000] <evilpie>
+how should I proceed with bug 1606084. Does that plan sound ok?
+
+[00:03:05.000] <firebot>
+https://bugzil.la/1606084 — NEW, evilpies⊙gc — ValueToSource should be useful without toSource methods
+
+[00:16:08.000] <Waldo>
+evilpie: adding a testing function to call ValueToSource seems obviously sane
+
+[07:34:15.000] <evilpie>
+arai++
+
+[07:40:16.000] <jandem>
+evilpie++ for bug 1565170
+
+[07:40:17.000] <firebot>
+https://bugzil.la/1565170 — FIXED, evilpies⊙gc — Disable toSource/uneval in non-chrome code
+
+[22:12:15.000] <mrgiggles>
+the try tree is now closed (pushes not showing up, pushlogs are empty  Bug 1608662 )
+
+[22:12:16.000] <firebot>
+https://bugzil.la/1608662 — NEW, nobody⊙mo — TREE CLOSURE: Pushes don't show up on trees.
+
+[22:30:45.000] <mrgiggles>
+the try tree is now open
+
+
+2020-01-13
+[07:05:31.000] <mrgiggles>
+new tool bustage: Bug 1608753 - bootstrap fails after unpacking sccache (Could not find a toolchain build named lucetc)
+
+[07:05:32.000] <firebot>
+https://bugzil.la/1608753 — NEW, nobody⊙mo — bootstrap fails after unpacking sccache (Could not find a toolchain build named lucetc)
+
+[11:36:39.000] <jonco>
+is tree style tabs broken for anyone else in latest nightly?
+
+[11:37:19.000] <jonco>
+yes looks like bug 1608668
+
+[11:37:21.000] <firebot>
+https://bugzil.la/1608668 — NEW, nobody⊙mo — Nightly 2020-01-11 breaks tree style tabs
+
+[11:49:28.000] <evilpie>
+jonco: cheers
+
+[13:14:16.000] <yulia>
+For anyone who is following TC39 updates, here is the doc from last meeting: https://gist.github.com/codehag/6463ebec69c645a7714aa332643ec154
+
+[13:32:14.000] <nox>
+sfink: https://github.com/servo/mozjs/pull/225#issuecomment-573630423 Hah 😅. I’ll make a patch later today.
+
+[14:35:30.000] <mrgiggles>
+tool bustage fixed: Bug 1584075 - ImportError: No module named which
+
+[14:35:32.000] <firebot>
+https://bugzil.la/1584075 — NEW, nobody⊙mo — ImportError: No module named which
+
+[14:38:33.000] <nox>
+Any chance to get some CI for tarball compilation on Windows, btw?
+
+[14:59:12.000] <jorendorff>
+good morning
+
+[15:00:37.000] <jorendorff>
+Waldo: I guess my *impression* is there are probably aspects of promises that should be optimized before we start worrying about optimizing streams
+
+[15:34:39.000] <tcampbell>
+hmm can no longer build
+
+[15:35:13.000] <tcampbell>
+well, can no longer configuring after pulling the m-c this week
+
+[15:36:35.000] <jandem>
+bug 1608753?
+
+[15:36:36.000] <firebot>
+https://bugzil.la/1608753 — FIXED, nfroyd⊙mc — bootstrap fails after unpacking sccache (Could not find a toolchain build named lucetc)
+
+[15:41:28.000] <tcampbell>
+Actually it was using `~` in my CCACHE value
+
+[15:42:05.000] <tcampbell>
+once I expanded to /home/... my builds worked again
+
+[15:47:35.000] <tcampbell>
+Filed Bug 1608853, although this might be WONTFIX
+
+[15:47:36.000] <firebot>
+https://bugzil.la/1608853 — NEW, nobody⊙mo — Mach configure fails when CCACHE is ~/.mozbuild/sccache/sccache instead of a fully expanded path
+
+[15:53:11.000] <tcampbell>
+newsletter stamped
+
+[15:53:17.000] <tcampbell>
+*jandem^
+
+[15:53:28.000] <jandem>
+tcampbell: cheers
+
+[16:32:15.000] <mrgiggles>
+the try tree is now closed (Bug 1481291 - HTTP Error 500: Internal Server Error after unhandled URLError )
+
+[16:32:16.000] <firebot>
+https://bugzil.la/1481291 — REOPENED, nobody⊙mo — Intermittent abort: HTTP Error 500: Internal Server Error after  unhandled URLError
+
+[17:25:15.000] <mrgiggles>
+the try tree is now open
+
+[18:48:34.000] <iain>
+If I wanted to verify that we are still emitting the correct early errors during regexp parsing, which tests would I run?
+
+[18:48:43.000] <iain>
+(Specifically: https://tc39.es/ecma262/#sec-patterns-static-semantics-early-errors)
+
+[19:31:55.000] <iain>
+Waldo: ping
+
+[19:34:23.000] <iain>
+jorendorff: ping
+
+[19:34:38.000] <jorendorff>
+iain: pong
+
+[19:34:49.000] <iain>
+jorendorff: I have a question about spec stuff
+
+[19:34:54.000] <iain>
+jorendorff: Specifically regexp early errors
+
+[19:35:00.000] <jorendorff>
+yep
+
+[19:35:10.000] <jorendorff>
+what about 'em?
+
+[19:35:20.000] <iain>
+jorendorff: It looks like we care about them, and v8 doesn't
+
+[19:35:42.000] <jorendorff>
+oh. that's very odd
+
+[19:35:48.000] <iain>
+jorendorff: Take, for example, "/\u{110000}/u;", from this testcase: https://searchfox.org/mozilla-central/source/js/src/tests/test262/language/literals/regexp/u-unicode-esc-bounds.js#9
+
+[19:36:27.000] <jorendorff>
+runtime SyntaxError in node, gross
+
+[19:36:28.000] <iain>
+If you open up the console and write | function foo() { /\u{110000}\/u; } |, then we will give an early syntax error
+
+[19:36:31.000] <iain>
+Yep!
+
+[19:37:18.000] <iain>
+I noticed this when I was trying to hook up the new import of irregexp with its uses in the parser, and realized that the V8 equivalent of syntax parse didn't seem to do any error checking
+
+[19:37:19.000] <jorendorff>
+iain: welp, it's a bug in v8... https://tc39.es/ecma262/#sec-primary-expression-regular-expression-literals-static-semantics-early-errors
+
+[19:37:55.000] <jorendorff>
+iain: this is the kind of thing where if they won't fix, it we'll eventually have to follow suit and the spec will have to change
+
+[19:38:01.000] <jorendorff>
+*fix it,
+
+[19:38:14.000] <iain>
+jorendorff: I was thinking that they might be relying on the first bullet point here: https://tc39.es/ecma262/#early-error
+
+[19:38:48.000] <iain>
+Except as restricted in 16.2, an implementation may extend Script syntax, Module syntax, and regular expression pattern or flag syntax. To permit this, all operations (such as calling eval, *using a regular expression literal*, or using the Function or RegExp constructor) that are allowed to throw SyntaxError are permitted to exhibit implementation-defined behaviour instead of throwing SyntaxError when they encounter an 
+
+[19:38:48.000] <iain>
+implementation-defined extension to the script syntax or regular expression pattern or flag syntax. 
+
+[19:39:11.000] <jorendorff>
+I hope that is not how they see it
+
+[19:39:19.000] <jorendorff>
+because that's pretty tortured
+
+[19:39:45.000] <iain>
+I have no basis for this other than running into that specific language while trying to figure out what was going on
+
+[19:39:51.000] <iain>
+So maybe they have a different justification
+
+[19:41:57.000] <jorendorff>
+iain: no justification https://bugs.chromium.org/p/v8/issues/detail?id=896&q=early%20error&colspec=ID%20Type%20Status%20Priority%20Owner%20Summary%20HW%20OS%20Component%20Stars
+
+[19:42:14.000] <jorendorff>
+it's just a bug ...I wonder how much breakage we get due to this
+
+[19:43:55.000] <iain>
+What is the purpose of making these syntax errors?
+
+[19:44:14.000] <iain>
+Given that V8 has been getting this "wrong" for years, can we just change the spec?
+
+[19:57:34.000] <iain>
+jorendorff: Noob question: if something is being full parsed, does that imply that it has already made it through syntax parse without any early errors?
+
+[19:58:16.000] <jorendorff>
+No, anything can be full-parsed without having made it through a syntax parse.
+
+[19:58:57.000] <jorendorff>
+iain: modules for example are not syntax parsed
+
+[19:59:03.000] <iain>
+Right, okay
+
+[19:59:32.000] <iain>
+Thanks
+
+[19:59:50.000] <jorendorff>
+look for abortIfSyntaxParser in the frontend -- there are enough of them that I think practically any code could hit such a path
+
+[20:02:06.000] <iain>
+I was trying to figure out if the ParsePatternSyntax in the full-parse handler for newRegExp was redundant with the ParsePatternSyntax in the syntax-parse handler
+
+[20:02:10.000] <iain>
+And the answer is "no"
+
+[20:02:29.000] <iain>
+All of which is kind of unfortunate
+
+[20:02:46.000] <iain>
+Because in general we may end up parsing the same regexp three or four separate times
+
+[20:03:11.000] <iain>
+Two of which provide a single bit of output
+
+[20:03:17.000] <iain>
+And it feels like we should be able to do better
+
+[20:06:56.000] <arai>
+maybe we could check if it's delazification and skip it?
+
+[20:07:13.000] <arai>
+err, not skip
+
+[20:08:14.000] <arai>
+uh, this looks different than what I remember
+
+[20:11:03.000] <jorendorff>
+i bet there is a bit in the frontend that tells us if we are parsing previously-syntax-parsed stuff
+
+[20:11:16.000] <arai>
+okay, so it can skip for delazification
+
+[20:11:33.000] <jorendorff>
+if nothing else, we could cache some stuff
+
+[20:14:05.000] <arai>
+the same condition as this  https://searchfox.org/mozilla-central/rev/9e45d74b956be046e5021a746b0c8912f1c27318/js/src/frontend/FullParseHandler.h#1057
+
+[20:18:54.000] <tcampbell>
+yeah, that is the primary way to tell as far as I know
+
+[22:39:28.000] <evilpie>
+looks like jandem submitted the newsletter #2 to HN and got zero upvotes
+
+[22:41:18.000] <Waldo>
+/me ponders using a GenZ-unsafe metaphor in a function name
+
+[22:41:33.000] <Waldo>
+kids these days, not even knowing what fast-forwarding is
+
+[22:42:33.000] <evilpie>
+skipping intros in netflix?
+
+[22:44:21.000] <Waldo>
+TokenStream::seek goes either direction, but for my problem I need to know which direction the movement is happening
+
+
+2020-01-14
+[09:45:16.000] <wingo>
+jandem: if you have 5 minutes, thoughts welcome regarding the two questions on https://bugzilla.mozilla.org/show_bug.cgi?id=1609057
+
+[09:45:17.000] <firebot>
+Bug 1609057 — NEW, nobody⊙mo — Add support for stack results in Ion wasm compiler
+
+[09:49:10.000] <jandem>
+wingo: this is what we do for function calls from JS: https://searchfox.org/mozilla-central/rev/9e45d74b956be046e5021a746b0c8912f1c27318/js/src/jit/Lowering.cpp#381
+
+[09:49:31.000] <jandem>
+maybe something like that could work?
+
+[09:52:27.000] <wingo>
+i wasn't sure, because the use patterns are a little different -- the stack args are consumed by the call, whereas stack results are live until their uses -- they are more like spilled values
+
+[09:54:17.000] <wingo>
+also there is the problem that it's difficult to do everything in the call (i.e allocating stack space temporarily and cleaning up afterwards) because there can be multiple results; for that reason i was giving a try to representing multiple results via separate mir nodes.  but perhaps i should try harder ;)
+
+[09:54:24.000] <jandem>
+true, they'd probably have to be moved to regalloc-tracked locations after the call which isn't great
+
+[09:57:03.000] <jandem>
+I wonder if after the call you can do something with defineFixed, but it's hard to guarantee regalloc doesnt use the slot between call and result instruction I guess
+
+[09:59:07.000] <wingo>
+could regalloc stomple results between a MWasmCall and a MWasmRegisterResult ?
+
+[10:00:45.000] <wingo>
+(^ a related question that wasn't originally asked as i assumed the answer was 'no')
+
+[10:02:53.000] <jandem>
+there's also this: https://searchfox.org/mozilla-central/rev/9e45d74b956be046e5021a746b0c8912f1c27318/js/src/jit/RegisterAllocator.h#298
+
+[10:03:13.000] <jandem>
+maybe we could do something there
+
+[10:03:28.000] <jandem>
+it's been a while since I looked into this
+
+[10:05:53.000] <yulia>
+arai: can you share that code snippet again from last week?
+
+[10:06:33.000] <arai>
+yulia: this one?  https://paste.mozilla.org/sBtZTjm9
+
+[10:06:56.000] <yulia>
+yes, thank you
+
+[10:07:45.000] <yulia>
+i am getting this error: `is used but not defined in this translation unit, and cannot be defined in any other translation unit because its type does not have linkage`
+
+[10:08:12.000] <yulia>
+when using the lambda.. I understand that it means that there is no definition in the source file where it is used... but i am not too sure how to fix it
+
+[10:08:55.000] <arai>
+can you share the code and the whole output?
+
+[10:09:20.000] <arai>
+or is the code snippet failed to compile?
+
+[10:09:44.000] <yulia>
+this is the full error: `/Users/yuliastartsev/Work/mozilla-central/js/src/frontend/OptionalEmitter.h:62:21: error: function 'js::frontend::OptionalEmitter::emitOptionalJumpTarget<(lambda at /Users/yuliastartsev/Work/mozilla-central/js/src/frontend/BytecodeEmitter.cpp:6955:37)>' is used but not defined in this translation unit, and cannot be defined in any other translation unit because its type does not have linkage
+
+[10:09:44.000] <yulia>
+  MOZ_MUST_USE bool emitOptionalJumpTarget(Callback callback);
+
+[10:09:44.000] <yulia>
+                    ^
+
+[10:09:44.000] <yulia>
+/Users/yuliastartsev/Work/mozilla-central/js/src/frontend/BytecodeEmitter.cpp:6955:14: note: used here
+
+[10:09:44.000] <yulia>
+      if(!oe.emitOptionalJumpTarget([]() {`
+
+[10:09:49.000] <yulia>
+ops
+
+[10:10:00.000] <yulia>
+this should be easier to read https://www.irccloud.com/pastebin/zMIrOoCR/
+
+[10:10:11.000] <arai>
+ah
+
+[10:10:35.000] <arai>
+the template definition should be put into header file either *.h or *-inl.h
+
+[10:10:47.000] <yulia>
+ah
+
+[10:10:54.000] <arai>
+(if you use it from BytecodeEmitter
+
+[10:11:34.000] <arai>
+(the usage inside OptionalEmitter.cpp is fine, but usage from other cpp file doesn't work if the template method's definition is inside cpp file
+
+[10:12:07.000] <yulia>
+i see
+
+[10:12:08.000] <arai>
+if the definition isn't trivial enough, try adding OptionalEmitter-inl.h and move it there
+
+[10:12:44.000] <yulia>
+ok
+
+[10:12:47.000] <yulia>
+inl is inline?
+
+[10:13:28.000] <arai>
+yes
+
+[10:14:12.000] <arai>
+usually it's for inline methods, but I think long template method is also supposed to be put there
+
+[13:10:29.000] <evilpie>
+arai: how did you get the list of includes in https://phabricator.services.mozilla.com/D59684 ?
+
+[13:11:30.000] <arai>
+evilpie: just checked each identifier
+
+[13:12:00.000] <evilpie>
+oh I thought you figured out how to run something like include-what-you-use
+
+[13:12:27.000] <arai>
+I hope there's some tool, but I'm not aware of
+
+[16:08:23.000] <evilpie>
+yulia: Sorry, I forgot where to look, was there a presentation for https://github.com/claudepache/es-legacy-function-reflection ?
+
+[16:09:31.000] <jorendorff>
+I wonder who these folks are talking to and about what https://twitter.com/jasonlaster11/status/1217110852576243718
+
+[16:11:29.000] <arai>
+which part of the spec allows `for (a() in {}) {}` in non-strict mode ?
+
+[16:11:54.000] <arai>
+the call expression of LHS
+
+[16:13:15.000] <arai>
+I'm looking https://tc39.es/ecma262/#sec-for-in-and-for-of-statements-static-semantics-early-errors , but I don't see any, and I also don't find Annex things for that
+
+[16:16:27.000] <arai>
+both SpiderMonkey and V8 accept the code. JSC throws SyntaxError
+
+[16:18:41.000] <jorendorff>
+arai: oh, interesting
+
+[16:18:49.000] <arai>
+looks like it's backward-compat thing
+
+[16:18:54.000] <jorendorff>
+arai: yeah. i only know the history
+
+[16:18:54.000] <arai>
+https://searchfox.org/mozilla-central/rev/9e45d74b956be046e5021a746b0c8912f1c27318/js/src/frontend/Parser.cpp#8868-8871
+
+[16:19:43.000] <jorendorff>
+/me identifies Waldo by the "somewhat" in that comment
+
+[16:19:53.000] <jorendorff>
+it's somewhat characteristic
+
+[16:30:40.000] <jorendorff>
+Is it normal for moz-phab to take 20 minutes to submit 4 patches? What the heck is it doing?
+
+[16:33:34.000] <arai>
+it sounds too long, but it depends on the size of the patch I think
+
+[16:34:03.000] <arai>
+it rebases patches multiple times, so it may take longer if the patch is large
+
+[16:36:05.000] <evilpie>
+what should I do for https://hg.mozilla.org/try/file/f29effe86bb6e17459e16abf2d32e0cdd86e32de/js/src/vm/ToSource.h "error: 'HandleValue' has not been declared"
+
+[16:36:08.000] <evilpie>
+use JS::HandleValue?
+
+[16:37:20.000] <arai>
+yes, TypeDecls.h declares them in JS::
+
+[16:39:40.000] <arai>
+or, use `JS::Handle<JS::Value>` with related headers included
+
+[16:41:46.000] <arai>
+(my understanding is that people are moving away from Rooted* and Handle* shorthand
+
+[16:49:54.000] <evilpie>
+this is so stupid
+
+[16:59:18.000] <jonco>
+confession: fixing finalization groups to not sometimes leak memory at shutdown 
+
+[16:59:18.000] <confession>
+recorded, see https://mrgiggles.github.io/histoire/?user=jonco
+
+[17:04:05.000] <jorendorff>
+tcampbell: we previously discussed maybe emitOp_GetProp, but it turns out emit_GetProp is perfect
+
+[17:04:25.000] <jorendorff>
+as long as it's not emitGetProp, it is clear what's going on
+
+[17:04:57.000] <jorendorff>
+you can see for yourself here https://phabricator.services.mozilla.com/D59806
+
+[17:14:35.000] <tcampbell>
+jorendorff: ++
+
+[17:14:52.000] <tcampbell>
+or +1, or sounds-good-to-me
+
+[17:15:22.000] <jorendorff>
+everyone, i'm going to bitrot the heck out of you with this stack
+
+[17:15:29.000] <jorendorff>
+it's coming, sorry-not-sorry
+
+[17:15:34.000] <jorendorff>
+<3
+
+[17:16:10.000] <mgaudet>
+It's -35c outside right now. 
+
+[17:16:17.000] <mgaudet>
+/me kicks off build to warm up office
+
+[17:16:57.000] <nbp>
+mgaudet: time to compile?
+
+[17:17:15.000] <mgaudet>
+/me nods
+
+[17:17:17.000] <tcampbell>
+jorendorff: did jandem give any feedback one way or the other?
+
+[17:17:48.000] <jorendorff>
+only "Great 👍🏼"
+
+[17:18:04.000] <jorendorff>
+on the emit_* patch
+
+[17:35:51.000] <Waldo>
+hello world
+
+[17:35:59.000] <Waldo>
+mrgiggles: pun
+
+[17:35:59.000] <mrgiggles>
+Waldo: I'm glad I know sign language, it's pretty handy.
+
+[17:36:47.000] <Waldo>
+8/10
+
+[17:41:54.000] <Waldo>
+/me mutters
+
+[17:41:59.000] <Waldo>
+this stupid patch is so fugly
+
+[17:49:58.000] <arai>
+confession: partially reviewed bug 1566143
+
+[17:49:59.000] <confession>
+recorded, see https://mrgiggles.github.io/histoire/?user=arai
+
+[17:50:01.000] <firebot>
+https://bugzil.la/1566143 — ASSIGNED, ystartsev⊙mc — Implement the Optional Chaining operator (?.) proposal
+
+[18:50:44.000] <arai>
+jorendorff: do you have time to review https://phabricator.services.mozilla.com/D59617 ?  it's only +3 lines of code
+
+[18:52:01.000] <jorendorff>
+arai: done
+
+[18:52:06.000] <arai>
+thanks!
+
+[18:52:06.000] <iain>
+Computed goto: threat or menace?
+
+[18:52:45.000] <iain>
+Context: the V8 regexp interpreter has a bunch of code guarded by #ifdef V8_USE_COMPUTED_GOTO
+
+[18:53:59.000] <iain>
+It looks like we use one computed goto in Interpreter.cpp (https://searchfox.org/mozilla-central/source/js/src/vm/Interpreter.cpp#1670), but it's just guarded by an arbitrary list of compilers
+
+[18:55:58.000] <Waldo>
+evilpie: so about toSource
+
+[18:56:15.000] <Waldo>
+evilpie: it has recently come to my attention that bigints toSource to just their number values, which is...confusing
+
+[18:57:06.000] <Waldo>
+evilpie: do you think it makes sense to just add an |enum class AddSuffix { Yes, No };| to all the bigint toString functions, or rather to just append the 'n' manually to the toString result in the few places that want toSource?
+
+[18:57:57.000] <Waldo>
+evilpie: adding inside bigint code is maybe cleaner, but then you have cases like |if (x->isZero()) { return cx->staticStrings().getInt(0); }| that would have to be gunked up by having bigint stringify code handle it natively
+
+[19:08:25.000] <jorendorff>
+I agree that at least the shell should add an `n` suffix
+
+[19:10:02.000] <jorendorff>
+Waldo: note that the Console does show you an n suffix 
+
+[19:10:06.000] <nbp>
+iain: threat (en) or menace (fr)? Let me choose the French one :P
+
+[19:11:11.000] <Waldo>
+jorendorff: who uses the console, really
+
+[19:11:15.000] <Waldo>
+jorendorff: shell4lyf
+
+[19:12:23.000] <jorendorff>
+indeed
+
+[19:39:44.000] <evilpie>
+Waldo: jorendorff: I would just add some extra handling directly to ValueToSource
+
+[19:39:57.000] <Waldo>
+yeah, I convinced myself of that mostly
+
+[19:40:05.000] <Waldo>
+https://treeherder.mozilla.org/#/jobs?repo=try&revision=193413b3e06ec544bbc36c40c8b4e666841da2ec&selectedJob=284887716 churns away
+
+[19:40:07.000] <evilpie>
+my future plan is to remove all remaining ToSource methods to ToSource.cpp anyway
+
+[19:40:17.000] <Waldo>
+nice
+
+[19:41:07.000] <evilpie>
+we can also finally remove that stupid void0 and replace it with undefined
+
+[19:44:36.000] <Waldo>
+:-)
+
+[19:50:01.000] <jorendorff>
+evilpie++
+
+[19:52:10.000] <evilpie>
+Waldo: btw you should rebase on top of 1606084
+
+[19:52:23.000] <Waldo>
+mm
+
+[19:52:30.000] <Waldo>
+I should also eat lunch
+
+[19:52:41.000] <Waldo>
+which would lead to more mm
+
+[19:53:21.000] <jorendorff>
+mmmm
+
+[20:58:28.000] <jorendorff>
+tcampbell: Do you have the bandwidth for an out-of-band review? my s/JSOP_/JSOp::/g stack breaks no-computed-goto compilers and I really want to land it before it bitrots more
+
+[21:06:47.000] <jorendorff>
+I'm going to assume that means yes.
+
+[21:10:44.000] <tcampbell>
+If you are serious about computed goto, then I'm gonna redirect you to Iain who stepped in that mess today already
+
+[21:14:24.000] <jorendorff>
+iain: Do you have a few minutes for an out-of-band review? Bug 1608509 got partially backed out, and I really want to land this bit before it bitrots more
+
+[21:14:26.000] <firebot>
+https://bugzil.la/1608509 — ASSIGNED, jorendorff⊙mc — Switch from JSOP_* to JSOp::*
+
+[21:17:54.000] <evilpie>
+weird fact I learned yesterday: the webext team uses uneval instead of JSON.stringify in a few places for performance!
+
+[21:18:51.000] <Waldo>
+/me eyes the webext team beadily
+
+[21:34:30.000] <tcampbell>
+https://www.irccloud.com/pastebin/mnD8jMw7/
+
+[21:34:34.000] <tcampbell>
+how does that add up?
+
+[21:35:07.000] <tcampbell>
+are "exotic objects" not "objects" for the purpose of point 1?
+
+[21:43:13.000] <Waldo>
+tcampbell: the middle point is basically just talking about functions defined by writing out a definition in script (and that are not arrow functions)
+
+[21:43:32.000] <Waldo>
+tcampbell: that whole section dates back to like ES1 or something and probably has not really been touched meaningfully in forever
+
+[21:43:43.000] <Waldo>
+tcampbell: also I think that section is informative, not normative
+
+[21:45:48.000] <jorendorff>
+evilpie: for performance!!
+
+[21:45:51.000] <jorendorff>
+amazing
+
+[21:50:05.000] <iain>
+jorendorff: Sorry, was away from my computer arguing with Kannan about black holes
+
+[21:50:11.000] <iain>
+jorendorff: I will take a look
+
+[21:50:59.000] <jorendorff>
+iain: Thanks.
+
+[21:53:57.000] <iain>
+jorendorff: Stamped!
+
+[21:54:03.000] <jorendorff>
+woohoo! thanks
+
+[22:38:56.000] <John-Galt>
+Don't ask me. I'm not the one who made JSON.stringify way slower than uneval
+
+[22:54:44.000] <tcampbell>
+stringify seems overly complex
+
+[22:57:09.000] <tcampbell>
+and it throws in a bunch of property lookups for toJSON?
+
+[23:01:01.000] <John-Galt>
+I imagine the toJSON lookups don't help, yeah. I never profiled it. I was too busy trying to fight enough performance fires fast enough for Screenshots to land without regressions.
+
+[23:03:26.000] <tcampbell>
+John-Galt: bgrins was asking on slack if you still had your script to change Cu.import to ChromeUtils.import and if you knew why there were still stragglers
+
+[23:05:32.000] <John-Galt>
+tcampbell: I do. The only stragglers were in strings in python files and such, and in weird devtools and test code that couldn't use ChromeUtils
+
+[23:05:54.000] <John-Galt>
+Which the scripts won't help with
+
+
+2020-01-15
+[04:37:31.000] <mrgiggles>
+tool bustage fixed: Bug 1584075 - ImportError: No module named which
+
+[04:37:32.000] <firebot>
+https://bugzil.la/1584075 — NEW, nobody⊙mo — ImportError: No module named which
+
+[09:50:04.000] <arai>
+can JS debugger hook into a function call and inspect `this` value, even if the callee isn't callable?
+
+[09:52:39.000] <arai>
+it's related to optional chaining proposal.  for `(a.?b)()`, if a is undefined, it tries to call undefined
+
+[09:52:57.000] <arai>
+and wondering if we can optimize away the handling of `this` value for this case
+
+[09:55:01.000] <arai>
+so far I think it cannot  https://searchfox.org/mozilla-central/rev/9b4b41b95cbcda63f565bdc24411e15248f91d83/js/src/vm/Interpreter.cpp#504-506  , but I might be missing some other case
+
+[09:58:34.000] <arai>
+err, nvm.  this value should be `undefined` for this case and no need to worry about
+
+[10:44:23.000] <allstarschh>
+jonco: ping
+
+[10:45:17.000] <jonco>
+allstarschh: hey
+
+[10:45:37.000] <allstarschh>
+jonco: morning, I have a question regarding to weakref
+
+[10:45:51.000] <allstarschh>
+jonco: so I try to write a mochitest for weakref
+
+[10:47:01.000] <allstarschh>
+jonco: and I applied the patch from bug 1593698
+
+[10:47:02.000] <firebot>
+https://bugzil.la/1593698 — ASSIGNED, jcoppeard⊙mc — Add a preference to enable weak references in the browser
+
+[10:48:01.000] <allstarschh>
+jonco: also, I call ClearKeptObjects in void CycleCollectedJSContext::AfterProcessMicrotasks
+
+[10:48:32.000] <allstarschh>
+jonco: and in the test,  when setTimeout() calls, it will call ClearKeptObjects
+
+[10:49:10.000] <allstarschh>
+jonco: but i found I have to call SpecialPowers.DOMWindowUtils.garbageCollect explicitly to clear the target
+
+[10:49:28.000] <allstarschh>
+jonco: otherwise in the setTimeout callback, weakRef.deref() will still return the target
+
+[10:49:51.000] <jonco>
+yes, the target only gets cleared after it has been GCed
+
+[10:49:59.000] <jonco>
+typically you don't know when that is going to happen
+
+[10:50:13.000] <jonco>
+(but we can call SpecialPowers.DOMWindowUtils.garbageCollect in tests to force it)
+
+[10:50:59.000] <nox>
+https://searchfox.org/mozilla-central/source/js/rust/etc/wrapper.hpp#36 How can this be correct, given that means that many Rooted<T> on the Rust side ends up with a different layout than on the C++ side?
+
+[10:51:21.000] <nox>
+Specifically, for all Ts where C++ uses DispatchWrapper<T> in Rooted<T>.
+
+[10:52:04.000] <allstarschh>
+jonco: okay, I see, thanks
+
+[10:52:21.000] <jonco>
+cool
+
+[10:52:34.000] <jonco>
+nox: yes, that doesn't seem right
+
+[10:52:42.000] <jonco>
+nox: are any such types used from rust?
+
+[10:53:33.000] <nox>
+jonco: Rooted<T> directly I don't know, but there are also many others Auto* things that use it, and I can't know for sure whether we use them or not.
+
+[10:58:21.000] <jonco>
+nox: well I'll file a bug
+
+[10:58:27.000] <jonco>
+I don't really know how to fix this though
+
+[10:59:06.000] <nox>
+jonco: Note that we don't use this file at all nor any of the js/rust files in our own Servo stuff btw.
+
+[11:00:27.000] <nox>
+My current problem for our SpiderMonkey problem is that bindgen chokes completely on StackGCVector, AFAIK.
+
+[11:03:03.000] <jonco>
+nox: filed bug 1609385
+
+[11:03:04.000] <firebot>
+https://bugzil.la/1609385 — NEW, nobody⊙mo — Rust replacement type for JS::detail::MaybeWrapped<T> doesn't work if T is not a GC thing pointer
+
+[11:03:13.000] <nox>
+Cool
+
+[11:10:34.000] <nox>
+jonco: So does that mean that Rooted<*mut JSString> for example doesn't use DispatchWrapped?
+
+[11:16:08.000] <nox>
+What about Rooted<JSObject*>? Is that supposed to use MaybeWrapped<T>?
+
+[11:16:23.000] <nox>
+Asking because that's used in ForOfIterator and we definitely use that.
+
+[11:20:35.000] <nox>
+jonco: Is there any doc somewhere about what is a GC thing pointer and what's not? Following through the various headers through template instantiations and macro tricks is not really easy.
+
+[11:25:29.000] <arai>
+jorendorff: what's the difference between Pass and PostfixPass in practice?  is there any good documentation that I can look into to understand?
+
+[11:26:46.000] <jonco>
+nox: yes JSObject* is fine
+
+[11:27:18.000] <nox>
+jonco: Do you have an example of what's not fine, and where is the definition in the code that says that JSObject* is fine so I understand where that's done?
+
+[11:28:16.000] <arai>
+(given there's also Monoid mentioned (that I don't understand much), it looks like some math things that needs some amount of time to understand for me
+
+[11:28:29.000] <jonco>
+nox: …looking...
+
+[11:28:34.000] <nox>
+Thanks!
+
+[11:35:28.000] <arai>
+jorendorff: now I'm trying to understand https://github.com/mozilla-spidermonkey/jsparagus/blob/master/rust/emitter/src/lower/scope.rs
+
+[11:36:53.000] <jonco>
+nox: well the definitions are all pretty involved
+
+[11:36:56.000] <jonco>
+Public GC thing types are defined by JS_FOR_EACH_TRACEKIND here: https://searchfox.org/mozilla-central/source/js/public/TraceKind.h#95
+
+[11:37:06.000] <jonco>
+We set up the MapTypeToTraceKind template to map types to TraceKind enum values
+
+[11:37:35.000] <nox>
+Ok
+
+[11:37:44.000] <jonco>
+And then MapTypeToRootKind is used to map this to a root kind, for which there is one for each public GC type and a generic 'Traceable' which is used for everything else
+
+[11:38:29.000] <jonco>
+MaybeWrapped checks the root kind to select either DispatchWrapper<T> for Traceable roots, or just T for everything else
+
+[11:39:25.000] <jonco>
+non-GC things that get put in Rooted and use DispatchWrapper are things like GCVector and other containers
+
+[11:40:11.000] <jonco>
+also some special cases like Realm* is opted-in to this here: https://searchfox.org/mozilla-central/source/js/public/TraceKind.h#177
+
+[12:19:45.000] <arai>
+uh, looks like early error handling gets lost while the repository move?
+
+[12:22:34.000] <jorendorff>
+arai: no, Ashley understood it but I don't
+
+[12:22:42.000] <jorendorff>
+(no there isn't any good documentation)
+
+[12:23:02.000] <arai>
+I see.  so far will try to understand from the code
+
+[12:24:03.000] <arai>
+err, I haven't opened PR for the early error handling
+
+[12:25:54.000] <jorendorff>
+arai: I have two PRs r?you. They should be quick reviews.
+
+[12:26:37.000] <arai>
+63 and 66 ?  if so, I've stamped them
+
+[12:26:41.000] <jorendorff>
+oh, thanks
+
+[12:26:53.000] <jorendorff>
+arai: sorry, I should have looked
+
+[12:27:01.000] <jorendorff>
+I mean: i looked but only saw that the PRs are open
+
+[12:40:36.000] <jorendorff>
+arai: I filed this. https://github.com/mozilla-spidermonkey/jsparagus/milestone/1
+
+[12:40:43.000] <jorendorff>
+arai: I'm working on #67. Would you mind taking one of these? Maybe we can get the tests passing today
+
+[12:41:39.000] <arai>
+I'll take 35
+
+[12:49:33.000] <arai>
+I'll open PR for duplicate binding early error handling (given I almost done writing the comment), but feel free to leave it to later.  will start working on the above shortly
+
+[13:00:54.000] <arai>
+have we collected telemetry for assignment to call `f() = 1`, `for (a() in {}) {}` etc?  or it's already known that there's still such code?
+
+[13:27:29.000] <arai>
+done 35
+
+[13:27:49.000] <arai>
+will take 68
+
+[14:16:17.000] <arai>
+68 is ready
+
+[14:16:28.000] <arai>
+will take 70
+
+[14:23:00.000] <arai>
+jorendorff: can you add me as collaborator of mozilla-spidermonkey/jsparagus so that I think I can assign issue to myself ?
+
+[14:23:31.000] <arai>
+looks like being in the organization isn't sufficient to modify that field
+
+[14:23:36.000] <nbp>
+jorendorff: This is not the JS test suite, there is much more to be fixed than these 4 issues.
+
+[14:24:01.000] <nbp>
+arai: let me look if I can.
+
+[14:24:13.000] <arai>
+nbp: thanks!
+
+[14:26:13.000] <arai>
+and done 70
+
+[14:26:22.000] <nbp>
+arai: you are already part of mozilla-spidermonkey https://github.com/orgs/mozilla-spidermonkey/people
+
+[14:26:45.000] <arai>
+nbp: yeah, but still I cannot modify assignee field of issues there
+
+[14:27:03.000] <arai>
+so I thought I have to be a collaborator of the project
+
+[14:27:26.000] <arai>
+(I don't know much about github's permission things :P
+
+[14:28:11.000] <jorendorff>
+arai: done
+
+[14:28:11.000] <nbp>
+(ok, I can, but I am lost in github UI)
+
+[14:28:27.000] <jorendorff>
+arai: I had no idea you were not already added. I'm sorry.
+
+[14:28:34.000] <jorendorff>
+nbp: I'm sure there are more bugs but those are the ones I know about so far
+
+[14:28:37.000] <arai>
+thanks :D
+
+[14:28:48.000] <jorendorff>
+nbp: this isn't for full parity, this is just to make the test suite pass *with fallback*
+
+[14:29:01.000] <nbp>
+jorendorff: this is for passing the JS test suite, there is the Return / Yield / Await issue.
+
+[15:29:21.000] <tcampbell>
+jonco: https://perfht.ml/2uRz1Qq
+
+[15:31:31.000] <tcampbell>
+jonco: same microbench in fennec https://perfht.ml/381e9V8
+
+[15:49:40.000] <jonco>
+tcampbell: do you know which hardware these profiles were made on?
+
+[15:52:27.000] <jonco>
+as I guess you saw, most of the time is spent in memset in the helper thread
+
+[15:52:48.000] <jonco>
+the main thread is waiting because the high allocation rate triggered a synchronous GC
+
+[15:52:59.000] <iain>
+jonco: tcampbell says "pixel 2"
+
+[15:53:14.000] <jonco>
+iain: thanks
+
+[15:53:20.000] <jonco>
+so this is aarch64 right?
+
+[15:53:39.000] <iain>
+Yes
+
+[16:04:07.000] <tcampbell>
+I'm still a little confused why synchronous GC still needs helper threads
+
+[16:04:28.000] <tcampbell>
+Also, I should clarify that fennec does the same, so this isn't a regression
+
+[16:05:54.000] <jonco>
+tcampbell: the code is common to both kinds of GCs
+
+[16:06:05.000] <tcampbell>
+In the fennec case, the work hops between different threads and probably processors
+
+[16:07:22.000] <jonco>
+this is unlikely to be a significant impact
+
+[16:08:24.000] <jonco>
+anyway, fenix does seem to be doing more of it
+
+[16:08:46.000] <jonco>
+it's hard to tell because the fennec profile doesn't show the memory change
+
+[16:14:13.000] <tcampbell>
+the microbenchmark was using ABOs without nursery support so it is also kind of funny
+
+[16:14:49.000] <tcampbell>
+ArrayObject with elements is probably a better test
+
+[16:17:58.000] <jonco>
+tcampbell: it's worth saying that bug 1424934 which landed last week may have adversely affected marking performance on android; that doesn't show up in these profiles though
+
+[16:18:00.000] <firebot>
+https://bugzil.la/1424934 — FIXED, jcoppeard⊙mc — Investigate using one byte per cell for marking information
+
+[16:19:20.000] <tcampbell>
+hmm.. jemalloc does hold the lock while poisoning =\
+
+[16:30:39.000] <jonco>
+dissapointing…
+
+[16:47:10.000] <jonco>
+sfink: bug https://bugzilla.mozilla.org/show_bug.cgi?id=1608097
+
+[16:47:11.000] <firebot>
+Bug 1608097 — NEW, nobody⊙mo — Perma [tier2] dom/canvas/test/webgl-conf/generated/test_2_conformance2__misc__uninitialized-test-2.h
+
+[16:51:05.000] <mgaudet>
+So, I have  hypothesis as to how I can deal with the variant array speed issue; what I'm less sure of is how to benchmark it. Do we have a parse-time benchmark already built for Visage @nbp / @jorendorff? 
+
+[16:51:30.000] <jorendorff>
+yyyeah, nbp has something
+
+[16:51:33.000] <nbp>
+mgaudet: we do.
+
+[16:52:16.000] <Waldo>
+bwhahahahaha suck
+
+[16:52:19.000] <nbp>
+mgaudet: You will have to build the JS shell from https://github.com/mozilla-spidermonkey/rust-frontend
+
+[16:52:46.000] <nbp>
+mgaudet: in this JS shell, the evaluate function is capable of parsing both ways.
+
+[16:53:02.000] <nbp>
+mgaudet: either with the current or with Visage parser.
+
+[16:53:31.000] <nbp>
+mgaudet: (don't forget to build an HIGHLY optimized build to get the Rust code optimized)
+
+[16:53:40.000] <Waldo>
+evilpie: "vm/ToSource.h" I'm about 95% confident does not compile on its own because it never (even indirectly) #includes "js/Value.h", and if you don't #include that JS::Handle<JS::Value> is going to not compile, I think
+
+[16:54:11.000] <evilpie>
+Not unlikely
+
+[16:54:15.000] <Waldo>
+(because Handle<Value> has a specialization, and if you have a declaration that uses the type before its specialization you will have a bad time)
+
+[16:54:23.000] <mgaudet>
+nbp: That would help me time visage vs current parser; I'm interested in measuring current parser vs current parser+patch
+
+[16:54:55.000] <mgaudet>
+nbp: is there extra timing in the rust-frontend fork? 
+
+[16:55:02.000] <nbp>
+mgaudet: ok, then you will need a few of the patches …
+
+[16:55:19.000] <nbp>
+mgaudet: there is extra builtins to navigate directories.
+
+[16:56:16.000] <nbp>
+mgaudet: and these are used to iterate over the RealJS file that Yoric extracted.
+
+[16:57:40.000] <allstarschh>
+sfink, jonco: https://bugzilla.mozilla.org/show_bug.cgi?id=1603330
+
+[16:57:41.000] <firebot>
+Bug 1603330 — NEW, allstars.chh⊙gc — WeakRef.deref() makes the target being kept even ClearKeptObjects() is called
+
+[16:58:01.000] <allstarschh>
+sfink, jonco: https://searchfox.org/mozilla-central/source/js/src/jit/BaselineIC.cpp#2909
+
+[16:59:02.000] <nbp>
+mgaudet: https://github.com/nbp/rust-frontend/commits/jsparagus-cmp the last patch.
+
+[16:59:05.000] <nbp>
+and …
+
+[17:00:28.000] <nbp>
+mgaudet: https://github.com/nbp/real-js-samples/blob/compare-eval/20190416.js (this file is used to run the real-js-samples with a JS shell)
+
+[17:01:15.000] <nbp>
+mgaudet: Thus you can build the 2 shell that you want to compare, with this extra builtin (that I should push to central) and check how much it takes on the JS files extracted from the web.
+
+[17:01:18.000] <mgaudet>
+nbp: amazing. Looks perfect. 
+
+[17:01:27.000] <mgaudet>
+nbp: thanks so much! 
+
+[17:01:39.000] <sfink>
+allstarschh: https://bugzilla.mozilla.org/show_bug.cgi?id=1603330#c3
+
+[17:38:20.000] <mgaudet>
+nbp: that parse() function dumps the parse tree to stdout; when you were using it for benchmarking did you have another patch that disabled it, or were you just piping it to /dev/null? 
+
+[17:39:01.000] <arai>
+parse dumps tree only on debug build
+
+[17:39:05.000] <nbp>
+mgaudet: hum … I do not recall seeing it printing to stdout :/
+
+[17:39:17.000] <mgaudet>
+arai nailed it; was testing with a debug build
+
+[17:39:19.000] <mgaudet>
+thanks! 
+
+[17:39:28.000] <jorendorff>
+Waldo: Do you have any idea why we have mozilla::UniquePtr, i.e. why we can't just use std::unique_ptr?
+
+[17:39:38.000] <mgaudet>
+(Just wanted to make sure patch was good :D ) 
+
+[17:39:50.000] <Waldo>
+jorendorff: originally, because we didn't have good enough STLs to depend on
+
+[17:40:01.000] <jorendorff>
+well, yes
+
+[17:40:07.000] <Waldo>
+jorendorff: now, I would say largely because ours uses our assertion macros, plays well with crashing, etc.
+
+[17:40:26.000] <jorendorff>
+plays well with crashing?
+
+[17:40:41.000] <Waldo>
+uses MOZ_CRASH so you have predictable crashing functionality
+
+[17:41:34.000] <jorendorff>
+hmm
+
+[17:41:40.000] <jorendorff>
+it's still UB in release mode though
+
+[17:41:46.000] <jorendorff>
+and there's only one MOZ_ASSERT in the file
+
+[17:52:52.000] <Waldo>
+do also remember that js::UniquePtr uses a not-the-default template argument so has reason to exist even if mozilla::UniquePtr debatably does not
+
+[17:53:13.000] <Waldo>
+tho js::UniquePtr could be a template alias of std::unique_ptr, as to that concern
+
+[17:56:19.000] <mgaudet>
+(Perhaps of interest to whomever is investigating the CountCodePoints 'regression': I can see the issue in a profile of the parsing test that nbp posted above; 2.64% spent in CountCodePoints -- Can't seem to figure out who the callers are tho) 
+
+[17:57:03.000] <nbp>
+^ perf output can be uploaded to profiler.firefox.com
+
+[18:10:57.000] <tcampbell>
+Bug 1609478
+
+[18:10:59.000] <firebot>
+https://bugzil.la/1609478 — NEW, rjesup⊙jo — Avoid doing large memsets to poison values (or to 0, etc) under the memory lock
+
+[19:15:37.000] <jesup>
+mgaudet: (who isn't here?) perf record -g -F 999; perf script -F +pid,-cpu >/tmp/file.perf; from https://profiler.firefox.com load file /tmp/file.perf   (IIRC, from memory)
+
+[19:17:11.000] <jesup>
+https://profiler.firefox.com/docs/#/./guide-perf-profiling (I think due to changes in perf I needed to add the -cpu option to perf script)
+
+[19:20:43.000] <nbp>
+I will forward to slack ;)
+
+[21:21:24.000] <arai>
+jorendorff: can I take numeric separator? (74)
+
+[21:58:23.000] <arai>
+SpiderMonkey accepts `0._2` while it shouldn't I think?  https://tc39.es/proposal-numeric-separator/#sec-literals-numeric-literals
+
+[21:58:41.000] <arai>
+or maybe I'm looking obsolete document?
+
+[21:59:26.000] <arai>
+V8 throws
+
+[22:17:02.000] <Waldo>
+I feel reasonably sure 0._2 ought not parse, but I would need to double-check before I staked my life on it
+
+[22:17:24.000] <Waldo>
+my memory was separators could only separate actual digits and nothing else
+
+[22:18:07.000] <arai>
+if the doc above is up to date, it only allows at most single separator between digits
+
+[22:18:23.000] <arai>
+confession: filed bug 1609547
+
+[22:18:23.000] <confession>
+recorded, see https://mrgiggles.github.io/histoire/?user=arai
+
+[22:18:24.000] <firebot>
+https://bugzil.la/1609547 — ASSIGNED, arai.unmht⊙gc — Underscore after decimal point is wrongly treated as numeric separtor
+
+[22:26:53.000] <Waldo>
+and the fickle finger of fate points at...me :-)
+
+[22:29:22.000] <arai>
+thanks in advance :)
+
+[22:29:58.000] <Waldo>
+https://twitter.com/sayrer/status/19304989209
+
+[22:30:05.000] <Waldo>
+/me still needs to find a replacement for that
+
+[22:31:16.000] <Waldo>
+have numeric separators really not yet been integrated into the main spec?  I thought that happened ages ago, but https://tc39.es/proposal-numeric-separator/ has stuff that https://tc39.es/ecma262/#prod-NumericLiteral just does not
+
+[22:32:18.000] <arai>
+https://github.com/tc39/proposals says it's stage 3
+
+
+2020-01-16
+[10:14:09.000] <evilpie>
+what a day :/
+
+[10:16:04.000] <bbouvier>
+yeah :/
+
+[10:20:06.000] <pbone>
+Hope everyone's safe, hope those in France & UK don't have to wait too long.
+
+[10:20:17.000] <pbone>
+err, that the wait isn't too agonising.
+
+[10:31:39.000] <yulia>
+:( what a day 
+
+[10:39:32.000] <jandem>
+yeah, this sucks
+
+[11:08:41.000] <Yoric>
+pbone: Well, it is :)
+
+[11:08:48.000] <Yoric>
+(agonizing, that is)
+
+[11:09:11.000] <Yoric>
+On the other hand, it's not my first such wait at Mozilla...
+
+[11:09:26.000] <Yoric>
+So I'm trying to keep zen about it :)
+
+[11:12:08.000] <pbone>
+If you manage even a little bit of zen then that'd be completely amazing and probably more than I could do.
+
+[11:12:19.000] <pbone>
+Take care.
+
+[14:37:06.000] <jonco>
+allstarschh: is there anything to do for bug 1609636?
+
+[14:37:07.000] <firebot>
+https://bugzil.la/1609636 — ASSIGNED, allstars.chh⊙gc — Support JS WeakRef in browser
+
+[14:38:45.000] <allstarschh>
+jonco: I have to call ClearKeptObjects in CycleCollectedJSContext::AfterProcessMicrotasks
+
+[14:38:51.000] <jonco>
+allstarschh: oh right, yes
+
+[14:38:56.000] <allstarschh>
+jonco: and adding some mochitests,
+
+[14:38:58.000] <jonco>
+yep
+
+[14:39:18.000] <allstarschh>
+jonco: I just submitted a try, if it's green I'd send r? to you
+
+[14:39:22.000] <jonco>
+cool!
+
+[15:52:36.000] <jorendorff>
+ugh
+
+[16:48:17.000] <tcampbell>
+confession: slow day..
+
+[16:48:17.000] <confession>
+recorded, see https://mrgiggles.github.io/histoire/?user=tcampbell
+
+[16:58:56.000] <Waldo>
+hello world from MIT
+
+[16:59:59.000] <tcampbell>
+/me waves
+
+[17:00:05.000] <mgaudet>
+confession: Took a break from other things to do a quick mini-exploration of Bug 1609487; unfortunately the easy knob isn't available so will probably stop here for now. 
+
+[17:00:05.000] <confession>
+recorded, see https://mrgiggles.github.io/histoire/?user=mgaudet
+
+[17:00:07.000] <firebot>
+https://bugzil.la/1609487 — NEW, nobody⊙mo — FunctionTree vector growBy is taking almost 1% of profile time in Parse microbenchmark
+
+[17:00:27.000] <nbp>
+Waldo: hello MIT from World
+
+[17:29:02.000] <yulia>
+hm... im having difficulty building central
+
+[17:29:11.000] <yulia>
+I think some folks had similar issues recently?
+
+[17:30:01.000] <Waldo>
+mgaudet: can't the FunctionTree vector type be defined outside of FunctionTree?  sure, it's less info-hiding, but it should work fine, no?
+
+[17:31:33.000] <mgaudet>
+Waldo: but (away from computer right now) I still can’t have that as a member of FunctionTree, right?
+
+[17:32:10.000] <Waldo>
+mgaudet: probably not; doesn't seem like an absolute requirement that it live in there, tho, just maybe more awkward
+
+[17:32:58.000] <mgaudet>
+Waldo: oh there are definite workarounds. Was looking for a two character win, but looks like that’s off the table.
+
+[18:14:10.000] <Waldo>
+jorendorff: how does the idea of "let's have a sort of promise resolution behavior that just directly resolves with the provided value and does not try to access .then on the value" sound to you?  I'm staring at the big note by https://streams.spec.whatwg.org/#readable-stream-create-read-result and wondering if we can't have a way to skip bad rigmarole for internal cases such as pipeTo
+
+[18:15:09.000] <Waldo>
+jorendorff: we have PROMISE_FLAG_DEFAULT_RESOLVING_FUNCTIONS already, seems like it would be fairly simple to add a different flag to just directly pass along the resolve-value
+
+[18:40:57.000] <arai>
+confession: testing bug 1507375 patch
+
+[18:40:57.000] <confession>
+recorded, see https://mrgiggles.github.io/histoire/?user=arai
+
+[18:40:58.000] <firebot>
+https://bugzil.la/1507375 — ASSIGNED, arai.unmht⊙gc — Can we drop window.open's feature parameter which controls UI parts visibility?
+
+[21:37:31.000] <mrgiggles>
+new tool bustage: Bug 1609785 - Unable to run ./mach bootstrap on brand new Windows install - expected unicode for dictionary value @ data[u'env'][u'MOZ_SCM_LEVEL']
+
+[21:37:32.000] <firebot>
+https://bugzil.la/1609785 — NEW, nobody⊙mo — Unable to run ./mach bootstrap on brand new Windows install - expected unicode for dictionary value 
+
+[23:07:31.000] <mrgiggles>
+tool bustage fixed: Bug 1584075 - ImportError: No module named which
+
+[23:07:32.000] <firebot>
+https://bugzil.la/1584075 — NEW, nobody⊙mo — ImportError: No module named which
+
+[23:28:58.000] <sfink>
+er, that was not fixed. Hm...
+
+[23:52:59.000] <sfink>
+mrgiggles: reload treewatch
+
+[23:52:59.000] <mrgiggles>
+reloading treewatch
+
+[23:52:59.000] <mrgiggles>
+sfink: reloaded plugins.treewatch
+
+
+2020-01-17
+[00:08:22.000] <mgaudet>
+confession: trying to be ambitious without making totally unreviewable mega patches. Working on getting a clear story for bytecode emitter not having a script
+
+[00:08:22.000] <confession>
+recorded, see https://mrgiggles.github.io/histoire/?user=mgaudet
+
+[00:09:12.000] <sfink>
+confession: discovered that my double- and triple-checked logic for detecting changed in `mach busted` output is, in fact, fine. It was just displaying the wrong thing at the end. :-(
+
+[00:09:12.000] <confession>
+recorded, see https://mrgiggles.github.io/histoire/?user=sfink
+
+[08:42:49.000] <wingo>
+moin
+
+[08:43:10.000] <wingo>
+jandem: hey i was poking around and had a question -- why is the RHS of this comparison 2 and not 1 ? https://searchfox.org/mozilla-central/source/js/src/jit/InstructionReordering.cpp#131
+
+[08:50:58.000] <jandem>
+wingo: hm yeah that's weird, there's a similar check in the loop after it
+
+[08:53:11.000] <jandem>
+wingo: I wonder if it was a perf tweak but the comment wasn't updated... Can you file a bug?
+
+[08:53:55.000] <wingo>
+sure
+
+[09:15:55.000] <wingo>
+https://bugzilla.mozilla.org/show_bug.cgi?id=1609876
+
+[09:16:04.000] <firebot>
+Bug 1609876 — NEW, nobody⊙mo — Instruction reordering fails to hoist some final uses
+
+[09:16:14.000] <wingo>
+is an interesting situation, the patch that was applied wasn't the one that was reviewed
+
+[09:26:49.000] <jandem>
+good find
+
+[09:30:18.000] <yulia>
+i am stuck with building central. I am not sure where to look for this error
+
+[09:30:22.000] <wingo>
+are safepoints O(n) in number of variables saved, or do they just encode the difference to previous safepoints?
+
+[09:30:33.000] <yulia>
+https://www.irccloud.com/pastebin/ihGv75er/error
+
+[09:30:56.000] <yulia>
+i tried reconfiguring my build, removing my build directly and building from scratch
+
+[09:31:15.000] <yulia>
+but i think the bigger issue is that i can't find where the actual error is, has anyone else seen this? are there trouble shooting things I can try?
+
+[09:31:38.000] <yulia>
+i see a number of warnings for rust, but they don't look concerning
+
+[09:32:27.000] <yulia>
+... hm trying something else now
+
+[09:55:18.000] <arai>
+the pastebin doesn't seem to contain the actual error
+
+[10:00:42.000] <arai>
+if it fails again, can you pastebin the last 100 lines of the output?
+
+[10:47:07.000] <yulia>
+arai: it looks like there was some issue with running it with make -j 4? it seems to work with just make
+
+[10:49:16.000] <yulia>
+im not sure what happened, but now its working fine 😓
+
+[13:27:30.000] <yulia>
+thanks arai for all the help
+
+[13:27:43.000] <yulia>
+i wonder if we can set up the irc bridge for matrix?
+
+[16:36:34.000] <evilpie>
+interesting https://hg.mozilla.org/integration/autoland/rev/a2397242d42f34a1c889a4d065fc450681441e7e#l1.16
+
+[17:11:50.000] <mgaudet>
+confession: Turns out I was measuring BCE the whole time, but BCE is appreciably faster than I had expected, and so was way lower in the profiles than I figured. 
+
+[17:11:50.000] <confession>
+recorded, see https://mrgiggles.github.io/histoire/?user=mgaudet
+
+[17:12:35.000] <nbp>
+mgaudet: I have telemetry which reports BCE in the wild.
+
+[17:13:19.000] <nbp>
+mgaudet: https://telemetry.mozilla.org/new-pipeline/dist.html#!cumulative=0&end_date=2020-01-15&include_spill=0&keys=__none__!__none__!__none__&max_channel_version=nightly%252F74&measure=DOM_SCRIPT_LOAD_EMIT_TIME_PERCENT&min_channel_version=null&processType=*&product=Firefox&sanitize=1&sort_by_value=0&sort_keys=submissions&start_date=2020-01-06&table=0&trim=1&use_submission_date=0
+
+[17:13:42.000] <mgaudet>
+nbp: I was just following up on ted's verbal report that the variant work in the GCthingList I did was showing up in profiles. While I'm sure that's true, in a concentrated compilation microbenchmark I'm only seeing 0.28% of time related to the variant, and 1.4% of time in GCThingList::finish 
+
+[17:13:46.000] <nbp>
+mgaudet: This is the per-cent of time taken to emit the bytecode.
+
+[17:14:08.000] <mgaudet>
+effectively, I consider it not worth changing right now based on these measurements
+
+[17:14:59.000] <mgaudet>
+Ok, my measurements are in the middle of that histogram; BytecodeEmitter::emitScript and children taking ~11% 
+
+[17:15:22.000] <mgaudet>
+so, lower than the worst case scenarios you're seeing in that telemetry, but not wildly out of step with it
+
+[17:15:36.000] <nbp>
+the median is roughtly at 13.72%
+
+[17:16:31.000] <nbp>
+however, this might be biased by the parsing strategy, which is to do syntax parsing, and only full parsing of the top-level.
+
+
+2020-01-18
+[00:00:06.000] <mgaudet>
+confession: While chasing deferred JSScript decided best to rip out eager allocation mode first to make reasoning clear. Patches in prep, hopefully up for review by monday. 
+
+[00:00:06.000] <confession>
+recorded, see https://mrgiggles.github.io/histoire/?user=mgaudet
+
+[00:00:58.000] <tcampbell|on-matrix>
+mgaudet: does toggling the pref having any measurable change in your parser perf test?
+
+[00:01:38.000] <mgaudet>
+tcampbell|on-matrix: That's a good question. I should verify. 
+
+[00:09:00.000] <tcampbell|on-matrix>
+/me nick tcampbell
+
+[11:41:41.000] <arai>
+confession: updated phabrinter to show diff/comment context for each comment in the summary
+
+[11:41:41.000] <confession>
+recorded, see https://mrgiggles.github.io/histoire/?user=arai
+
+
+2020-01-20
+[12:27:00.000] <evilpie>
+Hi!
+
+[12:32:13.000] <tcampbell>
+evilpie: hi! FYI, a bunch of chatter has moved to matrix / chat.mozilla.org . It is still in soft-launch though
+
+[12:33:15.000] <evilpie>
+Thanks. I think I can't access that yet.
+
+[12:33:36.000] <evilpie>
+I hope we use another channel name, #jsapi is not great
+
+[12:35:37.000] <tcampbell>
+Went with spidermonkey. Matrix allows aliases which is nice so there is a jsapi alias
+
+[12:36:36.000] <evilpie>
+Awesome
+
+[14:24:12.000] <allstarschh>
+jonco: ping?
+
+[14:26:19.000] <allstarschh>
+jonco: just saw jan pinged you in https://chat.mozilla.org
+
+[18:48:27.000] <mgaudet>
+mrgiggles: pun
+
+[18:48:27.000] <mrgiggles>
+mgaudet: I tried working in an orange juice factory, but I got canned because I couldn't concentrate.
+
+[18:57:50.000] <mgaudet>
+confession: shakes fist at asm.js 
+
+[18:57:50.000] <confession>
+recorded, see https://mrgiggles.github.io/histoire/?user=mgaudet
+
+
+2020-01-21
+[13:52:06.000] <Waldo>
+hello world
+
+[13:53:34.000] <tcampbell>
+Waldo: see-also chat.mozilla.org
+
+[13:53:43.000] <Waldo>
+true enough
+
+[13:54:01.000] <Waldo>
+can't remember if I saw that on Thursday or when it was
+
+[13:54:48.000] <tcampbell>
+I think it is only soft-launch so I've only learned about from other engineers
+
+[13:55:29.000] <tcampbell>
+thank you, pinned tabs. So many communication channels =\
+
+[13:55:54.000] <nbp>
+tcampbell: I could not agree more, except that bots are not yet allowed on chat.mozilla.org.
+
+[13:55:58.000] <nbp>
+mrgiggles: pun
+
+[13:55:58.000] <mrgiggles>
+nbp: The other day a clown held the door for me. I thought it was a nice jester.
+
+[13:56:49.000] <tcampbell>
+hopefully soon
+
+[14:01:32.000] <Waldo>
+my sleep schedule is shredded all to pieces from the weekend, and I'm now recovering from a cold, but I *think* I may have managed to sort of sync myself to a 06:00 wake-up time today
+
+[14:03:47.000] <Waldo>
+hrm, so
+
+[14:04:11.000] <Waldo>
+chat.mozilla.org is apparently not accessible yet to non-MoCo LDAP
+
+[14:04:37.000] <RyanVM>
+if it makes you feel better, it won't let me register my nick because "User ID can only contain characters a-z, 0-9, or '=_-./'" ....yeah...
+
+[14:05:13.000] <Waldo>
+I am increasingly leery of tying things into the MoCo account, so looks like I'm not hopping on just yet
+
+[14:07:44.000] <allstarschh>
+jonco: ping
+
+[14:08:46.000] <jonco>
+allstarschh: hey
+
+[14:09:42.000] <allstarschh>
+jonco: one question for my bug 1603330, also in case you missed my comment in https://bugzilla.mozilla.org/show_bug.cgi?id=1603330#c6
+
+[14:09:44.000] <firebot>
+Bug 1603330 — NEW, allstars.chh⊙gc — WeakRef.deref() makes the target being kept in tbpl mode even ClearKeptObjects() is called
+
+[14:10:02.000] <allstarschh>
+jonco: that rval() is kept by JIT
+
+[14:10:45.000] <allstarschh>
+jonco: and the question I have is, gc() should discard the JIT code, and I think the JIT code is not discarded, because of  https://searchfox.org/mozilla-central/source/js/src/gc/GC.cpp#3885
+
+[14:11:24.000] <jonco>
+allstarschh: not necessarily, we don't always throw away jit code in GC
+
+[14:12:03.000] <jonco>
+right, this code is where we choose to keep jit code from active zones
+
+[14:13:41.000] <jonco>
+allstarschh: first of all, let's fix the bug in clearKeptObjects if you didn't do that already
+
+[14:14:26.000] <allstarschh>
+jonco: what's the bug in clearKeptObjects()?
+
+[14:14:34.000] <jonco>
+allstarschh: this needs a args.rval().setUndefined() since calling this function from JS should return undefined
+
+[14:15:32.000] <jonco>
+it's possible the JIT is optimising away Math.sin(0) because it can tell it has no side effects
+
+[14:18:11.000] <jonco>
+allstarschh: it would also be better if the GC() function called args.rval().setUndefined() at the start, so that it couldn't hold alive anything that happened to be in that stack slot
+
+[14:18:25.000] <jonco>
+^ the GC function in TestingFunctions.cpp that is
+
+[14:20:49.000] <allstarschh>
+jonco: are you saying Bug 1603851 ?
+
+[14:20:50.000] <firebot>
+https://bugzil.la/1603851 — NEW, nobody⊙mo — Clear out the rval stack slot before collecting within shell GC testing functions
+
+[14:20:50.000] <arai>
+jonco: math functions can be folded to constant
+
+[14:21:34.000] <jonco>
+allstarschh: for the last part, yes
+
+[14:21:47.000] <arai>
+https://searchfox.org/mozilla-central/rev/e076e40ab1290f4e5e67ebd21dc8af753fc05be6/js/src/jit/MCallOptimize.cpp#694-719 and https://searchfox.org/mozilla-central/rev/e076e40ab1290f4e5e67ebd21dc8af753fc05be6/js/src/jit/MIR.cpp#1391-1478
+
+[14:22:14.000] <arai>
+uh
+
+[14:22:18.000] <arai>
+I think I misread your comment
+
+[14:22:24.000] <arai>
+(that I thought it's a question :P
+
+[14:22:32.000] <arai>
+nvm
+
+[14:23:15.000] <jonco>
+arai: np, I knew something like this happened but not the details
+
+[14:25:20.000] <allstarschh>
+jonco: so by the bug in ClearKeptObjects(), you mean adding "args.rval().setUndefined()" before returning true in https://searchfox.org/mozilla-central/source/js/src/shell/js.cpp#2768
+
+[14:25:25.000] <allstarschh>
+right?
+
+[14:25:38.000] <jonco>
+yes
+
+[14:26:29.000] <allstarschh>
+jonco: oh cool, sorry I thought the args() you meant is from the BaselineIC.....
+
+[17:22:35.000] <mgaudet>
+confession: trying and failing to land a stack. Hopefully I can get lando to cooperate in the not too distant future
+
+[17:22:36.000] <confession>
+recorded, see https://mrgiggles.github.io/histoire/?user=mgaudet
+
+[17:49:32.000] <iain>
+mgaudet: ping
+
+[17:50:18.000] <mgaudet>
+iain: pong
+
+[18:01:21.000] <iain>
+mgaudet: Oops, sorry, somehow missed your pong. Do you have any good first bugs floating around? Two people asked about one bug I'm mentoring, and now the second guy is wandering around asking about random bugs in the backlog.
+
+[18:02:31.000] <iain>
+mgaudet: I'm sure we have something more useful than ancient Ion bugs.
+
+[18:02:39.000] <mgaudet>
+iain: I'd look at some of the children of bug 1478034; bug 1587575 for example, 
+
+[18:02:41.000] <firebot>
+https://bugzil.la/1478034 — NEW — [meta] Add an interface to bytecode
+
+[18:02:43.000] <firebot>
+https://bugzil.la/1587575 — NEW — Replace JitcodeGlobalEntry::BytecodeLocation with bytecode interface class BytecodeLocation
+
+[18:02:55.000] <mgaudet>
+(Actually should go through that tree and re-label them good-first-bug 
+
+[18:02:57.000] <iain>
+Sweet, thanks. I will point him in that direction.
+
+[18:03:27.000] <mgaudet>
+though something is happening these days,because good-first-bugs are being fought over right now... university program or something I have to imagine
+
+[18:04:12.000] <iain>
+It's a good problem to have
+
+[18:04:31.000] <iain>
+At least in theory
+
+[18:05:41.000] <mgaudet>
+it's true. We need more intro-journeys for contributors. 
+
+[18:21:25.000] <mccr8>
+Is there some boilerplate JS code I can use to get ensureLinear to fail?
+
+[18:22:02.000] <mccr8>
+I want some kind of loop that generates a big rope, that will cause ensureLinear to fail. But I'd rather not math out how to make it big enough to fail without blowing up somewhere else if I can.
+
+[18:30:08.000] <tcampbell>
+mccr8: I think a rope tracks it's length as it goes and so will be capped to 1GB string limit
+
+[18:32:43.000] <mccr8>
+tcampbell: ah, too bad. So I guess the only way it can fail is with an OOM? That'll be harder to write a test for.
+
+[18:33:06.000] <mccr8>
+Just need to add a new kind of unlinearizable string for testing. ;)
+
+[18:33:17.000] <tcampbell>
+in jsshell, I'd use oomTest, but I'm guessing you aren't in shell?
+
+[18:34:53.000] <mccr8>
+tcampbell: the bug I'm looking at is a browser crash, but the possible bug I found is in jsexn.cpp so I might be able to write a shell test. Thanks.
+
+[18:36:02.000] <tcampbell>
+mccr8: here is a common use of oomTest https://searchfox.org/mozilla-central/source/js/src/jit-test/tests/basic/bug1278839.js
+
+[18:36:04.000] <firebot>
+https://bugzil.la/1278839 — FIXED, jdemooij⊙mc — Crash [@ js::StringEqualsAscii] with OOM
+
+[18:36:11.000] <mccr8>
+tcampbell: awesome thanks.
+
+[18:36:52.000] <tcampbell>
+eval is a common trick to ensure what you are testing resets environment each round
+
+[18:37:20.000] <tcampbell>
+(the skip-if part is commonly forgotten too and will get you backed out for opt-builds)
+
+[18:52:08.000] <Waldo>
+mrgiggles: pun
+
+[18:52:08.000] <mrgiggles>
+Waldo: A girl and her boyfriend went to a party as a barcode. They were an item.
+
+[18:53:56.000] <mccr8>
+tcampbell: bug 1610606 fwiw
+
+[18:53:57.000] <firebot>
+https://bugzil.la/1610606 — NEW, nobody⊙mo — Incorrect OOM handling in duck type case in ErrorReport::init()
+
+[18:58:29.000] <Waldo>
+the idea of that function, and being error-safe, is a bit cracktastic
+
+[23:56:58.000] <mgaudet>
+confession: Off kilter day. Investigating and thinking about killing BytecodeCompiler. Seems... plausible? Not sure if there are deep dark corners that will make me full of regret, but need more time with it. 
+
+[23:56:58.000] <confession>
+recorded, see https://mrgiggles.github.io/histoire/?user=mgaudet
+
+
+2020-01-22
+[00:21:10.000] <tcampbell>
+confession: slogging through tricky reviews
+
+[00:21:10.000] <confession>
+recorded, see https://mrgiggles.github.io/histoire/?user=tcampbell
+
+[11:07:31.000] <mrgiggles>
+new tool bustage: Bug 1610774 - `ImportError: cannot import name which` when running configure
+
+[11:07:32.000] <firebot>
+https://bugzil.la/1610774 — NEW, nobody⊙mo — `ImportError: cannot import name which` when running configure
+
+[11:12:48.000] <jonco>
+changeset e73c840984e6 is the latest one that works ^
+
+[15:45:46.000] <Waldo>
+/me seems to be pregaming mozflu right now, yay
+
+[15:46:12.000] <Waldo>
+hopefully I can find a CVS or something reasonably accessible in Boston roughly along the way to the airport later today with face masks for the plane flight
+
+[15:48:53.000] <Waldo>
+FWIW as far as my schedule goes, I'll be in Frankfurt Thursday to Monday, train to Berlin will arrive 14:25
+
+[15:49:18.000] <Waldo>
+and then I'm catching the train out of Berlin, back to Frankfurt, the Tuesday after next week
+
+[15:50:52.000] <evilpie>
+my train on monday arrives at 14:55 ;) ICE 1537
+
+[15:53:50.000] <Waldo>
+ICE 1592 from Frankfurt South for me
+
+[15:54:28.000] <Waldo>
+I likely had the other option too, but that option for midafternoon arrival was cheapest
+
+[15:56:02.000] <jandem>
+why didn't we call it bugzilla instead of mozflu..
+
+[15:56:14.000] <tcampbell>
+...
+
+[15:56:26.000] <evilpie>
+I just prefer ICE Sprinter because they are a bit faster
+
+[17:52:33.000] <mrgiggles>
+the try tree is now closed (Gecko Decision failure - regresed from Bug 1547111)
+
+[17:52:35.000] <firebot>
+https://bugzil.la/1547111 — REOPENED, coop⊙mc — Migrate tier 1 builds from AWS to GCP
+
+[18:11:33.000] <mrgiggles>
+the try tree is now open
+
+[18:19:11.000] <jorendorff>
+is matrix down or is it just me
+
+[18:19:18.000] <tcampbell>
+wfm
+
+[18:19:31.000] <tcampbell>
+(on the web client)
+
+[18:37:31.000] <mrgiggles>
+tool bustage fixed: Bug 1610774 - `ImportError: cannot import name which` when running configure
+
+[18:37:32.000] <firebot>
+https://bugzil.la/1610774 — NEW, rstewart⊙mc — `ImportError: cannot import name which` when running configure
+
+[22:07:31.000] <mrgiggles>
+tool bustage fixed: Bug 1584075 - ImportError: No module named which
+
+[22:07:32.000] <firebot>
+https://bugzil.la/1584075 — NEW, nobody⊙mo — ImportError: No module named which
+
+[23:22:00.000] <iain>
+Confession: spent a couple hours painstakingly trying to trigger a crash in a corner case of generated regexp code that I was confident I had messed up, only to discover to my shock and alarm that the code is already correct.
+
+[23:22:13.000] <iain>
+Oops
+
+[23:25:40.000] <iain>
+confession bot has left the channel.
+
+
+2020-01-23
+[00:16:17.000] <sfink>
+oops
+
+[00:16:22.000] <sfink>
+I think I had tmux looking at its log
+
+[00:16:27.000] <sfink>
+bad idea
+
+[08:41:38.000] <Waldo>
+guten morgen aus Deutschland
+
+[08:43:07.000] <Waldo>
+after a disproportionate number of minor snafus, I am on my feet at the airport
+
+[08:43:59.000] <yulia>
+welcome Waldo !
+
+[08:44:45.000] <Waldo>
+(by "the airport" I ought clarify Frankfurt, because I flew in/out a few days early from there to see friends)
+
+[08:44:58.000] <yulia>
+ahh haha i see
+
+[08:45:04.000] <yulia>
+enjoy frankfurt then :)
+
+[08:45:46.000] <Waldo>
+now that I have lodging again, I should :-)
+
+[08:51:21.000] <Waldo>
+I also left some Bose headphones on the plane in my sleep-deprived state, and apparently I can't remember my ATM PIN so I spent a bunch of time on lines getting to the point of discovering they'll call me back in a couple days before I can reset it, but the headphones I don't need *now* and between credit card and just plain cash I was able to convert to currency, so those are only merely hassles
+
+[09:18:25.000] <pbone>
+Waldo: O_o. That's not fun wtih travel. And I'm unreasonably attached to headphones that that would break my heart.
+
+[09:18:58.000] <Waldo>
+if they weren't Bose and case and headphones expensive both, I probably would just eat the cost, but
+
+[09:20:00.000] <Waldo>
+sad thing is as I stepped back from my seat I looked everything over again to see I hadn't missed anything, but maybe it was covered by blankets or pillows or something, I dunno
+
+[09:20:10.000] <Waldo>
+probably should have packed up more carefully
+
+[09:20:12.000] <pbone>
+/me loves good headpones so much he has a graveyard (desk draw) with all the broken ones in case one day they magically come back to life.
+
+[09:20:47.000] <pbone>
+Well, two are in the draw. Some Senheissers and some a-Jays in-ear ones.
+
+[09:21:01.000] <Waldo>
+depreciation aside, the case/headphones are probably $200 or so right there
+
+[09:21:28.000] <pbone>
+:-(
+
+[09:21:30.000] <Waldo>
+hopefully they show up before Monday, and I can pick them up before heading on to Berlin
+
+[09:21:47.000] <pbone>
+Good luck.
+
+[09:22:09.000] <Waldo>
+I'll be back to fly out in two weeks, there's always that at worst
+
+[10:52:34.000] <Waldo>
+it's funny how every single site here ends up reminding me about Europe's CAN-COOKIES Act
+
+[11:09:22.000] <Waldo>
+/me hmms
+
+[11:09:51.000] <Waldo>
+ah, just slow
+
+[11:28:53.000] <Waldo>
+okay, heading into Frankfurt now, probably to the university library -- gonna be at least 45 or so between train(s) and a little walk and me figuring out how to hook up to eduroam, and some activity won't hurt me on day 1 of jetlag
+
+[13:53:39.000] <Waldo>
+so Frankfurt Central Library appears to work for Internet access (...if you have an academic account with one of a large number of partner universities, which I do), but it appears you have to drop bags before going in (and mine aren't small), and getting in to a place to sit comfortably (as opposed to against a wall in the spacious airlock before the actual library) seems to require a card
+
+[13:54:15.000] <Waldo>
+not a bad place to go today, but it seems unlikely I will return
+
+[13:54:44.000] <mccr8>
+A specific card, or will a jack of spades do?
+
+[14:09:49.000] <Waldo>
+apparently a specific one, else I would have been in by definition
+
+[14:10:15.000] <Waldo>
+mrgiggles: pun
+
+[14:10:15.000] <mrgiggles>
+Waldo: Seven days without a pun makes one weak.
+
+[14:15:47.000] <evilpie>
+ErrorObject::init is interesting
+
+[14:16:29.000] <evilpie>
+IsDuckTypedErrorObject also seems to not clear exceptions
+
+[14:16:51.000] <Waldo>
+calling it all a pit of lies is probably not too wrong
+
+[14:18:26.000] <evilpie>
+oh AutoClearPendingException nvm
+
+[14:53:19.000] <mccr8>
+Yeah, I didn't really understand what was going on in that duck typed exception method.
+
+[15:07:37.000] <evilpie>
+apparently DOMExceptions use`filename` and JavaScript Errors use `fileName`
+
+[15:13:53.000] <jorendorff>
+> else I would have been in by definition
+
+[15:13:58.000] <jorendorff>
+i see what you did there
+
+[23:20:21.000] <jorendorff>
+B.3.5 is so amazing
+
+[23:20:23.000] <jorendorff>
+that note
+
+[23:28:01.000] <tcampbell>
+wow. fun!
+
+
+2020-01-24
+[00:04:40.000] <mgaudet>
+confession: Palpably within reach of removing BytecodeCompiler... but I should stop for the day today
+
+[00:04:40.000] <confession>
+recorded, see https://mrgiggles.github.io/histoire/?user=mgaudet
+
+[09:54:31.000] <Waldo>
+hallo Welt
+
+[09:54:57.000] <Waldo>
+the south Frankfurt suburbs are surprisingly quiet, then you make one turn and busy roads start
+
+[10:32:37.000] <Waldo>
+hrm
+
+[10:39:23.000] <Waldo>
+un-hrm
+
+[11:03:00.000] <jonco>
+r
+
+[11:03:17.000] <jonco>
+oh, this isn't the debugger
+
+[11:04:38.000] <evilpie>
+btw chat.mozilla.org is now accessible to everyone
+
+[11:05:53.000] <Waldo>
+o rly
+
+[11:07:13.000] <Waldo>
+/me ponders spamming the channel with a bunch of "loading symbols..." messages for jonco
+
+[11:07:38.000] <jonco>
+haha
+
+[11:08:00.000] <jonco>
+*wonders whether he can control Waldo with gdb commands*
+
+[11:11:44.000] <Waldo>
+http://quotes.burntelectrons.org/5007
+
+[11:13:11.000] <Waldo>
+alternatively, https://mozilla.logbot.info/jsapi/20181115#c15617359
+
+[11:54:40.000] <Waldo>
+/me stabs phabricator
+
+[11:56:14.000] <Waldo>
+if you have revs -> 1 -> 2, then you want to rebase to have separate -> 1 and -> 2 revs so you can land 2 only, doing a moz-phab of the rebased-onto-central 2 will overwrite 1
+
+[11:58:00.000] <Waldo>
+maybe if you moz-phab'd a range initially, the assumption is a single moz-phab after must be of the first rev in the range?  gag
+
+[11:59:40.000] <Waldo>
+...or wait, I am just a failure
+
+[11:59:46.000] <Waldo>
+stab everything about everything
+
+[13:07:07.000] <tcampbell>
+when you first moz-phab, it puts a link in your commit message. If you leave it there, then even if you move patches around it should update the correct bug. That said, the relations often don't seem to update if you reorder patches.
+
+[13:11:37.000] <Waldo>
+so the problem was I wanted to tryserver 2, so I munged the message a bunch, then I inexpertly munged it back by copypasta of the differential rev from 1
+
+[13:12:03.000] <Waldo>
+what I should have done was just grafted the rev where I wanted, creating a new copy, then munge that copy's message
+
+[13:12:18.000] <Waldo>
+s/grafted/graft/
+
+[13:13:08.000] <Waldo>
+okay, this place is filling up, I should leave and not take up space forever
+
+[13:13:16.000] <Waldo>
+back later when I find a better place to work from
+
+[14:14:31.000] <jandem>
+in case Waldo reads the log, I think the best way to do try pushes nowadays is with mach try - it creates a new commit and deletes it after
+
+[15:40:02.000] <jorendorff>
+mach try chooser is pretty ok
+
+[15:45:07.000] <nbp>
+(assuming that it works)
+
+[15:48:31.000] <Waldo>
+I think that assumption is well covered by the phrase "pretty ok"
+
+[16:44:39.000] <Waldo>
+mrgiggles: pun
+
+[16:44:39.000] <mrgiggles>
+Waldo: How do you make antifreeze?
+
+[16:44:41.000] <mrgiggles>
+Waldo: Steal her blanket.
+
+[16:44:48.000] <Waldo>
+delicious
+
+[17:42:53.000] <mgaudet>
+Waldo: To be clear about the clang-plugin change, you're using autospider.py + clang 10? 
+
+[17:43:26.000] <Waldo>
+mgaudet: to be clear, I am using
+
+[17:43:28.000] <Waldo>
+rm -rf dbg && autoconf-2.13 && mkdir dbg && (cd dbg && LLVM_SYMBOLIZER='/home/jwalden/.programs/new-compilers/llvm-symbolizer-tip' LLVMCONFIG='/home/jwalden/.programs/new-compilers/llvm-config-tip' CC='ccache clang-tip' CXX='ccache clang++-tip' ../configure --enable-oom-breakpoint --enable-debug --disable-optimize --enable-readline --enable-signed-overflow-sanitizer --enable-unsigned-overflow-sani
+
+[17:43:30.000] <Waldo>
+tizer --enable-undefined-sanitizer=shift,pointer-overflow --enable-valgrind && BUILD_VERBOSE_LOG=1 make -s -j8)
+
+[17:43:44.000] <Waldo>
+(i.e. no not really :-) )
+
+[17:44:07.000] <Waldo>
+the clang I am using is clang version 10.0.0 (https://github.com/llvm/llvm-project.git 2c9f83cfab797330fab4227b77773827b70c91fc)
+
+[17:44:24.000] <Waldo>
+which was the randomly latest rev the last time I decided to refresh my clang build
+
+[17:53:27.000] <mgaudet>
+Waldo: OK: I think you'd not be impacted? 
+
+[17:53:42.000] <mgaudet>
+Waldo: because this hsould only change builds dispatched by autospider.py
+
+[17:53:50.000] <Waldo>
+mgaudet: if --enable-clang-plugin is automatically impu...oh
+
+[17:53:50.000] <mgaudet>
+Waldo: (mostly automation) 
+
+[17:53:56.000] <Waldo>
+mgaudet: I guess it wouldn't, yeah
+
+[17:54:07.000] <Waldo>
+carry on, Mr. Bowditch
+
+[17:54:32.000] <mgaudet>
+Waldo: Thanks! 
+
+[17:55:10.000] <Waldo>
+I thought we were getting rid of clang-plugin as even a configurable option while building, just make it always build -- not specify it in certain build scripts
+
+[17:59:55.000] <mgaudet>
+Waldo: Nah, I'm taking a safe route here. Hopefully enough to help some people dodge some backouts tho
+
+[19:09:44.000] <Waldo>
+okay, I *might* do one or two things, possibly only briefly, over the weekend -- but today is a day at this point
+
+[19:09:56.000] <Waldo>
+see you all Monday, most likely
+
+[23:02:17.000] <shu>
+does anyone know if the current implementation of FinalizationGroups still invoke their cleanup callbacks if the FinalizationGroup's creation realm was "detached"?
+
+[23:02:36.000] <shu>
+like, a removed iframe or navigated-away from window
+
+
+2020-01-27
+[15:23:05.000] <jorendorff>
+emilio: ping, ntim showed up :)
+
+
+2020-01-28
+[14:11:31.000] <Waldo>
+IRC IS BACK YO
+
+[14:22:42.000] <wingo>
+punk's not dead
+
+[14:46:59.000] <Waldo>
+wingo: lol
+
+[17:14:37.000] <jorendorff>
+slightly depressing exchange
+
+[17:59:12.000] <aklotz>
+So my current instance of Nightly has a chrome process that is stuck in a JITted loop and repeatedly reallocating memory. Windows. Now past 16GiB. I've attached a debugger and I'd like to figure out where this is coming from. I've got the JSContext... is there a way for me to trace down any useful info through that?
+
+[20:30:54.000] <aklotz>
+Never mind, found some stuff
+
+
+2020-01-29
+[09:31:35.000] <nox>
+Is /js/src/jit/JitOptions.h supposed to be private now?
+
+[09:46:08.000] <tcampbell>
+nox: generally you would go through JS_SetGlobalJitCompilerOption
+
+[09:46:19.000] <tcampbell>
+(context is for servo, right?)
+
+[10:14:23.000] <nox>
+Yeah.
+
+[20:45:50.000] <BenWa>
+Investigating why Facebook is slower in Firefox than Chrome. RegExp performance turned up. Any advice in which case Firefox does and does not retain a compiled RegExp? I’m seeing 150ms jank introduced by compilation for a RegExp that’s been previously seen.
+
+
+2020-01-30
+[17:18:28.000] <evilpie>
+mhm riot down
+

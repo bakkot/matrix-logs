@@ -1,0 +1,374 @@
+2025-07-04
+[06:54:25.330] <Aapo Alasuutari>
+[RegExpBuiltinExec](https://tc39.es/ecma262/#sec-regexpbuiltinexec) is of the opinion that reading and writing the "lastIndex" property of a native RegExp object can trigger user-code, but is that really the case? I at least cannot figure out a case for that: The property is an unconfigurable own property of each RegExp object; it is writable, but it shouldn't be possible to turn it into an accessor property or unset its [[Value]] so as to make the property lookup go into the prototype chain.
+
+Is there some other case that I'm missing here?
+
+[07:08:51.483] <Ashley Claymore>
+The usercode warnings are pessimistic, spec text needs to opt-out. So maybe just that 
+
+[07:09:29.050] <Aapo Alasuutari>
+Yeah, I'm wondering if this is a case where I should open an editorial PR to add the opt-outs.
+
+[07:10:09.875] <Aapo Alasuutari>
+(Well, that and also I'm wondering if in my engine code I need to be aware of possible GC points there.)
+
+[07:15:29.496] <Ashley Claymore>
+I agree with your analysis that this wouldn't trigger usercode
+
+[07:16:16.101] <Ashley Claymore>
+the property is installed when the regexp is created and it's a non configurable property. And the internal slot is checked for before this AO is called 
+
+[07:20:18.365] <Ashley Claymore>
+Unless it's the ToNumber call, rather than the Get
+
+[07:21:16.793] <Aapo Alasuutari>
+Yeah, the ToLength call absolutely can trigger UC.
+
+[07:21:32.636] <Aapo Alasuutari>
+And the Set calls can still throw errors.
+
+[07:30:45.242] <Aapo Alasuutari>
+https://github.com/tc39/ecma262/pull/3636
+
+
+2025-07-10
+[18:23:17.806] <justingrant>
+TIL that `{...undefined}` will not throw and will instead return `{}`. This is convenient!
+
+[18:29:29.352] <Ashley Claymore>
+yeah, I kinda wish we had done the same for iterator spread 
+
+[18:29:54.877] <Ashley Claymore>
+Could remove all those ?? []
+
+[23:30:07.338] <kriskowal>
+Spread the word. Copilot is without clue.
+
+
+2025-07-11
+[06:30:21.920] <ljharb>
+they're different for a reason tho :-) there's a whole closed issue on ecma262 with tons of discussion about it
+
+[07:55:05.850] <Ashley Claymore>
+This does not surprise me 😆
+
+[19:21:38.593] <Timo Tijhof>
+Ashley Claymore: https://stackoverflow.com/q/47155141/319266  - https://github.com/tc39/ecma262/issues/687.
+
+TLDR: Object spread is equivalent to Object.assign which tolerates undefined. Array spread actually related to iterables, not arrays specifically, and so requires an iterator (value -> Symbol.iterator -> next -> etc), so there's more potential for unintended errors there (undefined? null? object without iterator? object with null/undefined iterator? iterator with null/undefined next function, etc).
+
+In practice, though, the reason is simply that it is how it is because it is that way — for web compat. Although having an API accept more than before and throw fewer errors would not be the most unthinkable change. Maybe, if someone puts in the time :)
+
+[19:32:35.232] <bakkot>
+The time to do the change is trivial; the thing in the way of making the change is that a number of people think it should not be made
+
+[19:32:49.992] <bakkot>
+(and it would indeed almost certainly be web-compat)
+
+[19:34:13.638] <bakkot>
+Personally I am much more interested in changes along the lines of making `Array.prototype[Symbol.iterator]` unforgeable so that engines could trivially elide the allocation in `...(foo ?? [])`
+
+[19:34:42.577] <bakkot>
+some people do not like unforgeable builtins for reasons of polyfills or whatever but I think this one would be worth it
+
+[19:34:44.092] <bakkot>
+someday, maybe
+
+[19:47:16.027] <ljharb>
+what do you mean unforgeable? or do you just mean, nonconfigurable
+
+[19:47:31.551] <ljharb>
+it wouldn't be a problem for polyfills to make it nonconfigurable as long as we never, ever change the function in the future, fwiw
+
+[20:19:15.468] <kriskowal>
+I think “incorruptible” might be the right word for what folks writing polyfills and platforms are looking for, in the sense that subsequently run code ideally can’t interfere with their integrity.
+
+[20:52:57.516] <ljharb>
+well, tbf, in general nonconfigurable things suck for polyfills, because if they're implemented wrong, a polyfill can't fix it
+
+[22:38:03.481] <bakkot>
+sorry, yeah, by "unforgeable" I mean nonconfigurable & nonwritable
+
+[22:38:31.423] <bakkot>
+so yes it would mean polyfills couldn't fix it
+
+[22:38:39.608] <bakkot>
+but I think that in this specific case it would be worth it anyway
+
+
+2025-07-12
+[04:21:37.210] <ljharb>
+in any case where we're like, 100% confident we'd never change it? i'm fully on board
+
+[04:22:17.016] <ljharb>
+(to be clear, that doesn't mean i'd necessarily object if not 100% confident in the general case - polyfillability is always less important than making the web more correct/less shitty)
+
+
+2025-07-15
+[06:11:16.549] <whosy>
+I seem to recall hearing about reducing the number of new globally scoped objects, instead requiring they be explicitly imported as a module.
+Though now I can't figure out any source for this.
+
+Is this/will this be a thing?
+
+[07:26:59.436] <Ashley Claymore>
+https://github.com/tc39/proposal-built-in-modules tc39/proposal-built-in-modules
+Afaik conversation hasn't happened much in last 5 years 
+
+[07:28:48.679] <Ashley Claymore>
+All current active proposals that add new names are being proposed to add either to an existing namespace/prototype. Or, in some cases, a new global name 
+
+[07:29:35.394] <whosy>
+Ah, thank you.
+
+[07:30:30.641] <whosy>
+I'm interested given the possibility of collisions with existing libraries. An import would do well to solve the problem, but if the proposal is inactive then it might not be the solution I'd hoped.
+
+[07:32:07.921] <whosy>
+This is regarding the Random Functions proposal, where I expect a global 'Random' might be too common to avoid collisions. Though I've not looked into it too deeply; this was just on my mind.
+
+[07:34:06.948] <Ashley Claymore>
+If there turns out to be web compat issues a different name will be chosen 
+
+[07:36:55.077] <Ashley Claymore>
+Introducing built in modules would be a fairely large change to the language, so any proposal that wants to try and be the first suddenly becomes a much larger proposal 
+
+[07:36:56.707] <whosy>
+Fair enough. Just looking into it on a surface level I found:
+https://www.npmjs.com/package/random-js
+
+Which seems to introduce a `Random` constructor. 336k weekly downloads.
+I'll just make a note for myself now. Not really a time to have a discussion in Stage 1 but I like to think forward still.
+
+[07:39:03.520] <Ashley Claymore>
+things would only be breaking if there was an app doing something like:
+
+```
+if (typeof Random === "undefined") {
+  window.Random = ... // setup custom random lib that is different from the proposal 
+}
+
+[07:39:47.853] <Ashley Claymore>
+an uncommon pattern for more modern apps
+
+[07:40:31.602] <whosy>
+Thanks, that's good to know. I appreciate the help.
+
+[07:42:07.197] <Ashley Claymore>
+np!
+
+[17:25:07.327] <bakkot>
+yeah generally speaking collisions with libraries are not, in themselves, breaking
+
+
+2025-07-17
+[15:47:42.899] <nicolo-ribaudo>
+Editorial question: if I were to write `Return ? _foo_.[[Slot]]`, does it set `_foo_.[[Slot]]` to `_foo_.[[Slot]].[[Value]]` in case of a normal completion?
+
+We use that notation in https://tc39.es/ecma262/#sec-innermoduleevaluation step 2.b. In that case it's guaranteed to always contain a throw completion, but seeing the syntax made me wonder how it would work.
+
+[15:51:40.473] <ljharb>
+hm, it would for a variable, but I’m not sure the macro actually works in that case - if it does I’d say yes, it mutates the slot
+
+[15:52:52.944] <nicolo-ribaudo>
+Maybe we should replace `Return ? _foo_.[[Value]]` with `Return Completion(_foo_.[[Value]])` to avoid ambiguity in case somebody copy-pastes it in a case where a normal completion is possible
+
+[16:07:39.289] <Michael Ficarra>
+I actually think we forgot to add a `?` expansion for aliases (which we use in many places)
+
+[16:07:54.822] <Michael Ficarra>
+`ReturnIfAbrupt` handles them fine, but no the `?` shorthand
+
+[16:09:26.920] <Michael Ficarra>
+assuming we made the `?` shorthand work, the `ReturnIfAbrupt` expansion should work this way
+
+[16:11:11.743] <Michael Ficarra>
+this conversation reminds me, I really want to get https://github.com/tc39/ecma262/pull/1573 in
+
+[17:46:05.887] <bakkot>
+I do not think of `?` as modifying anything, although I agree the current wording is ambiguous
+
+[17:46:32.478] <bakkot>
+I actually want to get rid of `ReturnIfAbrupt` and just define `?` and `!` explicitly
+
+[17:46:39.296] <bakkot>
+which would make this more clear
+
+[17:46:57.103] <Michael Ficarra>
+yes, I will update #1573 to do that
+
+[17:47:04.905] <Michael Ficarra>
+... whenever I get time
+
+[17:48:48.167] <bakkot>
+just added a comment to https://github.com/tc39/ecma262/pull/1573 which I think does away with the ambiguity
+
+[17:52:18.856] <Michael Ficarra>
+I mean, it's just a single form (let)
+
+[17:52:59.038] <Michael Ficarra>
+it's missing `Perform ? ...`, `Return ? ...`, `F(? ...)`, etc
+
+[17:53:35.233] <Michael Ficarra>
+also, what happened to `tmp5`? 😖
+
+[17:59:36.238] <bakkot>
+hey it's still valid, no one said the synthetic aliases had to have any particular names
+
+[18:00:26.845] <bakkot>
+and the idea is that the other cases are handled by the last sentence:
+
+> When ? or ! is used in a more complex expression, first apply the rewrite given in [previous section] to the complex expression, then apply this rule.
+
+i.e., `Return ? ...` is rewritten to `Let _tmp1_ be ? ...; Return _tmp1_.`
+
+[18:00:47.892] <bakkot>
+though I guess it doesn't quite manage to actually say that
+
+[18:01:09.508] <bakkot>
+I think that sentence does correctly handle `F(? ...)` though
+
+[18:01:35.795] <bakkot>
+I should just say "in another context" rather than "in a more complex expression"
+
+[19:54:56.864] <TabAtkins>
+rip `tmp5` :(
+
+[20:27:37.466] <Michael Ficarra>
+interview with @canadahonk:matrix.org on Porffor: https://www.youtube.com/watch?v=OSYSXq7y0Ew
+
+
+2025-07-18
+[06:13:24.937] <Ashley Claymore>
+Didn't know f5 made content like this, tres cool!
+
+
+2025-07-20
+[02:19:20.337] <Rob Sayre>
+Hi, just piping in with an annoying question (sorry). The ECMA link from the IETF JSON RFCs broke. I filed this issue as a best guess: 
+
+[02:19:22.343] <Rob Sayre>
+https://github.com/tc39/tc39.github.io/issues/542
+
+[02:20:42.760] <Rob Sayre>
+It's not about changing anything in ES or JSON, just restoring an old URL. They couldn't find a suitable ECMA contact, so they pinged me because I know TC-39 (not really, anymore) and IETF stuff.
+
+
+2025-07-21
+[06:20:20.990] <ljharb>
+the issue is great, it'll get fixed, thanks
+
+[13:22:16.436] <snek>
+is there a clean way to un-using something
+
+[14:18:27.222] <Aki>
+r/BrandNewSentence
+
+[14:47:00.310] <Michael Ficarra>
+...`delete`? 🤷‍♂️
+
+[14:55:22.793] <Michael Ficarra>
+@rbuckton:matrix.org make it work
+
+[14:56:25.179] <rbuckton>
+un-using? That's what DisposableStack is for
+
+[14:58:36.725] <rbuckton>
+```js
+{
+  using resource = getResource();
+} // always disposes resource
+
+// vs.
+
+{
+  using stack = new DisposableStack();
+  const resource = stack.use(getResource());
+  stack.move(); // move resource out of `stack`
+} // stack disposed but resource isn't
+```
+
+[15:03:02.929] <rbuckton>
+One of its uses is with class constructors, where you want the resources to be disposed if the constructor throws, but tracked with the class if everything succeeds:
+
+```js
+class MyResource {
+  #disposables;
+  #resource1;
+  #resource2;
+  constructor(options) {
+    using stack = new DisposableStack();
+    this.#resource1 = stack.use(getResource1(options));
+    this.#resource2 = stack.use(getResource2(options));
+    // both succeeded
+    this.#disposables = stack.move(); // move out of stack to store in #disposables
+  } // stack is disposed
+
+  [Symbol.dispose]() {
+    this.#disposables.dispose();
+  }
+}
+```
+
+[17:23:17.640] <bakkot>
+honestly I don't hate `delete` working though
+
+[17:28:39.012] <Michael Ficarra>
+I know right
+
+[18:38:55.500] <snek>
+would be nice if you could move a single item i guess
+
+[18:39:10.299] <snek>
+wrapper could do that i suppose
+
+
+2025-07-22
+[10:21:07.018] <CAva9>
+When will ECMAScript 2026 be officially released?
+
+[10:23:02.345] <Aki>
+_likely_ June 2026. ES2025 was just published last month.
+
+[10:23:29.190] <CAva9>
+thanks
+
+[10:33:38.970] <Shark>
+Hi, would it be possible for me to join the next meeting? (I was an observer in a coruna)
+
+[14:06:08.010] <Chris de Almeida>
+I will DM
+
+
+2025-07-23
+[09:36:42.214] <nicolo-ribaudo>
+For the immutable ArrayBuffer proposal, are we expecting that in browsers they can be shared across threads without needing to copy the memory?
+
+[14:30:59.997] <Richard Gibson>
+yes; see https://github.com/whatwg/html/pull/11033 : https://whatpr.org/html/11033/structured-data.html#structuredserializeinternal:isimmutablebuffer
+> To support deserialization by independent processes at arbitrary points in the future, the contents of value.[[ArrayBufferData]] need to be preserved when forStorage is true. But otherwise, a pointer referencing value.[[ArrayBufferData]] is expected to suffice.
+
+[14:31:17.703] <nicolo-ribaudo>
+Awesome, thanks!
+
+
+2025-07-28
+[16:54:32.038] <Shark>
+Can anyone share the link to the meeting today? I assume it is in the reflector, but I don't have access to that
+
+[16:55:33.677] <Justin Ridgewell>
+Shark: ljharb should be able to get you access to Reflector. What company are you a delegate for?
+
+[16:55:57.152] <Shark>
+none, and i am only observer this meeting
+
+[16:56:06.262] <ljharb>
+who invited you to be an observer?
+
+[16:56:20.108] <Chris de Almeida>
+I will send the sign in form
+
+[16:56:21.775] <Shark>
+Chris de Almeida: should have added me to the list
+

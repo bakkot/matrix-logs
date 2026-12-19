@@ -1,0 +1,370 @@
+2023-11-01
+[02:13:02.385] <Jack Works>
+but decorator member expression does not allow `?.`
+
+
+2023-11-02
+[12:10:32.675] <Jack Works>
+do we allow Elision?
+
+[12:10:49.173] <Jack Works>
+`x is [,,,1]` or `x is [void, void, void, 1]`?
+
+[12:11:01.850] <Jack Works>
+I remember we've discussed this before but I cannot recall the decision
+
+[15:44:26.467] <Jack Works>
+are we really allowing `let` leak to the outside of the expression?
+
+[15:44:43.949] <Jack Works>
+this section is nightmare now and I don't know how to get started
+
+[15:45:26.595] <Jack Works>
+for example, `const a = expr is let b` is a thing now, and it can happen arbitrary deep
+
+[15:49:49.845] <Jack Works>
+> <@jackworks:matrix.org> this section is nightmare now and I don't know how to get started
+
+(I also believe if it really goes like this, engines won't like it)
+
+[20:12:57.715] <TabAtkins>
+> <@jackworks:matrix.org> I remember we've discussed this before but I cannot recall the decision
+
+I think holes should probably match as if they were `void` patterns. (But I could easily be convinced they should be an error.)
+
+[20:16:09.211] <TabAtkins>
+> <@jackworks:matrix.org> for example, `const a = expr is let b` is a thing now, and it can happen arbitrary deep
+
+Yep, that's correct. `b` would be established at the top of the nearest block scope (whether before or after `a` I'm not sure, and I'm not sure if the order matters), and be in TDZ until it was set by the pattern.
+
+[23:54:56.236] <Jack Works>
+I think that requires me to add all production into section 8
+
+
+2023-11-03
+[02:31:43.262] <Jack Works>
+class T extends ((class {} is let x), x) { [1 is let y]() {}, x = ((1 is let z), z) };
+
+const { x = 1 is let y, [(Symbol.iterator is let w, w)]: p } = 1 is let z;
+
+if (false) expr is let x; // if (false) let x = expr // is syntax error
+
+[02:31:53.379] <Jack Works>
+try to find some cursed case
+
+[04:42:15.938] <rbuckton>
+I'm not sure that's a helpful exercise. You can find cursed cases of just about any syntax. None of those cases will be likely in practice. 
+
+[09:40:08.279] <Jack Works>
+😭
+
+[18:09:07.777] <ljharb>
+yes, elision is allowed and should simply ignore that item
+
+[18:12:18.686] <Jack Works>
+All the easy part of the spec is done
+
+[18:14:15.146] <Jack Works>
+The rest work:
+- Object & Array pattern (not that hard, because I can copy cache semantics from the old spec)
+- Extractor pattern (depends on RS of Array pattern)
+- Binding pattern (don't know how to do this, so I'll leave it to the last)
+
+[18:41:26.549] <Jack Works>
+oh, I think match expressions need a cover grammar...
+
+[18:43:11.808] <Jack Works>
+I wonder if we can change it to postfix syntax to solve this problem, like expr matches { ... }
+
+
+2023-11-13
+[15:43:52.393] <rbuckton>
+Are we meeting today? Do we have an agenda to discuss? 
+
+[16:00:51.258] <Jack Works>
+I'm joining
+
+[16:01:00.382] <TabAtkins>
+I'm be in the meeting shortly
+
+[16:03:00.056] <ljharb>
+I’ll be a bit late also - kid home sick - but I’ll def be there
+
+
+2023-11-20
+[16:04:13.402] <Jack Works>
+https://github.com/tc39/proposal-pattern-matching/pull/295
+
+This PR is now ready. I have no more things to change before I receive any input. The Scope Analysis is left as a TODO and it won't be in this PR.
+
+I hope README PR can be updated to fit the spec because more details are considered when writing the spec than just considering the normal cases in the README
+
+[16:05:32.371] <Jack Works>
+The last thing I hope to add is private field match, `{ #field: let x }`, I didn't add it and left as an editor note. if we have this we should also have it in destructing.
+
+[16:06:35.470] <Jack Works>
+Also I found `match expression` is not easy to use when I writing examples. `Do expression` or similar semantics is necessary to write code in an ergonomic way.
+
+[16:09:50.176] <Jack Works>
+match expr and match stmt also has a syntax conflict, I think the RHS of a match clause should be like this:
+
+MatchPattern `:` lookahead != `{` Expression `;`
+MatchPattern `:` Block `;`
+
+MatchExpression: it is a SyntaxError if Block Contains Return/Break/Continue 
+
+[16:13:49.919] <Jack Works>
+https://raw.githack.com/tc39/proposal-pattern-matching/new-spec/index.html
+
+[18:45:50.302] <ljharb>
+> <@jackworks:matrix.org> The last thing I hope to add is private field match, `{ #field: let x }`, I didn't add it and left as an editor note. if we have this we should also have it in destructing.
+
+i think there should be a separate proposal to add it in destructuring, and then once it lands, both would get it
+
+[18:56:18.206] <TabAtkins>
+Yeah, I think that's reasonable.
+
+[18:56:28.258] <TabAtkins>
+No strong reason for us to jump ahead of destructuring here.
+
+
+2023-11-21
+[05:18:35.393] <Jack Works>
+problem I found with `is` expr. might be visually confusing
+
+[05:19:29.802] <Jack Works>
+```js
+if (expr is x[Symbol.toPrimitive]) {}
+```
+
+x[Symbol.toPrimitive] or (expr is x)[Symbol.toPrimitive]?
+
+[05:20:03.593] <Jack Works>
+this is basically a problem for all patterns we have, even adding `( )` around pattern does not solve this problem
+
+[05:20:54.472] <Jack Works>
+the only way I see now is to add `( )` around the whole `expr is ...`
+
+[18:59:14.732] <TabAtkins>
+`x[foo]` is a pattern, the grammar should bind that way. If you want to force the other parsing, `(expr is x)[Symbol.toPrimitive]`.
+
+[19:42:36.220] <Jack Works>
+> <@tabatkins:matrix.org> `x[foo]` is a pattern, the grammar should bind that way. If you want to force the other parsing, `(expr is x)[Symbol.toPrimitive]`.
+
+not yet IMO, then let me change another example 
+
+[19:42:51.356] <Jack Works>
+x is a and {}.toString
+
+[19:43:21.048] <Jack Works>
+{}.toString is not a valid pattern, so it means (x is a and {}).toString
+
+[20:25:45.827] <TabAtkins>
+Ah right, yes that's reasonable.
+
+[20:25:58.610] <TabAtkins>
+I mean, it's def confusing, but it's the behavior I'd expect to fall out.
+
+[20:26:42.897] <rbuckton>
+I wouldn't expect that to be valid at all
+
+[20:27:06.410] <rbuckton>
+`is` is not a MemberExpression, so `x is a and {}.toString` would just be a syntax error
+
+[20:27:53.402] <rbuckton>
+Just like `i++.toString()` is also a syntax error
+
+[20:31:35.539] <rbuckton>
+> <@tabatkins:matrix.org> `x[foo]` is a pattern, the grammar should bind that way. If you want to force the other parsing, `(expr is x)[Symbol.toPrimitive]`.
+
+I'm not certain how useful `x[foo]` would be as a pattern, as its arguably *vanishingly* rare that anyone would publish an API that puts an extractor/matcher in a symbol-named property of an object, as that results in a very poor developer experience.
+
+[20:32:09.802] <TabAtkins>
+`x is arr[1]`
+
+[20:32:18.074] <rbuckton>
+`x is { [foo]: let y }` is definitely a valid pattern
+
+[20:32:56.341] <rbuckton>
+> <@tabatkins:matrix.org> `x is arr[1]`
+
+That looks more like someone might have been confused as to how array destructuring works.
+
+[20:33:17.773] <TabAtkins>
+There is no meaningful difference between that and `x is obj.foo`
+
+[20:36:08.124] <rbuckton>
+`obj.foo` does not allow for arbitrary expression evaluation inside of a pattern, while `obj[foo]` does, so there is a meaningful difference.
+
+[20:38:41.678] <rbuckton>
+My point is that the 99%+ use case is going to be either `x is foo` or `x is obj.foo`, so I'm not sold on how valuable `x is obj[foo]` will be, especially if it adds unnecessary complication to the grammar or semantics.
+
+[21:49:12.503] <ljharb>
+`x is obj[foo]` is critically necessary because of symbols
+
+[21:49:36.740] <ljharb>
+it was barely tolerable for decorators to not have them, and i don't think the spec or grammar complexity is relevant (in terms of priority of constiuencies)
+
+[21:50:29.693] <rbuckton>
+> <@ljharb:matrix.org> `x is obj[foo]` is critically necessary because of symbols
+
+I would argue that putting a custom extractor you want to match *against* behind a symbol is a terrible API design.
+
+[21:50:31.657] <ljharb>
+there's a huge "expected usage" difference where it's unlikely people will decorate with a symbol or computed property of an object, but it's very likely they'll want to match against one
+
+[21:50:42.438] <ljharb>
+it doesn't have to be a custom extractor, `is` isn't just for those.
+
+[21:53:47.619] <rbuckton>
+It would still be a poor design choice, to store the thing you want to match against behind a symbol, whatever it is. I'm also not saying we _shouldn't_ have it, but that if it came down to a choice over whether to have that capability vs almost any other piece of the proposed pattern matching syntax, I would cut indexed access in a pattern first.
+
+[22:05:35.455] <TabAtkins>
+the fact that you can match against something in `foo.bar` implies that you need to be able to match against something in `foo[0]`. Symbols don't even factor into it; this is purely just that JS does not make a meaningful distinction between dot property access and bracket property access, and we shouldn't either.
+
+
+2023-11-22
+[00:19:03.485] <Jack Works>
+yes, match against arr[0] is a legit use case
+
+[00:20:32.524] <Jack Works>
+> <@rbuckton:matrix.org> `is` is not a MemberExpression, so `x is a and {}.toString` would just be a syntax error
+
+ok...? I do not quite understand how this works, can you explain more? now it is a relational expression, that already makes x is {}. toString illegal?
+
+[00:33:10.904] <rbuckton>
+Yes, if `is` is in RelationalExpression, then `is {}.anything` is illegal
+
+[00:33:53.924] <rbuckton>
+`a in b.c` is legal because the right-hand side of `in` allows MemberExpression. 
+
+[00:35:14.861] <rbuckton>
+`a is pattern` doesn't parse a MemberExpression on the right, it parses a MatchPattern, so it only allows a	`.` if it is specified in syntax
+
+[00:36:51.770] <Jack Works>
+🤔🤔🤔🤔🤔
+
+[00:37:31.603] <rbuckton>
+We allow `a is b.c` because you've explicitly specified PatternMatchingMemberExpression: https://raw.githack.com/tc39/proposal-pattern-matching/new-spec/index.html#prod-PatternMatchingMemberExpression
+
+[00:37:39.879] <Jack Works>
+that's interesting, what is legal to follow a relational expression directly?
+
+[00:38:26.672] <Jack Works>
+I want to make sure nothing is visually confusing
+
+[00:57:13.937] <rbuckton>
+there are two ways to think about "to the right":
+
+1. When parsing a _RelationalExpression_, what can be parsed for any given production on the right of a relational operator. For example, in ``RelationalExpression `<` ShiftExpression``, what kind of things can be parsed if you only look at _ShiftExpression_.
+2. When parsing productions top-down, if a production contains a _RelationalExpression_, what kind of things can you parse after the RelationalExpression itself is finished.
+
+For (1), given `A < B`, `B` can be anything that can be parsed in a _ShiftExpression_:
+
+- ShiftExpression: `<<`, `>>`, `>>>` (i.e., `A < B << C` is parsed as `A < (B << C)`)
+- AdditiveExpression: `+`, `-` (i.e., `A < B + C` is parsed as `A < (B + C)`)
+- MultiplicativeExpression: `*`, `/`, `%` (i.e., `A < B * C` is parsed as `A < (B * C)`)
+- UpdateExpression: postfix `++`, `--`
+- LeftHandSideExpression/OptionalExpression/MemberExpression/CallExpression: `?.`, `[`, `.`, `````
+
+For (2), you look at anything that can _contain_ a RelationalExpression on the left of some other terminal/nonterminal:
+
+- RelationalExpression: `<`, `<=`, `>`, `>=`, `instanceof`, `in` (i.e., in `A < B`, `A` can be a RelationalExpression, so it can be followed by `<`, etc.)
+- EqualityExpression: `==`, `===`, `!=`, `!==`
+- BitwiseANDExpression: `&`
+- BitwiseXORExpression: `^`
+- BitwiseORExpression: `|`
+- LogicalANDExpression: `&&`
+- LogicalORExpression: `||`
+- CoalesceExpression: `??`
+- ConditionalExpression: `?`, `:`
+- AssignmentExpression: `=`, `+=`, `-=`, etc.
+- Expression: `,`
+- Anything that follows where Expression can be used
+
+[01:00:35.392] <rbuckton>
+So in `A < B`, if `B` is just an identifier, the following tokens could legally follow it:
+- From (1): `<<`, `>>`, `>>>`, `+`, `-`, `*`, `/`, `%`, `++`, `--`, `?.`, `[`, `.`, `(`, `` ` ``
+- From (2): `<`, `<=`, `>`, `>=`, `==`, `===`, `!=`, `!==`, `&`, `^`, `|`, `&&`, `||`, `??`, `?`, `:`, `=`, `+=` (and other compound ops), `,`, plus anything that can follow _Expression_ in the grammar.
+
+[01:01:34.267] <rbuckton>
+Everything that comes from (1) is only legal because it is specifically part of the grammar defined for _RelationalExpression_. Everything that comes from (2) is legal because some other production defines it as following a _RelationalExpression_.
+
+[01:03:27.212] <rbuckton>
+So for an `is` pattern, you will always contend with (2), but the grammar you supply for MatchPattern will define (1). The caveat, of course, being ASI and how it applies to ambiguous tokens like `+`, `-`, `(`, and `[` that can start a new statement.
+
+[01:04:03.029] <Jack Works>
+thanks, this is very helpful
+
+[01:04:14.122] <rbuckton>
+Since `.` is defined in (1) for a given RelationalExpression, it only really has the meaning we ascribe to it given the syntax we define.
+
+[01:04:44.156] <Jack Works>
+for is expression, the only valid set is from (2)
+
+[01:05:28.288] <Jack Works>
+so, a confusing case (especially for JSX users) will be `x is < y > z ...`
+
+[01:06:40.208] <rbuckton>
+Correct. Per the pattern grammar, `a is b.c` is legal only because we define it as part of PatternMatchingMemberExpression, which limits what can be the starting token to Identifier, `this`, `super`, and a MetaProperty (like `new.target`)
+
+[01:07:05.047] <Jack Works>
+and it is visually confusing, no parse confusing because JSX element is not a pattern
+
+[01:07:59.011] <rbuckton>
+Yes. In regular JS, it would be parsed as `(x is < y) > z` since _RelationalPattern_ can appear on the left. 
+
+[01:10:01.867] <rbuckton>
+JSX has its own set of parsing concerns, given that JSX also looks like valid JS when you consider ASI, and requires either infinite lookahead or a fairly aggressive cover grammar to address:
+```js
+a
+<b>c 
+```
+
+[01:11:21.715] <rbuckton>
+That visual confusion can be addressed via linters or limitations on JSX syntax. Also, `x is < y > z` is somewhat meaningless because its rare to compare booleans relationally.
+
+[01:12:13.081] <Jack Works>
+another case I can think of is developers might forgot to add `and` and let it becomes `x is > 10 < 20` (should be `x is > 10 and < 20`), but I think it's not a problem we need to care about
+
+[01:12:26.050] <rbuckton>
+I also wouldn't expect that `x is <y>` would be meaningful in a file that had both JSX and pattern matching, I could never see it as a blessed syntax.
+
+[01:13:16.374] <rbuckton>
+> <@jackworks:matrix.org> another case I can think of is developers might forgot to add `and` and let it becomes `x is > 10 < 20` (should be `x is > 10 and < 20`), but I think it's not a problem we need to care about
+
+This seems like something a type system could catch (i.e., `boolean` and `number` are not comparable)
+
+[01:14:13.205] <Jack Works>
+I think `is` expression is ok now
+
+[01:14:37.871] <Jack Works>
+we should discuss about do-expression like semantics (for match clauses) in the next meeting
+
+[01:19:33.252] <rbuckton>
+Fyi, I have a concern with the editors note here: https://raw.githack.com/tc39/proposal-pattern-matching/new-spec/index.html#prod-MemberExpressionPattern:~:text=All%20productions%20except,can%20be%20removed.
+
+I would argue that `` PatternMatchingMemberExpression `.` IdentifierName `` is also a minimum requirement, otherwise this will not meet my needs for Extractors and ADT enums. I think `?.` could be dropped, as DecoratorMemberExpression does not support it and I'm not even clear on what matching against an optional chain should even mean.
+
+[01:22:04.725] <Jack Works>
+matches when both sides are undefined or the same value?
+
+[01:25:11.425] <rbuckton>
+There's a conflicting interpretation that it could mean "if the property isn't present, don't throw and _don't match_".
+
+[01:25:31.749] <rbuckton>
+vs "if the property isn't present, don't throw and _match `undefined`_"
+
+[01:26:34.865] <rbuckton>
+I think both are equally valid interpretations, and I'd much rather just err on the side of "don't support this"
+
+[01:26:47.925] <Jack Works>
+ok, I'll remove this
+
+[01:34:47.747] <Jack Works>
+I'll also add `x[Expression]` as a valid PatternMatchingMemberExpression
+*already updated.
+
+[01:35:26.035] <Jack Works>
+since `{ x: array[0] }` is a valid use case, and we already have arbitrary expression interpolation in this `{ [Symbol.iterator]: ... }`
+

@@ -1,0 +1,1230 @@
+2020-12-01
+[01:40:17.000] <jmdyck>
+Bakkot: I'm tweaking my static analysis to detect cases like #2238
+
+[01:40:27.000] <Bakkot>
+jmdyck: sweet
+
+[01:49:51.000] <jmdyck>
+found the cases in #2238, plus two more.
+
+[01:50:44.000] <jmdyck>
+Also, getting a complaint that relates to PerformEval.
+
+[01:51:44.000] <jmdyck>
+(which isn't a built-in, but `eval` directly returns whatever it returns, so it has similar return-type constraint)
+
+[01:53:17.000] <jmdyck>
+but I've mostly convinced myself that it's not a problem
+
+[02:09:30.000] <Bakkot>
+I think step 30, which returns Completion(result) instead of just result, is probably a bug - `result` is already going to be a completion
+
+[02:09:38.000] <Bakkot>
+actually, "Completion()` as an AO doesn't... mean anything
+
+[02:09:53.000] <Bakkot>
+oh, wait, yes it does
+
+[02:09:58.000] <Bakkot>
+"The abstract operation Completion(completionRecord) is used to emphasize that a previously computed Completion Record is being returned"
+
+[02:10:01.000] <Bakkot>
+ok, all is well
+
+[02:11:13.000] <jmdyck>
+the complaint arose because "the result of evaluating X" can in general be a Reference Record; but presumably not when X is a ScriptBody, so PerformEval should be safe
+
+[02:12:09.000] <Bakkot>
+yeah, makes sense
+
+[02:12:58.000] <Bakkot>
+(I kind of want to change that, incidentally - it's conceptually pretty weird. but I need to think more about whether it's practical to have a separate path for evaluate-for-reference without adding a bunch of duplication.)
+
+[02:14:47.000] <jmdyck>
+I'm also getting some complaints about functions possibly returning ~empty~, but they might be false positives, and they're not what 2238 is looking at, so I think I'll ignore them for now.
+
+[02:15:10.000] <Bakkot>
+functions as in AOs, or es functions?
+
+[02:15:17.000] <jmdyck>
+es functions
+
+[02:15:42.000] <jmdyck>
+(no problem for an AO to return ~empty~, in general)
+
+[08:01:35.000] <mathiasbynens>
+rkirsling: yes, it's a Hixie quote
+
+[08:02:01.000] <mathiasbynens>
+rkirsling: https://lists.whatwg.org/pipermail/whatwg-whatwg.org/2009-August/063981.html is the true source, I think
+
+[08:02:55.000] <mathiasbynens>
+ah no, the other link predates that, so never mind — the Smooshgate post points to the right place :)
+
+[14:30:33.000] <bradleymeck>
+rkirsling: i usually hear "spec fiction" not "work of fiction"
+
+[15:04:33.000] <jmdyck>
+There's also "specifiction": https://www.urbandictionary.com/define.php?term=specifiction
+
+
+2020-12-03
+[02:23:42.000] <Bakkot>
+today I learned: the ES spec does not fully define the value of number literals
+
+[02:24:05.000] <Bakkot>
+hosts are permitted two different interpretations of 111111111111111122949
+
+[02:26:28.000] <Bakkot>
+(specifically, the exact float 111111111111111131136 and the exact float 111111111111111114752)
+
+[02:43:01.000] <Bakkot>
+100000000000000008191 is the least such (non-negative integer) string with this property I think; implementations are allowed to interpret it as either 100000000000000000000 or 100000000000000016384
+
+[05:57:40.000] <jmdyck>
+Bakkot: and even though 111111111111111114752 is exactly representable as a Number, implementations aren't obliged to give that Number as the value of that literal.
+
+[05:59:29.000] <Bakkot>
+jmdyck hm, how not?
+
+[06:00:12.000] <Bakkot>
+by my reading they can choose either the Number which represents the MV of `111111111111111114750` or the Number which represents the MV of `111111111111111114760`, but those are the same Number
+
+[06:02:36.000] <jmdyck>
+oh right, i'm looking at the wrong thing.
+
+[08:39:13.000] <gibson042>
+it also applies to DecimalLiteral productions with an ExponentPart, e.g. `1.86264514923095703125e-9`
+
+[08:43:08.000] <gibson042>
+err, but I guess that example would also need to fall halfway between (negative) powers of 2
+
+[16:49:43.000] <Bakkot>
+I wonder if there are actually implementation differences here or if we could nail this down
+
+[16:52:05.000] <jmdyck>
+eshost on a few examples?
+
+[16:52:17.000] <Bakkot>
+the ones I've tried have all had agreement
+
+[16:53:31.000] <Bakkot>
+(it's a little harder to test in chakra because they have a bug with printing, but I am pretty sure)
+
+[16:55:37.000] <jmdyck>
+but nailing it down would presumably be a normative change, so probably a separate PR?
+
+[16:57:36.000] <Bakkot>
+indeed
+
+[16:58:43.000] <Bakkot>
+for your PR I would like to answer the narrower question of whether number for the value of the literal itself is ever not among the two alternatives given
+
+[16:59:15.000] <Bakkot>
+I have pretty much convinced myself it is not for integers, but still need to think about numbers with fractional parts
+
+[16:59:52.000] <jmdyck>
+But if nail-down PR lands first, it's moot for my PR.
+
+[17:01:13.000] <jmdyck>
+i.e., that narrower question is moot.
+
+[17:01:26.000] <Bakkot>
+true! but that can't happen until Jan 25 at the earliest, and I was hoping to get yours in before then
+
+[17:01:32.000] <jmdyck>
+k
+
+[17:02:02.000] <Bakkot>
+(though admittedly we do often leave things open for well over two months)
+
+[17:02:31.000] <jmdyck>
+it's already been around for 6 months, could wait longer.
+
+[22:04:00.000] <rkirsling>
+wow, this "construct typed array from existing typed array with custom ArrayBuffer" thing is annoying
+
+[22:04:39.000] <rkirsling>
+(https://tc39.es/ecma262/#sec-initializetypedarrayfromtypedarray)
+
+[22:50:32.000] <shu>
+yes
+
+[23:16:36.000] <shu>
+leobalter: ping, got a test262 harness question
+
+[23:17:21.000] <leobalter>
+shu hi
+
+[23:18:03.000] <shu>
+leobalter: what's the difference between this directory https://github.com/tc39/test262/tree/main/tools/packaging and this repo https://github.com/test262-utils/test262-harness-py?
+
+[23:18:09.000] <shu>
+did the latter move into the former?
+
+[23:22:21.000] <leobalter>
+some years ago we tried to move the python harness out of Test262
+
+[23:22:49.000] <leobalter>
+in order to communicate the people involved directly on Test262 are not doing active maintenance to it
+
+[23:23:05.000] <leobalter>
+I'm trying to find some issue/pr referencing this
+
+[23:23:19.000] <shu>
+well, the two are currently out of sync
+
+[23:23:23.000] <shu>
+which one should i be using?
+
+[23:23:32.000] <shu>
+it seems like the in-tree one is more recent
+
+[23:24:23.000] <leobalter>
+it's only more recent because there is a change related to the `main` branch
+
+[23:25:18.000] <leobalter>
+https://github.com/tc39/test262/pull/748
+
+[23:25:59.000] <shu>
+so... i should be using the one in test262-harness-py?
+
+[23:26:00.000] <leobalter>
+the remaining parts in the Test262's packaging folder are to generate tests for the website, but it's not maintained anymore
+
+[23:26:18.000] <shu>
+i see
+
+[23:26:21.000] <shu>
+okay, thanks
+
+[23:26:42.000] <leobalter>
+well, if you only have 2, yes, but I believe the proper python harness is on v8
+
+[23:27:09.000] <shu>
+there's been some copyright header linting that started complaining recently, trying to track down what needs to be updated
+
+[23:28:42.000] <shu>
+it'd be good to deduplicate this parseTestRecord thing, though
+
+[23:30:45.000] <leobalter>
+yes, IIRC there is a parseTestRecord equivalent in V8, but I still need to find it
+
+[23:41:27.000] <shu>
+we use the copy in test262-harness-py
+
+[23:42:00.000] <shu>
+both the harness repo and the main test repo are cloned into the v8 tree, and the python stuff in the harness repo are used
+
+[23:43:20.000] <leobalter>
+yes, and I remember that harness is the reason I stopped trying to remove the Copyright header requirement
+
+[23:44:25.000] <leobalter>
+unfortunately there is a lot of legacy pieces there. I would need to dedicate a better time to refactor it without compromising v8's test262 execution
+
+
+2020-12-04
+[03:38:58.000] <rkirsling>
+can anyone justify the behavior here?
+
+[03:38:58.000] <rkirsling>
+https://github.com/tc39/test262/blob/main/test/built-ins/TypedArrayConstructors/ctors/typedarray-arg/same-ctor-buffer-ctor-species-custom.js
+
+[03:39:21.000] <rkirsling>
+this is the "normal" case of this completely absurd path
+
+[03:39:54.000] <rkirsling>
+(the docblock there is out of date but you can see https://tc39.es/ecma262/#sec-initializetypedarrayfromtypedarray)
+
+[03:40:49.000] <rkirsling>
+my earlier "construct typed array from existing typed array with custom ArrayBuffer" is evidently a simplified description
+
+[03:41:41.000] <rkirsling>
+what we actually do is create the typed array we meant to create with a normal ArrayBuffer...but ensure that that ArrayBuffer's prototype is set to inputTypedArray.constructor[@@species].prototype
+
+[03:42:08.000] <rkirsling>
+I just made a patch to support this in JSC but I feel like I want to take a shower
+
+[03:43:01.000] <rkirsling>
+is there a reason for this path to exist?
+
+[03:43:19.000] <rkirsling>
+could we remove it if said patch is not landed?
+
+[03:51:38.000] <Bakkot>
+rkirsling that test does not say `inputTypedArray.constructor[@@species].prototype`
+
+[03:51:50.000] <Bakkot>
+it says `inputTypedArray.buffer.constructor[@@species].prototype`
+
+[03:51:59.000] <rkirsling>
+aaaargh typos
+
+[03:52:02.000] <rkirsling>
+thanks
+
+[03:52:02.000] <Bakkot>
+which is marginally more reasonable
+
+[03:53:01.000] <Bakkot>
+my position on this is that we should get rid of symbol.species in general but _especially_ for ArrayBuffers, which are intended to be low-level
+
+[03:53:05.000] <Bakkot>
+cc shu ^
+
+[03:57:07.000] <rkirsling>
+that would be amazing
+
+[03:57:21.000] <rkirsling>
+and a natural next step in this long crusade lol
+
+[04:11:48.000] <shu>
+Bakkot: definitely agreed
+
+[04:15:22.000] <devsnek>
+we should add an api to convert between string and Uint16Array
+
+[04:27:04.000] <rkirsling>
+Bakkot: shu: do we know about any web compat obstacles?
+
+[04:54:48.000] <Bakkot>
+I'm not aware of any, and would be... pretty surprised to learn there were any (for ArrayBuffer in particular)
+
+[04:58:21.000] <rkirsling>
+sweet
+
+[05:00:52.000] <rkirsling>
+maybe we can hash out a plan
+
+[16:08:36.000] <shu>
+rkirsling: Bakkot: i'm landing a flag in V8 that lets you toggle builtin subclassing
+
+[16:09:00.000] <shu>
+waiting to see if we can get an intern to do it as an intern project before trying to staff it otherwise
+
+[16:09:16.000] <shu>
+someone would need to modify all the built-ins to toggle behavior depending on the flag, then run it to see what breaks
+
+[16:09:45.000] <shu>
+if the answer is "everything breaks", then i'm thinking we dial it back bit by bit to test the things we want to remove surgically, like ABs
+
+[16:33:55.000] <devsnek>
+"Google Sending Wave Of Interns to Break The Web"
+
+[16:52:20.000] <shu>
+are you a staff writer for The Register?
+
+[17:23:08.000] <devsnek>
+shu: no but it seems i have potential 😄
+
+[20:54:36.000] <rkirsling>
+shu: oh duh I totally spaced on that proposal
+
+[20:55:53.000] <shu>
+rkirsling: no worries, i don't think it's very urgent
+
+[20:56:00.000] <shu>
+another few months won't change the compat risk
+
+[20:58:53.000] <rkirsling>
+sure
+
+[21:13:32.000] <rkirsling>
+shu: do you think we should leave the relevant tests failing as web compat insurance?
+
+[21:14:03.000] <rkirsling>
+I'm leaning toward yes myself
+
+[21:57:51.000] <rkirsling>
+(or I guess a different phrasing is "does it make your case any easier to argue for?")
+
+[22:36:07.000] <shu>
+rkirsling: sorry, which tets?
+
+[22:36:08.000] <shu>
+tests*
+
+[22:36:51.000] <rkirsling>
+the ones for "constructing a typed array from an existing typed array with a custom ArrayBuffer"
+
+[22:56:28.000] <shu>
+i must've missed something, why would they start failing now?
+
+[22:56:31.000] <shu>
+or have they always failed?
+
+[22:57:48.000] <rkirsling>
+shu: they always have, I just wrote a patch to correct them last night
+
+[22:58:06.000] <shu>
+ah ha
+
+[22:58:17.000] <shu>
+yes, let's leave them in
+
+[23:00:52.000] <rkirsling>
+I guess Yusuke thought by the look of the proposal that it might take quite a while and it would be easy to reverse the implementation part
+
+[23:00:55.000] <rkirsling>
+but hmm
+
+
+2020-12-07
+[15:24:13.000] <jmdyck>
+wrt #2219, is it possible to ascertain statically whether [[AlreadyCalled]] is a Boolean or a record?
+
+[19:33:10.000] <jmdyck>
+Bakkot: At https://github.com/tc39/notes/blob/feature/2020-11/meetings/2020-11/nov-16.md#ecma262-status-update, the link for "slides" is wrong. Could you fix that?
+
+[19:34:01.000] <Bakkot>
+will do
+
+[19:53:12.000] <jmdyck>
+Bakkot: is anyone working on 1742 (Execution Context as a Record) yet?
+
+[20:07:42.000] <Bakkot>
+jmdyck: not to my knoweldge
+
+[20:09:41.000] <Bakkot>
+re 2219: technically, yes: it is a record on AllSettled resolve/reject functions, not on any other kind of functions
+
+[20:13:04.000] <Bakkot>
+but I think the static analysis necessary to track that is probably overkill and were I doing it myself I'd just special-case those
+
+
+2020-12-09
+[16:00:51.000] <jmdyck>
+re the PDF rendering of the ES spec: what do people not like about it? It seems mostly okay to me.
+
+[16:16:24.000] <jackworks>
+Does it support links from the category to the content?
+
+
+2020-12-13
+[05:15:11.000] <jmdyck>
+ljharb: after pushing, I realized that I forgot to add "(#1994)" to the commits. but i see you already took care of that.
+
+[05:15:33.000] <ljharb>
+jmdyck: thanks, no worries :-) it wasn't rebased on latest master anyways; i took care of both
+
+[05:17:19.000] <jmdyck>
+ah, i rebased it to master yesterday, so missed the latest merge.
+
+[06:46:57.000] <Bakkot>
+devsnek: I had a couple editorial comments on #2216, but it mostly looks good
+
+[06:47:03.000] <Bakkot>
+needs a rebase, also
+
+[06:53:45.000] <devsnek>
+I'll take a look, thanks
+
+
+2020-12-16
+[05:54:00.000] <Bakkot>
+I am not sure I could have told you what `[,0].reduce(() => console.log('called'))` does without looking it up or reading the algorithm
+
+[05:54:35.000] <ljharb>
+off the top of my head, i'd assume either it was called once (with undefined and 0), or that it throws lacking an initial value
+
+[05:55:17.000] <ljharb>
+knowing that it's ES5 would more strongly imply the latter, i guess
+
+[05:55:50.000] <ljharb>
+lol seems like it does neither, fun
+
+[05:56:13.000] <ljharb>
+`[undefined,0].reduce(() => console.log('called'))` seems to do the first thing tho
+
+[06:02:26.000] <Bakkot>
+a fun consequence of `reduce` ignoring holes is that, unlike all the other functional array processing methods (map, filter, every, indexOf, find, etc) it is impossible to write `.join` in terms of `.reduce`
+
+[06:02:48.000] <Bakkot>
+though I guess that would be better phrased as being a consequence of `join` _not_ ignoring holes, it being the odd one out
+
+[06:02:58.000] <ljharb>
+all the ES6+ ones don't ignore holes tho, right?
+
+[06:03:02.000] <ljharb>
+find, findIndex
+
+[06:03:22.000] <ljharb>
+i'm pretty sure the ES6+ pattern is "pretend sparse arrays don't exist"
+
+[06:03:59.000] <Bakkot>
+oh, yeah, `find` does get called for holes
+
+[06:04:11.000] <Bakkot>
+`.includes` too
+
+[06:04:14.000] <Bakkot>
+I forgot we did that
+
+[06:04:19.000] <Bakkot>
+`flatMap` does its own thing
+
+[06:04:46.000] <ljharb>
+does flatMap not call holes??
+
+[06:05:10.000] <Bakkot>
+what would it call them with?
+
+[06:05:18.000] <ljharb>
+undefined
+
+[06:05:27.000] <Bakkot>
+anyway no, it does not
+
+[06:05:33.000] <ljharb>
+ouch, that seems like an oversight
+
+[06:05:43.000] <ljharb>
+not worth fixing ofc, but a pretty big mistake considering the post-ES6 pattern
+
+[06:05:56.000] <Bakkot>
+it was intentional
+
+[06:06:00.000] <Bakkot>
+https://github.com/tc39/proposal-flatMap/issues/29
+
+[06:06:46.000] <ljharb>
+that issue doesn't imply it was intentional, it implies it should treat holes as undefineds :-/
+
+[06:06:58.000] <ljharb>
+oh i guess your last comment does
+
+[06:07:12.000] <ljharb>
+ok, symmetry with `map` does seem reasonable
+
+[06:07:18.000] <ljharb>
+fair enough
+
+[06:08:30.000] <ljharb>
+seems like a decent precedent then - new stuff treats holes as undefineds, but symmetry with old stuff wins
+
+[06:10:11.000] <Bakkot>
+yeah
+
+[06:11:33.000] <Bakkot>
+dunno how many new array methods like this there will be to add
+
+[06:11:54.000] <Bakkot>
+`findLast` will get the new-semantics, fortunately, since `find` has them
+
+[06:12:34.000] <Bakkot>
+I guess if we add a non-mutating `.reversed` it will probably have to preserve holes
+
+[06:12:41.000] <ljharb>
+indeed
+
+[07:04:57.000] <rkirsling>
+holes sure are weird
+
+[16:53:12.000] <shu>
+ystartsev: have y'all shipped .at() yet and seen anything?
+
+[16:53:32.000] <shu>
+ystartsev: i flipped the flag a little under 2 weeks ago and haven't seen any bug reports yet for Canary
+
+
+2020-12-17
+[03:09:24.000] <Bakkot>
+I have a floating-point question:
+
+[03:09:33.000] <Bakkot>
+Are there any strings of digits (maybe including a decimal point) with more than 20 significant digits such that the three algorithms "set everything after the 20th significant digit to a 0, then choose the nearest double", "set everything after the 20th significant digit to a 0, increment the digit in the 20th place, then choose the nearest double", and "choose the nearest double" produce three distinct values, rather than just two?
+
+[03:09:33.000] <Bakkot>
+ (You can get two from e.g. "100000000000000008191".) Resolving ties with roundTiestToEven, though I don't think it matters.
+
+[03:09:59.000] <Bakkot>
+I am _almost_ certain the answer is no but I would like to be more confident.
+
+[03:16:06.000] <Bakkot>
+(it's mostly subnormals and stuff that I'm worried about; I've convinced myself of it for integers.)
+
+[21:40:29.000] <jorendorff>
+function f() { throw "BAD"; }  null.name = f();
+
+[21:40:51.000] <jorendorff>
+The standard seems to say this should throw a TypeError. Is that right?
+
+[21:41:06.000] <jorendorff>
+We end up at: https://tc39.es/ecma262/#sec-evaluate-property-access-with-identifier-key
+
+[21:41:29.000] <jorendorff>
+from: https://tc39.es/ecma262/#sec-property-accessors-runtime-semantics-evaluation
+
+[21:43:14.000] <jorendorff>
+from step 1.a of: https://tc39.es/ecma262/#sec-assignment-operators-runtime-semantics-evaluation
+
+[21:43:36.000] <jorendorff>
+It seems pretty clear f() should never be called. But it is called in V8 and SM
+
+[21:44:32.000] <jorendorff>
+es6draft follows the spec. ugh
+
+[21:45:41.000] <jorendorff>
+JSC throws "BAD" too
+
+[21:47:07.000] <jorendorff>
+I'm asking because the Private Fields proposal quite naturally has the same language: https://tc39.es/proposal-class-fields/#sec-private-references-runtime-semantics-evaluation
+
+[21:49:44.000] <jorendorff>
+and V8 has shipped a nonconforming implementation, such that `null.#f = f();` calls f
+
+[21:50:23.000] <ljharb>
+if all the engines don't follow the spec, then it seems plausible that the spec might need to change to match
+
+[21:50:50.000] <jorendorff>
+will file against ecma262
+
+[21:52:52.000] <ljharb>
+i wonder if this is related to the thing where `(foo) = 42` doesn't throw a syntax error
+
+[22:09:16.000] <jorendorff>
+well ... I think it's on purpose that in `f1().x = f2();`, f1 is called before f2
+
+[22:09:31.000] <jorendorff>
+everyone gets that much right, at least
+
+[22:12:31.000] <jorendorff>
+this was filed previously: https://github.com/tc39/ecma262/issues/1224
+
+[22:13:32.000] <ljharb>
+ah ok great
+
+[23:17:11.000] <shu>
+jorendorff: that reading seems right
+
+[23:19:39.000] <shu>
+i'd imagine everyone gets the ordering wrong because our bytecodes are all "fat"
+
+[23:19:58.000] <shu>
+and there's some StoreNamedProperty bytecode that encompasses the error checking
+
+
+2020-12-18
+[17:41:46.000] <jorendorff>
+ok, well, commented on #1224, will try to remember to bump it in January
+
+[17:42:14.000] <jorendorff>
+I think everyone gets the ordering wrong because it's just extra work to do it the standard way
+
+[17:43:45.000] <jorendorff>
+you can skip the extra step if you know the RHS is effect-free and can't throw. don't know how typical that is
+
+
+2020-12-20
+[16:10:21.000] <devsnek>
+have I brought up variable shadowing before? every time I use a language with that functionality I'm reminded how great it is
+
+[17:06:20.000] <Bakkot>
+devsnek do you bring this up because you've been writing python recently
+
+[17:13:27.000] <devsnek>
+Bakkot: I think python's variable semantics are a bit too crazy to be used as a valid comeback
+
+[17:14:01.000] <Bakkot>
+that wasn't a comeback, I was just curious
+
+[17:14:20.000] <devsnek>
+oh well no, I haven't been writing python recently
+
+[17:14:26.000] <Bakkot>
+python is the only language I regularly write which doesn't have shadowing (without doing extra work) and it annoys me every time
+
+[17:14:42.000] <devsnek>
+it has the weird global/local thing
+
+
+2020-12-24
+[20:40:53.000] <croraf>
+"The String type is the set of all ordered sequences of zero or more 16-bit unsigned integer values." (spec)
+
+[20:41:11.000] <Bakkot>
+yup
+
+[20:41:21.000] <croraf>
+Why is it important to say "unsigned integer values"? What makes a difference from just "values".
+
+[20:42:11.000] <Bakkot>
+They're treated as integers, not as bit sequences
+
+[20:42:32.000] <croraf>
+Where exactly?
+
+[20:42:34.000] <Bakkot>
+and, specifically, they're treated as unsigned integers, not two's complement signed integers or whatever
+
+[20:42:56.000] <Bakkot>
+here, for example: https://tc39.es/ecma262/#sec-utf16encodecodepoint
+
+[20:43:02.000] <Bakkot>
+"Let cu1 be the code unit whose value is floor((cp - 0x10000) / 0x400) + 0xD800."
+
+[20:43:15.000] <Bakkot>
+`floor((cp - 0x10000) / 0x400) + 0xD800` produces an integer, not a bit sequence
+
+[20:43:49.000] <croraf>
+OK, I thought of that.
+
+[20:46:03.000] <croraf>
+The second sentence is evecn more confusing. "The String type is generally used to represent textual data in a running ECMAScript program, in which case each element in the String is treated as a UTF-16 code unit value."
+
+[20:46:16.000] <croraf>
+https://tc39.es/ecma262/#sec-ecmascript-language-types-string-type
+
+[20:47:04.000] <Bakkot>
+What's confusing about it?
+
+[20:47:18.000] <Bakkot>
+UTF-16 code units are 16-bit unsigned integers, so that makes sense, I think
+
+[20:47:26.000] <croraf>
+Am not sure what UTF-16 code unit value is
+
+[20:47:49.000] <croraf>
+I mean I think I know what it is.
+
+[20:48:57.000] <croraf>
+Again, I'm confused why is it important to mention UTF-16 here.
+
+[20:49:30.000] <Bakkot>
+Because UTF-16 describes how to interpret these sequences of 16-bit unsigned integer values as text.
+
+[20:49:37.000] <Bakkot>
+That's what UTF-16 does, basically
+
+[20:51:04.000] <croraf>
+But I'm not sure ES dictates how will those be presented to the user.
+
+[20:51:11.000] <croraf>
+That's the job of the console, or something.
+
+[20:51:58.000] <croraf>
+The only thing where this is relevant might again come to some of these edge-case String methods
+
+[20:53:01.000] <Bakkot>
+It is useful to a reader to know that the String type, which is _formally_ just sequences of 16-bit unsigned integers, generally represents textual data, and that the way that the formal definition relates to the thing it represents is UTF-16
+
+[20:54:07.000] <croraf>
+But it doesnt mandate that String have to represent textual data, they can represent anything. It is up to the users to interpret that data as they wish.
+
+[20:54:47.000] <Bakkot>
+there's lots of methods which produce Strings - `toString`, most notably. The sequences of integers they produce are chosen to make sense under utf-16, not any other relationship between integers and text.
+
+[20:55:25.000] <Bakkot>
+similarly there's lots of methods which consume strings, and the strings they consume make sense as textual data under utf-16, not under other relationships between sequences of integers and text
+
+[20:55:27.000] <croraf>
+And I check now, my source code encoding is UTF-8, I'm confused what are the implications of this then.
+
+[20:56:19.000] <croraf>
+And also in node, writeableStream.write uses utf-8 by default.
+
+[20:56:41.000] <Bakkot>
+those aren't really relevant to the spec
+
+[20:57:56.000] <jmdyck>
+As far as the spec is concerned, source text is a sequence of Unicode code points.
+
+[20:58:20.000] <croraf>
+So when I write code (I think the de facto source code standard is utf-8) and when I write a string literal. I guess the IDE still converts the characters into UTF 16?
+
+[20:58:28.000] <Bakkot>
+(gotta run but I will try to answer further questions when I get back in a few hours)
+
+[20:58:47.000] <croraf>
+ok, ty. I don't have my questions formulated nicely yet. I'm like poking :D
+
+[21:35:30.000] <devsnek>
+croraf: in the context of the theoretical specification, the js engine is converting your utf8 source text to utf16
+
+[21:35:50.000] <devsnek>
+as part of some mechanism not described in the spec
+
+[21:41:16.000] <devsnek>
+(in reality engines try to use utf8 over utf16 as much as possible because it's generally half the size)
+
+[22:39:08.000] <croraf>
+devsnek, how does the JS engine even know how is my source encoded?
+
+[23:40:48.000] <devsnek>
+croraf: depends on the engine. in V8 for example, the api is Compile(String) and you have to create a String from one of these apis https://gc.gy/2c499887-8cd2-4c40-9f30-396b63c256ea.png
+
+[23:41:59.000] <croraf>
+I don't understand
+
+[23:42:22.000] <devsnek>
+ok
+
+[23:42:40.000] <croraf>
+I input UTF-8 string into JS engine
+
+[23:42:46.000] <devsnek>
+yes
+
+[23:42:58.000] <croraf>
+That is I convert my source code string, into sequence of bytes
+
+[23:43:05.000] <devsnek>
+sure
+
+[23:43:18.000] <croraf>
+using UTF-8 encoding, how does V8 know to interpret that?
+
+[23:43:31.000] <devsnek>
+i'm not sure what you're asking
+
+[23:43:45.000] <croraf>
+how does it know that I inputed "const" and not somethim like "xyz" using some other encoding.
+
+[23:44:07.000] <devsnek>
+it checks if string[0] is 'c' and string[1] is 'o' and etc
+
+[23:44:28.000] <croraf>
+Because the JS engine sees   Byte8: 12, FA, 2F, 3C, 4D
+
+[23:44:41.000] <devsnek>
+did you look at the screenshot i sent
+
+[23:44:48.000] <croraf>
+Yes, I didnt get it
+
+[23:44:52.000] <devsnek>
+like you would do
+
+[23:45:11.000] <devsnek>
+`String::NewFromUtf8(some utf8 encoded data)`
+
+[23:45:23.000] <devsnek>
+or `String::NewFromOneByte(some latin1 encoded data)`
+
+[23:45:35.000] <croraf>
+OK, and you would get 3 strings
+
+[23:45:40.000] <croraf>
+And which one would you pick?
+
+[23:45:42.000] <devsnek>
+what
+
+[23:45:55.000] <devsnek>
+i'm confused
+
+[23:46:29.000] <croraf>
+If the JS engine sees only bytes of data:  Byte8: 12, FA, 2F, 3C, 4D
+
+[23:46:33.000] <devsnek>
+right
+
+[23:46:47.000] <croraf>
+how does it know with which encoding scheme to decode this into meaningful tokens.
+
+[23:46:53.000] <devsnek>
+because you told it
+
+[23:47:10.000] <devsnek>
+for example `String::NewFromUtf8([12, FA, 2F, 3C, 4D])`
+
+[23:47:16.000] <devsnek>
+you're calling the `NewFromUtf8` api
+
+[23:47:20.000] <devsnek>
+which tells it the data is utf8
+
+[23:47:30.000] <croraf>
+But I'm just using "node my_source.js"
+
+[23:47:46.000] <croraf>
+I'm not telling "node mySource.js --encoding utf-8"
+
+[23:47:48.000] <devsnek>
+node assumes the input is utf8
+
+[23:47:56.000] <croraf>
+And if it is not?
+
+[23:48:13.000] <devsnek>
+it will be interpreted incorrectly
+
+[23:48:17.000] <croraf>
+Can I add this --encoding flag?
+
+[23:48:19.000] <devsnek>
+and probably throw a syntaxerror
+
+[23:48:22.000] <devsnek>
+no
+
+[23:48:42.000] <croraf>
+So I can use Node only with UTF-8 encoded source code?
+
+[23:48:53.000] <devsnek>
+more or less
+
+[23:49:00.000] <croraf>
+ok, thx :)
+
+[23:55:38.000] <croraf>
+Now, in constructing the String from the string literal, the engine will interpret the utf-8 encoded bytes as Unicode symbols and will construct the string into memory (an array of 2byte pairs) where it will encode this Unicode symbols using utf-16?
+
+[23:57:35.000] <devsnek>
+a real engine will probably use utf8 unless the characters are larger than that allows
+
+[23:57:54.000] <devsnek>
+in the spec everything is just utf16 all the time so it doesn't matter
+
+[23:59:57.000] <croraf>
+In JS string is immutable, so adding "asd" + "c" creates a new array in memory, right? Where the old "asd" array remains
+
+
+2020-12-25
+[00:00:07.000] <croraf>
+separately existing.
+
+[00:01:09.000] <devsnek>
+croraf: in the spec that is how that works, yes
+
+[00:01:43.000] <devsnek>
+in engines they will do lots of optimizations with different string representations
+
+[00:02:08.000] <devsnek>
+if you did "asd" + "c" you'd probably get a special placeholder value that just says "i am the result of asd plus c"
+
+[00:02:16.000] <devsnek>
+instead of a new string containing asdc
+
+[00:03:30.000] <croraf>
+OK. Without optimization (or if some chars require) the string will be allocated as "pairs of bytes filled with utf-16 encoded values for the string"
+
+[00:03:54.000] <devsnek>
+i'd call it an array of u16 values
+
+[00:04:00.000] <devsnek>
+but yeah you could say pairs of bytes
+
+[00:05:02.000] <croraf>
+And here we come to these peculiarities of charAt, charCodeAt and codePointAt, and perhaps some more.
+
+[00:05:42.000] <croraf>
+That is when the Unicode symbol requires 2 byte-pairs.
+
+[00:07:05.000] <croraf>
+If you have for example "abX" where X requires 2 byte-pairs. Using "abX".charAt(2) and "abX".charAt(3) would both give something other than "X", right?
+
+[00:09:11.000] <Bakkot>
+when you say "2 byte-pairs", are you talking about surrogate pairs?
+
+[00:09:33.000] <Bakkot>
+if so, yes
+
+[00:10:06.000] <croraf>
+I havent really read surrogate pairs description in the spec carefully. But I think these should be what I talk about.
+
+[00:10:39.000] <Bakkot>
+the ES spec is not the right place to read about surrogate pairs; it is a Unicode thing, and you should read about it in that context
+
+[00:11:27.000] <croraf>
+A pair of 2  16bit  allocations next to each other, that represent a utf-16 encoding of an Unicode symbol?
+
+[00:11:40.000] <croraf>
+This is a surrogate pair?
+
+[00:11:50.000] <Bakkot>
+roughly, yes
+
+[00:13:09.000] <croraf>
+And every "regular" utf-16 symbol after this X cannot be accessed by the simple "charAt()" because the offset produced by X has to be accounted?
+
+[00:14:38.000] <Bakkot>
+you have to take into account that "abX" in your example is four characters long, and so to access the "y" in "abXy" you would need to do `.charAt(4)` instead of (as you might expect) `.charAt(3)`, yes
+
+[00:14:56.000] <croraf>
+Yes, cool, thanks!!!
+
+[00:15:29.000] <croraf>
+And charCodeAt is the same think, just it returns the unsigned integer from the 16bits
+
+[00:15:40.000] <Bakkot>
+yup
+
+[00:15:50.000] <croraf>
+(this is where the unsigned integer note is relevant :) )
+
+[00:16:37.000] <croraf>
+OK, fromCharCode seems intuitive now, String.fromCharCode(189, 43, 190, 61).
+
+[00:17:03.000] <croraf>
+Although two arguments in fromCharCode might merge to create a surrogate pair, right?
+
+[00:20:01.000] <Bakkot>
+they wouldn't really "merge", since the string itself would store both parts of the pair without knowing they have anything to do with each other, but yes, you could put a lead and trail surrogate into it and browsers would render that as the single code point represented by that pair
+
+[00:21:13.000] <croraf>
+I see. I read MDN now, and the difference is better explained that you cannot put more than 16 bits in the one argument of fromCharCode
+
+[00:22:04.000] <Bakkot>
+yeah
+
+[00:22:08.000] <Bakkot>
+there is fromCodePoint if you want that
+
+[00:22:39.000] <croraf>
+While in fromCodePoint() you can put a 32bit "supplementary character"
+
+[00:22:41.000] <croraf>
+yes
+
+[00:23:25.000] <croraf>
+OMG, I thoguht there is no codePointAt :|
+
+[00:23:28.000] <croraf>
+but there is
+
+[00:23:50.000] <Bakkot>
+yes, although it is slightly awkward to use
+
+[00:24:17.000] <croraf>
+I see
+
+[00:24:38.000] <croraf>
+It doesnt account the previous surrogate paris
+
+[00:24:38.000] <Bakkot>
+because it still indexes the same way as charCodeAt, it's just that if you give it the index of a lead surrogate which is followed by a trail surrogate then it will give you the code point represented by the pair rather than just the value of the lead surrogate
+
+[00:24:43.000] <croraf>
+Yes
+
+[00:24:56.000] <croraf>
+exactly!
+
+[00:24:58.000] <Bakkot>
+if you want to actually index by code points, you can spread the string and index that: `[...string][index]` will index by code points
+
+[00:25:28.000] <croraf>
+wait what :O X_X
+
+[00:25:38.000] <croraf>
+this is too much for my brain
+
+[00:25:53.000] <Bakkot>
+spreading a string with `...` splits by code points, not by code units
+
+[00:25:59.000] <croraf>
+Yes, thats what I wanted to ask but almost forgot, what agbout the indexing access
+
+[00:26:02.000] <Bakkot>
+for some reason
+
+[00:26:07.000] <croraf>
+"abXy"[3]
+
+[00:26:11.000] <Bakkot>
+regular indexing is the same as charAt
+
+[00:26:21.000] <croraf>
+:O
+
+[00:26:52.000] <croraf>
+So many nice questions for a technical interview :D
+
+[00:27:23.000] <croraf>
+OK, one last method "normalize"
+
+[00:27:56.000] <Bakkot>
+(I would not ask someone this sorta stuff in a technical interview unless the job is actually going to involve worrying about unicode encodings, but that's beside the point)
+
+[00:28:24.000] <croraf>
+I know, these are kind of stupid questions.
+
+[00:28:24.000] <Bakkot>
+normalize implements the unicode normalization algorithm: https://unicode.org/reports/tr15/
+
+[00:29:31.000] <croraf>
+I would say it is not a minus if the person does not know it but kind of is a big plus if a person knows.
+
+[00:29:34.000] <croraf>
+At least the general idea.
+
+[00:29:48.000] <croraf>
+Not all the differences and trickiness
+
+[00:32:37.000] <croraf>
+I'm kind of confused about these normalization forms. Isn't a Unicode symbol uniquely represented by an integer.
+
+[00:32:57.000] <croraf>
+(which can then be encoded differently)
+
+[00:33:39.000] <croraf>
+but ok, if it is too complicated to explain in one sentence, we can skip.
+
+[00:33:43.000] <Bakkot>
+yes, but not all characters are uniquely represented by a Unicode code point
+
+[00:34:37.000] <croraf>
+How come? This seems silly.
+
+[00:34:48.000] <croraf>
+Why not just take 1 char = 1 code point (integer)
+
+[00:34:54.000] <Bakkot>
+the standard example is `é`: it can be written as either `\u00e9` or `\u0065\u00301`
+
+[00:35:15.000] <Bakkot>
+uhhhh a mix of historical reasons plus complexity of language, is my understanding
+
+[00:35:37.000] <croraf>
+Yes, I thought about these ă which are written as a combination of two.
+
+[00:35:40.000] <Bakkot>
+(that `\u00301` should be `\u0301`)
+
+[00:36:17.000] <Bakkot>
+there's also stuff like, emojis have modifiers like gender and skin tone, and you have to pick a canonical order for those things to appear in
+
+[00:36:18.000] <croraf>
+I mean, it kind of gives you the flexibility in writing a terminal I guess.
+
+[00:36:41.000] <croraf>
+Like you can just send two symbols
+
+[00:36:48.000] <croraf>
+You dont have to implement buffer in the terminal
+
+[00:37:21.000] <croraf>
+which will combine two sent chunks of data into one single integer
+
+[00:38:02.000] <croraf>
+I mean it still buffers, but doesnt have to combine as per some table
+
+[00:38:54.000] <croraf>
+OK, thank you very much, you clarified all my doubts :)
+
+[00:39:03.000] <croraf>
+You guys have been very helpful!!
+
+[00:39:15.000] <croraf>
+devsnek, Bakkot :)
+
+[00:42:23.000] <Bakkot>
+glad to help
+
+
+2020-12-28
+[06:52:43.000] <Bakkot>
+`eshost -x 'print(eval("0; foo: { if (true) break foo; }"))'`
+
+[06:52:47.000] <Bakkot>
+#### Chakra, SpiderMonkey
+
+[06:52:47.000] <Bakkot>
+0
+
+[06:52:48.000] <Bakkot>
+#### JavaScriptCore, V8, XS
+
+[06:52:48.000] <Bakkot>
+undefined
+
+[06:53:02.000] <Bakkot>
+that means we can change that right
+
+[06:54:58.000] <Bakkot>
+i maintain no one can possibly have an intuition for the "correct" semantics here
+
+[06:55:51.000] <Bakkot>
+(spec says SpiderMonkey is right, I believe, though that runs contrary to the ES6 goal of having it be possible to statically determine where your completion value is going to come from)
+
+[06:57:34.000] <Bakkot>
+actually, wait, maybe it says JSC and V8 are right
+
+[06:58:37.000] <Bakkot>
+yeah I think JSC and V8 are right and SM is wrong
+
+[15:19:41.000] <ljharb>
+Bakkot: seems pretty cut and dry that it can be changed
+
+[15:50:11.000] <ljharb>
+interesting that microsoft spun out chakracore to the open source community
+
+
+2020-12-30
+[05:59:43.000] <jackworks>
+why BigInt constructor doesn't support science notation? BigInt('1e200')
+
+[06:31:31.000] <Bakkot>
+because bigint literals don't, presumably
+
+[06:33:50.000] <ljharb>
+that also leads to the question, why not `1e200n`?
+
+[06:34:02.000] <ljharb>
+i remember asking about that and don't recall why it was considered OK not to have it
+
+[06:35:04.000] <Bakkot>
+I assume that the mixing of the `e` and the `n` was found unpalatable
+
+[06:36:29.000] <Bakkot>
+though we did allow 0xen, hmm
+
+[06:37:34.000] <Bakkot>
+https://github.com/tc39/proposal-bigint/issues/49 is the thread, looks like
+
+[06:37:36.000] <ljharb>
+1_0xen, 2_0xen, lots of oxen
+
+[06:38:27.000] <ljharb>
+seems like it'd be possible to add it, i guess
+
+[06:39:02.000] <Bakkot>
+yeah
+
+[06:39:15.000] <Bakkot>
+that said, underscore literals have made it a lot less necessary
+
+[06:39:23.000] <Bakkot>
+er, underscores in numeric literals, that is
+
+[06:39:38.000] <Bakkot>
+I write `1_000_000` instead of 1e6, etc
+
+[06:40:15.000] <Bakkot>
+and there's no real reason to prioritize efficient representation of numbers which happen to be a power of ten, for BigInt
+
+[06:40:48.000] <Bakkot>
+`10n ** 6n` seems not that much worse than `1e6n`
+
+[06:41:39.000] <ljharb>
+true, but i think there's a lot of convenience in the exponential notation, i use it often with numbers, and i don't personally find separators cleaner
+
+[06:42:40.000] <Bakkot>
+huh
+
+[06:42:45.000] <Bakkot>
+what sort of numbers do you use it for?
+
+[06:43:47.000] <ljharb>
+setTImeout delays, is the main one
+
+[06:43:56.000] <ljharb>
+10e3 is 10 seconds, eg
+
+[06:44:06.000] <ljharb>
+obv i can't use bigint for that
+
+[06:44:27.000] <ljharb>
+but setTimeout's why i'm in the habit of always using it for powers of 10, and i find it's much easier to never have to count zeroes
+
+[06:51:28.000] <Bakkot>
+ah, sure
+
+[06:51:49.000] <Bakkot>
+I guess one might have a `nanoseconds` parameter or something
+
+[06:52:42.000] <ljharb>
+Temporal has a bunch of those
+

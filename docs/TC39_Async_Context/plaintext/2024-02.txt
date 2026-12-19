@@ -1,0 +1,246 @@
+2024-02-06
+[19:46:56.429] <ethanarrowood>
+Are there any updates for this proposal? I don't think we've had a meeting in a few weeks (or I missed it), and I don't see it on the agenda 
+
+[19:47:48.290] <littledan>
+there were going to be some API updates, e.g., adding AsyncContext.snapshot.wrap. I guess we didn't make a presentation this meeting, but we should have one next meeting.
+
+[19:48:03.702] <littledan>
+There is a lot to do in terms of benchmarking, advancing implementations, design documents, etc.
+
+[19:49:04.408] <ethanarrowood>
+Great! Happy to help with some of that if you need; though, I'm inexperienced so happy to continue being a fly-on-the-wall and keep learning.
+
+[19:50:36.013] <littledan>
+Chengzhong Wu and Andreu Botella are working on those benchmarking/implementing/design doc parts; maybe they can share the relevant links with you if you want to get involved?
+
+[19:52:25.193] <Andreu Botella>
+oh, I forgot to mention this here, but I talked over with Shu, and it looks like they're concerned about memory usage, so I'm currently investigating a linked list implementation of the AsyncContext snapshot
+
+[19:52:56.588] <littledan>
+did you consider the data structure that I was suggesting, which also avoids quadratic memory usage?
+
+[19:53:13.365] <Andreu Botella>
+I'm going to build implementations of both and compare
+
+[19:53:27.622] <Andreu Botella>
+and continue with the design doc afterwards
+
+[19:53:32.235] <littledan>
+I'm pretty confident that linked list is incomplete, and that we need something that gets the benefits of both
+
+[19:53:49.594] <littledan>
+maybe a design doc would be a good place to discuss various data structures?
+
+[19:53:55.984] <littledan>
+I guess maybe I don't know what you mean by linked list
+
+[19:54:22.053] <littledan>
+(I definitely agree with V8 people that the clone-a-map-all-the-time implementation is not great)
+
+[19:54:24.164] <shu>
+we were thinking of a LIFO stack
+
+[19:54:27.323] <shu>
+which you could use a linked list for
+
+[19:54:47.488] <shu>
+but the point is that you'd have a cursor into the LIFO stack to propagate instead of a map clone
+
+[19:54:53.085] <shu>
+anyway design doc would be great
+
+[19:55:11.191] <Andreu Botella>
+and that could get flattened into a map when the lookup cost becomes big enough
+
+[19:55:20.691] <littledan>
+yeah, this seems pretty simplistic and would perform poorly if you need to read or .run on something that's further down in the stack (.run because I assume you'd deduplicate)
+
+[19:56:32.152] <Andreu Botella>
+as far as I can tell, a map lookup in my map implementation is worst-case O(N) in the map's capacity, and the stack could be flattened into a map if the lookup for any variable would be greater than O(N)
+
+[19:56:42.242] <littledan>
+and poor performance would limit the applicability of the mechanism (e.g., for incumbent realms, or priorities, or task attribution, or other things in the browser)
+
+[19:57:46.114] <littledan>
+I think you'd want, at a minimum, to have a segment which is just an array of a fixed maximum size, which is just copied, and then some purely functional mechanism on top (maybe linked list up to a size maximum, but then become a persistent map beyond a certain size?)
+
+[19:57:55.912] <shu>
+i don't understand that yet
+
+[19:58:02.954] <littledan>
+which part?
+
+[19:58:04.932] <shu>
+but all the more reason for a design doc i guess
+
+[19:58:30.267] <shu>
+> <@littledan:matrix.org> yeah, this seems pretty simplistic and would perform poorly if you need to read or .run on something that's further down in the stack (.run because I assume you'd deduplicate)
+
+this thing
+
+[19:58:49.484] <shu>
+you think the on-demand flattening is what would perform badly?
+
+[19:59:01.811] <shu>
+(because at that point you lose the ability to just propagate a pointer into the stack?)
+
+[19:59:14.072] <littledan>
+oh I didn't understand the flattening part
+
+[19:59:41.005] <Andreu Botella>
+I wasn't even thinking of flattening on demand on lookup, I was thinking of flattening when pushing onto the stack
+
+[20:00:05.122] <shu>
+yeah let's not confuse each other further and let's get a doc started
+
+[20:00:14.056] <shu>
+our assumption was flattening on demand
+
+[20:00:24.448] <shu>
+where that "demand" is may be art
+
+[20:00:49.819] <littledan>
+do you imagine de-duplicating only during that flattening operation? then this could have GC implications
+
+[20:02:29.093] <shu>
+good question, dunno
+
+[20:05:17.683] <Andreu Botella>
+the way I was thinking about it, `.get()` needs to be a fast operation, and if you flatten there, with amortization it can't be faster than a map lookup
+
+[20:05:42.254] <Andreu Botella>
+whereas `AsyncContext.Variable.p.run()` is not necessarily expected to be fast
+
+[20:15:04.473] <Andreu Botella>
+but yeah, I hadn't considered those GC implications
+
+[20:24:33.501] <Justin Ridgewell>
+I think `.get()` should be fast, and we can slow down `.run()`
+
+[20:25:29.497] <Justin Ridgewell>
+What does a LIFO stack really give us for memory?
+
+[20:25:41.317] <Justin Ridgewell>
+Is it just the `.run()` operation being faster?
+
+[20:26:17.491] <Justin Ridgewell>
+(There's a demo impl in the https://github.com/tc39/proposal-async-context/tree/master/src which doesn't perform a clone unless necessary)
+
+[21:00:30.370] <littledan>
+> <@jridgewell:matrix.org> I think `.get()` should be fast, and we can slow down `.run()`
+
+I think both of these should be somewhat fast and memory-efficient, and you're imagining an either-or tradeoff where we can really do well in both ways
+
+[21:01:19.695] <littledan>
+task attribution involves lots of .run's. I think we'll run into more cases like this over time. I understand that your case doesn't involve .run as frequently, though.
+
+[21:03:58.830] <Justin Ridgewell>
+Doesn’t attribution involve at least one get for every run?
+
+[21:15:12.232] <littledan>
+yes, so if .get is fast and .run is really slow, the result is really slow...
+
+[21:26:26.026] <Andreu Botella>
+> <@littledan:matrix.org> task attribution involves lots of .run's. I think we'll run into more cases like this over time. I understand that your case doesn't involve .run as frequently, though.
+
+they're working to not require that many run's
+
+[21:27:24.849] <Andreu Botella>
+https://docs.google.com/document/d/1hZ1FdFtHoPk7h9mwTPJSlF83T7YnTpmfa0CEQbPn8Ks/edit#heading=h.h6xaqbodqfo3
+
+
+2024-02-07
+[13:53:08.999] <Chengzhong Wu>
+> <@ethanarrowood:matrix.org> Are there any updates for this proposal? I don't think we've had a meeting in a few weeks (or I missed it), and I don't see it on the agenda
+
+You can find the notes at https://docs.google.com/document/d/1WJpNPg9j7h9CKSd3NmlNmivOHDtQ-LGP7mJcwDvNLa8/edit. The meeting is biweekly and we cancelled the call this week for conflicting with the TC39 planery.
+
+[13:58:10.966] <Chengzhong Wu>
+Please feel free to submit an idea for a benchmark case at https://github.com/legendecas/Speedometer-asynccontext, like using WebAPI that captures async context in a web app. I'm integrating an OpenTelemetry Web app into the suite. Since the speedometer was not designed for asynchronous test steps, this specific derivation of the speedometer was adapted to run async benchmarks.
+
+
+2024-02-12
+[04:36:50.218] <Justin Ridgewell>
+I've been thinking about this, and there's a lot of caveats to doing flattening on-demand.
+
+[04:37:35.781] <Justin Ridgewell>
+You can't really do it during `.get()` or `.run()`, because there's a possibility that a snapshot has already been taken of the context that can still observe the shadowed Var value.
+
+[04:38:20.643] <Justin Ridgewell>
+And, worse, there's a **future** snapshot after the current `.get()` or `.run()` which could observe it.
+
+[04:38:44.214] <Justin Ridgewell>
+The only time you can flatten is when there is no active context, eg, as part of GC passes
+
+[05:14:56.431] <Justin Ridgewell>
+It shouldn't be too much to implement: https://gist.github.com/jridgewell/ef8a674291f8f7419a2bea0448c3b0eb
+
+[06:23:33.928] <Andreu Botella>
+> <@jridgewell:matrix.org> You can't really do it during `.get()` or `.run()`, because there's a possibility that a snapshot has already been taken of the context that can still observe the shadowed Var value.
+
+I think that's only the case on your implementation that mutates in-place. Purely persistent implementations don't have that issue
+
+[06:27:27.759] <Justin Ridgewell>
+That would only solve already existing chains, it wouldn’t solve future snapshots of the current chain
+
+[06:28:26.888] <Justin Ridgewell>
+At least during an active run, you could (but why) do it during get inside an empty chain
+
+[06:29:01.673] <Justin Ridgewell>
+Or you push it into snapshot restore, which it the most performance critical
+
+[06:42:04.780] <Andreu Botella>
+I'm having trouble conceptualizing this, but I haven't had my coffee yet
+
+[06:43:12.008] <Andreu Botella>
+the way I was thinking of it was that, you could just replace the current snapshot from a linked list to a map, without mutating anything else
+
+[06:43:55.956] <Andreu Botella>
+you could even mutate the current entry in the linked list by making it store a map and make its `next` pointer be null
+
+[06:46:09.202] <Andreu Botella>
+if you imagine a linked list representation of a map, where each entry in the list is an update on the map represented by the rest of the linked list, flattening an entry into a map would not change the semantics, for that entry as the snapshot, or for anything that has that entry as part of the list
+
+[06:47:46.064] <Andreu Botella>
+now, flattening on get is probably not a good idea because of the performance considerations – even amortized, there is an implementation of flattening on run that has the same asymptotic runtime on get, if not better
+
+[06:49:25.346] <Andreu Botella>
+I'm working on a doc comparing various possible implementations
+
+[06:58:16.425] <Justin Ridgewell>
+My concern is with:
+```
+a.run(1, () => {
+  b.run('b', () => {
+    a.run(2, () => {
+      // flatten here
+      a.get();
+    })
+
+    // Still observe 1 here
+    a.get();
+  })
+});
+```
+
+[06:58:57.292] <Justin Ridgewell>
+If we flatten inside the `a.run(2, …)`, we can still observe the `1` value afterwards
+
+[07:00:12.021] <Justin Ridgewell>
+So either the chain still exists fully after `run()` ends (in which case, every first `.get()` is in a run is expensive?), or we've mutated the previous context and lost the value
+
+[07:00:26.804] <Justin Ridgewell>
+It just doesn't seem efficient to do on demand
+
+[07:01:02.765] <Justin Ridgewell>
+And we don't really free any memory compared to the map approach
+
+[07:01:40.422] <Justin Ridgewell>
+If we do the flatten during GC, we can at least maximize savings from all chains at once
+
+
+2024-02-23
+[23:14:14.980] <Justin Ridgewell>
+Thanks for getting those new `wrap` tests up so quickly
+

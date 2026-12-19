@@ -1,0 +1,1501 @@
+2023-01-05
+[21:14:20.345] <Kris Kowal>
+MarkM started a talk-through of his investigation into whether to embrace AsyncContext at the SES Strategy Meeting yesterday. We didn’t get close to finishing the review, so this is Part 1, and we expect these to get gradually more refined https://youtu.be/vECr5IDJzpg
+
+[21:15:51.706] <Justin Ridgewell>
+See also the PR at https://github.com/endojs/endo/pull/1424
+
+
+2023-01-12
+[16:00:05.999] <littledan>
+> <@kriskowal:matrix.org> MarkM started a talk-through of his investigation into whether to embrace AsyncContext at the SES Strategy Meeting yesterday. We didn’t get close to finishing the review, so this is Part 1, and we expect these to get gradually more refined https://youtu.be/vECr5IDJzpg
+
+How has this discussion gone? Any more progress on the subsequent meeting? (Sorry for missing these.)
+
+[16:30:09.379] <Justin Ridgewell>
+Second video is https://www.youtube.com/watch?v=28wfHOWCROo
+
+[16:31:29.369] <Justin Ridgewell>
+We didn't get much feedback _during_ the meeting, but Mark came up with an interesting attack on membranes:
+- [Attack](https://github.com/endojs/endo/blob/markm-fluid-scopes/packages/eventual-send/test/async-contexts/test-attack.js)
+- [Fix](https://github.com/endojs/endo/pull/1424#discussion_r1067570517)
+
+[16:33:08.684] <littledan>
+> <@jridgewell:matrix.org> We didn't get much feedback _during_ the meeting, but Mark came up with an interesting attack on membranes:
+> - [Attack](https://github.com/endojs/endo/blob/markm-fluid-scopes/packages/eventual-send/test/async-contexts/test-attack.js)
+> - [Fix](https://github.com/endojs/endo/pull/1424#discussion_r1067570517)
+
+huh, could you explain what this attack and fix mean for AsyncContext?
+
+[16:34:18.164] <Justin Ridgewell>
+Briefly, it means all membranes will need to update to use an `AsyncContext` themselves if they care about preventing this type of communication. If not, it still doesn't allow direct access to to the other's graph, so it's not so terrible.
+
+[16:34:35.144] <littledan>
+oh, which kind of communication?
+
+[16:35:12.748] <Justin Ridgewell>
+You can communicate 1 bit of information per-call that is not directly seen by the membrane
+
+[16:35:27.162] <Justin Ridgewell>
+See my first few paragraphs of the fix
+
+[16:35:48.700] <Justin Ridgewell>
+> The crux of this attack is that Alice has received 2 callbacks from Bob (they're actually the same === callback, but run in different fluid var contexts), which she stores. After receiving these callbacks, she can then invoke either. Carol cannot tell from the callback's identity which is invoked. Once invoked, Bob can tell from the fluid var state whether the first callback or second callback is invoked.
+
+[16:36:09.503] <Justin Ridgewell>
+(Carol is the membrane)
+
+[23:08:17.500] <littledan>
+Justin Ridgewell: Can we talk more about whether `wrap` is Realm-specific?
+
+[23:08:23.469] <littledan>
+I think this would significantly complicate any implementation
+
+[23:08:49.818] <littledan>
+the use cases for membranes and the types of mitigations don't depend on Realms at all, so I'm not convinced we should do it this way
+
+[23:11:02.786] <littledan>
+On second thought, maybe implementation wouldn't be so complex, but this depends a lot on what semantics we adopt when different realms call each other (I honestly don't know what you have in mind)
+
+[23:27:23.316] <Justin Ridgewell>
+Having it be per-realm or per-agent isn't important to me, I chose realm because it's easiest to implement in JS, I figured it be easy in C++, and it seems the least objectionable (per the dedent caching semantics)
+
+[23:38:52.472] <Justin Ridgewell>
+Given that membranes will need to update to use `AsyncContext` in same-realm anyways, I don't think it matters if we choose to do per-agent (and they'll need to update for both same-realm and cross-realm)
+
+
+2023-01-13
+[15:33:28.139] <littledan>
+Justin Ridgewell: Could you describe the semantics you're thinking of in the cross-realm case?
+
+[15:33:39.903] <littledan>
+(or if there's some JS implementation, point me to it)
+
+[16:03:48.893] <Justin Ridgewell>
+It would require the polyfill to have access to the other realm
+
+[16:09:12.630] <littledan>
+Sure, this is a general thing about polyfills that makes them tend to not be spec-complaint
+
+[16:09:32.103] <littledan>
+What are the semantics that you want Realm-separated `wrap` to have at runtime? I just don't know what you're proposing.
+
+[16:10:28.767] <littledan>
+like, would Promise.prototype.then do a Realm-separated `wrap` or a cross-Realm one?
+
+[16:12:01.090] <littledan>
+without Realm separation, each microtask queue item can have a single word added to it, which is "what is the whole group of AsyncContexts to restore during this microtask queue item". If we're being Realm-specific... I don't actually know what this should contain.
+
+[16:13:34.503] <Justin Ridgewell>
+I don’t understand how they would be different. It would still be a single pointer to a map.
+
+[16:13:50.658] <littledan>
+OK, but the map would contain only the async contexts that are in the Realm that called `then`?
+
+[16:14:43.611] <littledan>
+so, synchronously, you could call `otherRealmContext.get()` and get that value, but it'd be lost when you restore the microtask queue item
+
+[16:14:49.783] <littledan>
+that's the observable difference of being realm-separated
+
+[16:14:51.490] <littledan>
+right?
+
+[16:15:05.603] <Justin Ridgewell>
+Isn’t that intrinsic to then? Like which globals and environment is it going to resume with?
+
+[16:16:05.955] <littledan>
+sure but I imagined this being different from that (since synchronously you can `get` multiple Realms' AsyncContext things)
+
+[16:16:16.176] <littledan>
+> <@littledan:matrix.org> so, synchronously, you could call `otherRealmContext.get()` and get that value, but it'd be lost when you restore the microtask queue item
+
+Is this what you are picturing?
+
+[16:17:13.982] <Justin Ridgewell>
+Yes, if we choose per realm.
+
+[16:18:42.503] <littledan>
+OK, now I understand. And so what is the advantage of these semantics, of partitioning the AsyncContexts in this way?
+
+[16:20:18.269] <Justin Ridgewell>
+> Having it be per-realm or per-agent isn't important to me, I chose realm because it's easiest to implement in JS, I figured it be easy in C++, and it seems the least objectionable (per the dedent caching semantics)
+
+[16:20:35.907] <Justin Ridgewell>
+There’s no real benefit to it this way, it’s just easy
+
+[16:24:53.569] <littledan>
+One thing it consider is that, in some implementations, this data structure gets a bit complex since you might want to scale up to a large number of `.run` calls nested in each other without that being quadratic (so you don't want to have to clone the whole map for each `.run` call). But I'm not sure whether this argues for Realm-partitioned or global (maybe it's the same?)
+
+[16:26:15.146] <littledan>
+oh, also, how should we handle AsyncContexts that aren't in any Realm at all because they're implicitly set by other built-in libraries (e.g., web standards)?
+
+[16:26:29.890] <Justin Ridgewell>
+I think it’s much more likely that you’ll have many snapshots happening than many nested runs happening, so I prioritized zero-copy snapshots
+
+[16:27:02.760] <littledan>
+yes, snapshots must be extremely cheap, that's for sure
+
+[16:27:55.157] <littledan>
+I don't think one thing excludes another. A classic purely functional map (like Clojure has) would work for what I described.
+
+[16:28:03.855] <littledan>
+(snapshots are also free there)
+
+[16:28:10.733] <Justin Ridgewell>
+Maybe we could add a multi-run behavior where many contexts are set, to avoid N clones of the map?
+
+[16:28:29.865] <littledan>
+what do you mean?
+
+[16:29:04.969] <littledan>
+oh, a JS-visible API for that?
+
+[16:29:14.925] <Justin Ridgewell>
+`AsyncContext.runMultiple([a, val, b, otherVal])`
+
+[16:29:46.345] <Justin Ridgewell>
+So `a` and `b` are set without 2 clones
+
+[16:29:48.432] <littledan>
+I don't think this would remove the potential demand for multiple calls of run being more efficient. Also I'm speculating here; I can't think of when it'd make sense to do that very deeply
+
+[16:30:09.811] <littledan>
+Generally it should be separate pieces of code which ask for different variables (otherwise they should consolidate into one)
+
+[16:31:01.513] <Justin Ridgewell>
+> <@littledan:matrix.org> I don't think one thing excludes another. A classic purely functional map (like Clojure has) would work for what I described.
+
+The issue with pure linked list approaches that a snapshot prevents GC of prior values on the chain
+
+[16:31:31.666] <Justin Ridgewell>
+You’ve had to flatten the chain, but maybe that can happen in a GC step
+
+[16:31:32.122] <littledan>
+Yeah, this is why you wouldn't use a linked list but instead a functional map. Will find a link...
+
+[16:33:23.329] <littledan>
+https://clojure.org/reference/data_structures#Maps
+
+[16:34:15.361] <littledan>
+anyway probably just a JS Map is good enough in practice; I just wouldn't want to rule out using this theoretically more efficient mechanism in case things come up. But I think this would be possible and doesn't relate to the use of Realms.
+
+[16:35:03.174] <littledan>
+see Chris Okazaki's classic thesis for an overview of this topic, summary at https://en.wikipedia.org/wiki/Purely_functional_data_structure
+
+[16:38:23.411] <littledan>
+> <@littledan:matrix.org> oh, also, how should we handle AsyncContexts that aren't in any Realm at all because they're implicitly set by other built-in libraries (e.g., web standards)?
+
+OK, so I want to dig into this part. This is core to my agenda of linking AsyncContext with Yoav Weiss 's work, which is around built-in variables (which I believe should be propagated in the identical way to AsyncContext)
+
+[16:53:05.614] <littledan>
+> <@littledan:matrix.org> OK, so I want to dig into this part. This is core to my agenda of linking AsyncContext with Yoav Weiss 's work, which is around built-in variables (which I believe should be propagated in the identical way to AsyncContext)
+
+Justin Ridgewell: What do you think?
+
+[17:11:09.229] <Justin Ridgewell>
+🤷‍♂️. Is we specify the storage as per-agent, do we need to do any further work to integrate the browser context?
+
+[17:37:15.776] <littledan>
+yeah I'd prefer per-agent; if we do per-Realm, I'm not sure how it should work
+
+[17:38:11.291] <littledan>
+I guess you convinced me that it wouldn't be harder to implement per-Realm and that the semantics can be defined; now this is potentially the thing to rest the decision on
+
+[20:33:23.388] <Justin Ridgewell>
+Just got out of a meeting with the SES folks, and they're supportive of the proposal now
+
+[20:34:03.943] <Justin Ridgewell>
+Well, MM in particular, but of the 2 meetings I've had with SES and OCAP folks, there aren't any objections raised
+
+[20:35:45.547] <littledan>
+> <@jridgewell:matrix.org> Just got out of a meeting with the SES folks, and they're supportive of the proposal now
+
+Wow, that's great!
+
+[20:36:00.689] <littledan>
+Could you elaborate a little more on their thoughts?
+
+[20:36:14.824] <littledan>
+Did it rest on the per-Realm vs cross-Realm aspect we were discussing above?
+
+[20:37:04.042] <Justin Ridgewell>
+No, not at all, they're looking at it from the OCAP language model
+
+[20:37:11.649] <littledan>
+cool
+
+[20:37:33.022] <Justin Ridgewell>
+While this does give new powers (and there's an implicit message passing), they're ok with it.
+
+[20:38:01.920] <Justin Ridgewell>
+I think we'll need to discuss with the browser folks to decide on realm-ness
+
+[20:42:43.898] <Justin Ridgewell>
+🌶️ Also Crockford wants us to stop adding new features to the language
+
+[20:43:03.252] <Kris Kowal>
+Crockford wants us to take features away, really.
+
+[20:43:30.951] <Kris Kowal>
+Oh, he was at friam! Of course he was.
+
+[20:44:06.880] <Justin Ridgewell>
+Yup
+
+[20:44:21.831] <Justin Ridgewell>
+We'll have a video of it uploaded eventually
+
+[21:10:52.602] <littledan>
+> <@kriskowal:matrix.org> Crockford wants us to take features away, really.
+
+this is in general, not with respect to AsyncContext?
+
+[21:11:10.409] <Kris Kowal>
+Yes.
+
+[21:11:22.616] <littledan>
+> <@jridgewell:matrix.org> I think we'll need to discuss with the browser folks to decide on realm-ness
+
+OK, I think we should start this conversation with Yoav Weiss , let's try to organize a call
+
+[21:11:24.554] <Kris Kowal>
+Crockford has gone from specifically grumpy to generally grumpy.
+
+[21:12:44.249] <littledan>
+> <@kriskowal:matrix.org> Crockford has gone from specifically grumpy to generally grumpy.
+
+I am not sure whether/why I should care what Crockford thinks at this point
+
+[21:14:10.121] <Kris Kowal>
+Same as anyone else and in the same way. :-)
+
+[21:16:47.494] <littledan>
+> <@kriskowal:matrix.org> Oh, he was at friam! Of course he was.
+
+what is this?
+
+[21:18:57.311] <Kris Kowal>
+There was an ocap research group meeting at a company called Agorics in the 90s. The company was acquired by Microsoft and the team scattered, but has continued to meet every Friday morning ever since. Folks as noteworthy as the late Carl Hewitt were regulars at Friam.
+
+[21:19:46.519] <Kris Kowal>
+Might have started at Xeorx PARC. I’m not sure.
+
+[21:20:21.702] <littledan>
+oh, this was the audience that Justin brought this proposal to?
+
+[21:21:03.658] <Kris Kowal>
+Yeah, MarkM wanted to share the same material from the SES meeting with this group for more eyes.
+
+[21:21:48.985] <littledan>
+SGTM, are there further eyes in the ocap world we should be seeking here, or is this considered the highest body?
+
+[21:25:09.176] <Kris Kowal>
+Idk about highest, but it’s certainly the centermost.
+
+[21:55:25.802] <Justin Ridgewell>
+Yah, Mark wanted to discuss with OCAP folks because JS is a subset of the OCAP language model
+
+[21:56:03.896] <Justin Ridgewell>
+We didn't dive deeply into the JS semantics, it was pretty general discussion on programming
+
+
+2023-01-14
+[03:09:24.860] <Justin Ridgewell>
+> <@littledan:matrix.org> anyway probably just a JS Map is good enough in practice; I just wouldn't want to rule out using this theoretically more efficient mechanism in case things come up. But I think this would be possible and doesn't relate to the use of Realms.
+
+After looking at this a bunch, I believe the current `Map` based approach is ideal:
+- O(1) `wrap()`
+- O(1) `get()`
+- O(n) `run()`
+- Automatic GC
+
+[03:10:29.155] <Justin Ridgewell>
+I can't come up with another solution that don't have O(n) `run` without sacrificing `wrap` or `get`
+
+[03:11:13.430] <Justin Ridgewell>
+I did come up with a slightly optimized solution which has O(1) `run` **if** the current state has not been `wrap`ped.
+
+[03:58:16.988] <Justin Ridgewell>
+https://github.com/legendecas/proposal-async-context/pull/15
+
+
+2023-01-15
+[14:39:22.439] <littledan>
+I agree that Map is a good approach for the polyfill and initial implementations, but a good quality of the current proposal is that it'd also be friendly to an implementation which is O(log n) for all three of those operations, using a persistent map instead of a mutable one.
+
+[16:48:41.814] <Chengzhong Wu>
+> <@jridgewell:matrix.org> Well, MM in particular, but of the 2 meetings I've had with SES and OCAP folks, there aren't any objections raised
+
+This is great! Thank you Justin for pushing this forward!
+
+[16:49:31.931] <Chengzhong Wu>
+Unfortunately, I've always had hard time to join the SES meeting as the meeting time is not comfortable for me at UTC+8. 
+
+[16:52:27.123] <Chengzhong Wu>
+> <@littledan:matrix.org> OK, I think we should start this conversation with Yoav Weiss , let's try to organize a call
+
+Is Yoav active on matrix? Seems like Yoav didn't send messages in the room.
+
+
+2023-01-17
+[07:56:00.990] <Rob Palmer>
+FYI:  https://twitter.com/jarredsumner/status/1614646182269313025
+
+[20:58:52.969] <littledan>
+native AsyncContext should be more efficient than AsyncLocalStorage because it hooks into the microtask queue in a less flexible way (just storing a pointer, rather than calling a callback
+
+[20:59:31.842] <littledan>
+> <@legendecas:matrix.org> Is Yoav active on matrix? Seems like Yoav didn't send messages in the room.
+
+It might work better to send a small group message (since this room has too much traffic), or otherwise we could shift to email. I've talked to him on Matrix before.
+
+[22:37:25.500] <James M Snell>
+The implementation of ALS that we have in workers now is quite a bit more efficient than Node.js' but still has a fairly sizable cost due to the way promise hooks are implement
+
+[22:39:07.312] <James M Snell>
+Specifically, not only do we have to handle the promise hook for init, pre and post callback, and resolve, for every promise we have to allocate an object to store as a private field since v8 does not give us any mechanism for storing additional context on the `Promise` object (i.e. we can't dedicate an aligned internal fields to use)
+
+[22:43:52.594] <James M Snell>
+For each Promise, the object we allocate is a opaque wrapper around a ref to the ref-counted "async context frame" that is storing the relevant context
+
+[22:44:24.492] <James M Snell>
+So we do need more than storing a simple pointer but there is tons of room for improvement still
+
+[22:54:02.711] <littledan>
+yeah a naive built-in implementation would address these issues
+
+[22:55:53.825] <James M Snell>
+absolutely doesn't need to be much
+
+
+2023-01-18
+[01:05:29.529] <Justin Ridgewell>
+I'm surprised you need to do so much work to integrate it
+
+[01:06:06.522] <Justin Ridgewell>
+The spec has a hook designed for this usecase, and it seems to exist in V8: https://source.chromium.org/chromium/chromium/src/+/main:v8/src/api/api.cc;l=6837-6853;drc=dd38db94df728f36d61d5d6c943156dbe37144a4
+
+[01:07:27.216] <James M Snell>
+I spotted that previously but couldn't find any detail whatsoever on what/how it's used
+
+[01:09:13.400] <James M Snell>
+specifically, on the promise hook callback, for the init event, we create an opaque JS object that wraps the reference to the current async context frame. We then set that as a private field on the Promise object. What's not clear in any way (I couldn't find any documentation or examples) if Set/GetContinuationPreservedEmbedderData could be used for that
+
+[01:10:08.459] <James M Snell>
+specifically, it's not clear *when* we would call `SetContinuationPreservedEmbedderData` and what effect that would have
+
+[01:14:47.001] <Justin Ridgewell>
+If I'm reading this right, I would call it in `Set…` inside `AsyncContext.run()`, and call `Get…` inside `AsyncContext.get()`
+
+[01:15:19.904] <Justin Ridgewell>
+- https://source.chromium.org/search?q=continuation_preserved_embedder_data%20-filepath:%5Eout%2F&ss=chromium%2Fchromium%2Fsrc
+- Preserved on jobs: https://source.chromium.org/chromium/chromium/src/+/main:v8/src/builtins/promise-misc.tq;l=75-90;drc=39c3a97e848a7ecd1fa95e738771cc61d6d72552
+- Restored on run: https://source.chromium.org/chromium/chromium/src/+/main:v8/src/builtins/builtins-microtask-queue-gen.cc;l=238-245?q=continuation_preserved_embedder_data%20-filepath:%5Eout%2F&ss=chromium%2Fchromium%2Fsrc
+
+[01:16:14.535] <Justin Ridgewell>
+Looks like Yoav might be using it in the new Chrome TaskAttribution work: https://source.chromium.org/chromium/chromium/src/+/main:third_party/blink/renderer/modules/scheduler/task_attribution_tracker_impl.cc;l=233-289;drc=71630a0e336a703e21de9ebeb98a5abf84e8c96c
+
+[01:18:24.463] <James M Snell>
+Still not super clear but it's worth exploring to see if it does make it easier
+
+[01:19:06.578] <James M Snell>
+one key issue is that we need the context tracking to also work with things like timers
+
+[01:19:46.175] <Justin Ridgewell>
+What other times do you provide?
+
+[01:20:03.317] <James M Snell>
+so long as we can preserve the context with non-v8 things and it all just works, then hopefully this could make things easier. I'll play with it
+
+[01:20:40.429] <James M Snell>
+Just setTimeout and setInterval but v8's only involvement there is that we call the function when the timer expires
+
+[01:20:49.237] <Justin Ridgewell>
+I think if you port https://docs.google.com/presentation/d/1yw4d0ca6v2Z2Vmrnac9E9XJFlC872LDQ4GFR17QdRzk/edit#slide=id.g18e6eaa50e1_0_192 into C++, and everywhere you access `__storage__` you call `Get…`, and everywhere you set you call `Set…`, then it'd work correctly
+
+[01:20:59.171] <James M Snell>
+we capture a reference to the current frame and enter it when we invoke the callback
+
+[01:22:23.503] <James M Snell>
+ok, I'll play with this a bit. If we can eliminate the promise hook I'll be really quite happy
+
+[01:25:32.952] <Justin Ridgewell>
+It doesn't look like anything else uses the embedder continuation data, so I'm not sure if `setTimeout` would propagate correctly.
+
+[01:25:42.536] <Justin Ridgewell>
+It might be easy to do manually, though
+
+[13:52:39.030] <littledan>
+> <@jridgewell:matrix.org> The spec has a hook designed for this usecase, and it seems to exist in V8: https://source.chromium.org/chromium/chromium/src/+/main:v8/src/api/api.cc;l=6837-6853;drc=dd38db94df728f36d61d5d6c943156dbe37144a4
+
+Oh wow I didn’t know about this API
+
+[13:57:20.170] <littledan>
+Would be cool to see if someone can build AsyncContext as a Node native module just based on that, or if there are limitations 
+
+    [thread: 157 messages, see threads/2023-01-18-01.txt]
+
+[20:30:54.553] <Andreu Botella>
+`SCOPING.md` has the following:
+
+[20:31:02.246] <Andreu Botella>
+> Only code with direct access to `AsyncContext` instances can modify the value, and only for code execution nested inside a new `context.run()`.
+
+[20:32:46.777] <Andreu Botella>
+Doesn't `AsyncContext.wrap` allow any code to modify the value of all `AsyncContext` instances in the callback's context?
+
+[20:33:41.514] <Justin Ridgewell>
+Yes and no
+
+[20:34:15.880] <Justin Ridgewell>
+The `AsyncContext` instance can't contain a value unless that value is placed there by someone with access to the instance
+
+[20:34:47.672] <Justin Ridgewell>
+`undefined` (the default state of an `AsyncContext`) is just a "value placed there by someone with access"
+
+[20:35:24.126] <Justin Ridgewell>
+So restoring the state to a prior one just places a value into the `AsyncContext` that was already placed there by someone with access
+
+[20:36:04.664] <Justin Ridgewell>
+Mark Miller's equates this more to a closed over variable
+
+[20:37:14.325] <Justin Ridgewell>
+If I have a opaque `Map` (that I can't directly acccess, but which can be access by `AsyncContext` instances) which holds the data, then all I've done is propagate my closed-over map for you to read from.
+
+[20:37:59.766] <Justin Ridgewell>
+- https://github.com/endojs/endo/blob/markm-fluid-scopes/packages/eventual-send/src/async-contexts/7-fluid-passing-style-transform.md
+- https://github.com/endojs/endo/blob/markm-fluid-scopes/packages/eventual-send/src/async-contexts/7-fluid-passing-style.js
+
+[20:40:36.900] <littledan>
+I guess to connect these things, the modification is well-behaved
+
+[20:40:49.937] <littledan>
+yes, you definitely can restore things via `wrap`, that's the whole point, that is a well-behaved modification
+
+[20:41:03.996] <littledan>
+so maybe this could be clarified in the wording of SCOPING.md
+
+[20:41:50.736] <Andreu Botella>
+yeah, in that sense `wrap` doesn't introduce any dynamic scoping, so it's just a matter of wording that
+
+[20:42:50.948] <Andreu Botella>
+I'm not familiar with programming language theory, and there's a lot of stuff I'm missing here
+
+[20:43:51.517] <littledan>
+but it's great to hear if everything but the init hook works!!!
+
+[20:44:36.365] <littledan>
+> <@abotella:igalia.com> I'm not familiar with programming language theory, and there's a lot of stuff I'm missing here
+
+Andreu, I recommend you make PRs to SCOPING.md to make things clearer for you, and we can iterate on it in code review. You shouldn't have to be an expert in PL theory to read our docs.
+
+[20:45:09.394] <Andreu Botella>
+well, that was a bit more about Justin Ridgewell's response
+
+[20:45:53.257] <littledan>
+the thing is, Mark Miller's school of PL theory is really not widely understood... it is just his small community
+
+[20:48:40.397] <littledan>
+did you get it to work at all, in any case? for example, maybe it works for promises but not calls to queueMicrotask?
+
+[20:49:26.130] <Justin Ridgewell>
+> <@littledan:matrix.org> the thing is, Mark Miller's school of PL theory is really not widely understood... it is just his small community
+
+Mark asked to update the proposal docs to reference his explanations, which I'm a little worried about. 😬
+
+[20:50:08.816] <littledan>
+> <@jridgewell:matrix.org> Mark asked to update the proposal docs to reference his explanations, which I'm a little worried about. 😬
+
+reference like link to, or put everything in his terms?
+
+[20:51:11.977] <Justin Ridgewell>
+Redo the explanation in his terms
+
+[20:53:38.052] <littledan>
+> <@jridgewell:matrix.org> Redo the explanation in his terms
+
+Ah, yeah, I think we should decline this request. The main explanation should be intuitive; we could have a doc off to the side in their terms
+
+[20:55:57.146] <littledan>
+so this is why I'm wondering if, in your testing, the save and restore at least happened for promises (it'd be really surprisng to me if it didn't work)
+
+[20:57:40.243] <Andreu Botella>
+littledan: You're sometimes replying to a thread on the main channel. Are you using an outdated Matrix client?
+
+[20:57:54.990] <littledan>
+I'm using app.element.io... I don't see threads
+
+[20:58:13.684] <littledan>
+how do I enable them?
+
+[20:58:50.901] <Andreu Botella>
+oh, they're not actually enabled by default in recent Element versions, I just had manually enabled them
+
+[20:58:58.271] <Andreu Botella>
+All Settings / Labs
+
+[21:00:20.135] <Justin Ridgewell>
+> <@littledan:matrix.org> Ah, yeah, I think we should decline this request. The main explanation should be intuitive; we could have a doc off to the side in their terms
+
+That's exactly what I said. Lol.
+
+[22:20:19.381] <littledan>
+FYI I asked about this API in the #jsc room of WebKit Slack, and Jared Sumner responded explaining that he's implementing AsyncLocalStorage in Bun. Hopefully he takes my offer to come and hang out over here :)
+
+
+2023-01-19
+    [49 new messages in thread from 2023-01-18, see threads/2023-01-18-01.txt]
+
+[03:05:20.932] <Kris Kowal>
+This is a bit of a mischaracterization. Mark asked what Justin thought of the idea of using his work as the explainer. Justin (in my opinion rightly) responded that Mark’s reexplanation is better suited for a different audience. I believe Mark found that argument compelling.
+
+[03:13:48.823] <Kris Kowal>
+Posted https://youtu.be/KKOn5SepxYI
+
+[03:24:39.329] <Justin Ridgewell>
+Oh, Mark also said we should probably use per-Agent storage for the contexts
+
+[03:24:59.914] <Justin Ridgewell>
+https://youtu.be/KKOn5SepxYI?t=1950
+
+[07:01:15.384] <Justin Ridgewell>
+> <@littledan:matrix.org> Would be cool to see if someone can build AsyncContext as a Node native module just based on that, or if there are limitations
+
+Here's a simple package implementing the proposal: https://github.com/jridgewell/async-context-native
+
+[13:21:58.514] <littledan>
+> <@jridgewell:matrix.org> Here's a simple package implementing the proposal: https://github.com/jridgewell/async-context-native
+
+What, is that all??? I refuse to believe it!
+
+[13:22:59.204] <littledan>
+So the magic V8 API does literally all of the work?
+
+[13:23:20.759] <littledan>
+> <@jridgewell:matrix.org> Oh, Mark also said we should probably use per-Agent storage for the contexts
+
+Yay also!
+
+[18:06:57.362] <Justin Ridgewell>
+> <@littledan:matrix.org> So the magic V8 API does literally all of the work?
+
+Yup. The magic V8 API is the parallel for the hooks the spec already implements (though they don't faithfully implement it everywhere it's needed, hence the `queueMicrotask` not working)
+
+[18:07:49.137] <Justin Ridgewell>
+It's also not possible to hook into Node's `unhandledRejection` without completely reimplementing the event queue, but that's a Node issue and not a spec issue.
+
+[18:08:38.188] <littledan>
+> <@jridgewell:matrix.org> Yup. The magic V8 API is the parallel for the hooks the spec already implements (though they don't faithfully implement it everywhere it's needed, hence the `queueMicrotask` not working)
+
+Would be really cool to describe the extent to which this does and doesn't work in its readme
+
+[18:09:06.102] <Justin Ridgewell>
+👍️, I'll add more details later tonight
+
+[23:17:13.097] <littledan>
+Justin Ridgewell Chengzhong Wu : For the TC39 slides, I want to suggest that we talk about OpenTelemetry rather than React Cache. It is a very real client-side use case, and it's also easy to understand based on the context from the previous example (it's just a more sophisticated version). I honestly still don't understand the React Cache case, and I don't think getting into a self-contained explanation of React would play well with theorists in the audience if we had to go down that rabbit hole. OpenTelemetry will sound very convincing to serious people, on the other hand :) and there are intuitive reasons for why you want to split a span on the client side, which Chengzhong Wu 's library shows.
+
+[23:18:22.017] <Justin Ridgewell>
+Sure
+
+[23:20:23.531] <littledan>
+could also be fun to explain the relationship to Justin's awesome library above and/or James's ongoing work, but this can also just be in the air without slides
+
+[23:48:56.890] <Kris Kowal>
+OpenTel would speak to me. I used to work with Yuri Shkuro.
+
+
+2023-01-20
+    [7 new messages in thread from 2023-01-18, see threads/2023-01-18-01.txt]
+
+[01:36:39.731] <littledan>
+Let me know if I should write this; I am happy to do so but don’t have Edit access
+
+[02:13:52.209] <Justin Ridgewell>
+Send me your email, and I’ll give you edit access
+
+[02:14:43.684] <Justin Ridgewell>
+Or send me notes, and I’ll add them to the deck
+
+[02:14:50.144] <Justin Ridgewell>
+I don’t really know anything about open telemetry
+
+[02:18:17.877] <Chengzhong Wu>
+Sorry I was out yesterday and now I'm back on work. Catching up with the long discussions.
+
+[02:29:56.535] <littledan>
+My email for slides is littledan@chromium.org
+
+[02:30:09.463] <littledan>
+Will post outline of presentation edits here in the coming hours
+
+[02:35:50.365] <littledan>
+My notes since legendecas was gone:
+- SES says we are all good!!!!! And the AsyncContext is per agent, not per Realm.
+- V8 has an API that does most of the work for us, and it is cheaper than PromiseHooks. It is called SetContinuationPreservedEmbedderData. However this only handles some things and not others, where we will need plumbing.
+- It actually turns out it makes sense to run the promise unhandled rejections callback in the AsyncContext where the promise was rejected, rather than created. This means we don’t need to instrument the init hook.
+
+[02:55:30.902] <James M Snell>
+I'd add that v8's API will definitely need to be expanded to EnqueueMicrotask in order for thenables to be supported
+
+[02:55:43.875] <James M Snell>
+(And for queueMicrotask)
+
+[03:46:47.018] <littledan>
+queueMicrotask is in the same logical bucket as setTimeout though, isn’t it? Like, everything needs plumbing
+
+[03:47:02.936] <littledan>
+But thenables would need built in support otoh 
+
+[03:48:01.756] <Justin Ridgewell>
+Kinda, and no
+
+[03:49:11.088] <Justin Ridgewell>
+`queueMicrotask` seems to be the equivalent of a quick job, and they're not properly implementing the hooks for jobs
+
+[03:49:30.021] <Justin Ridgewell>
+`setTimeout` might be a job, but I have no idea how it's implemented
+
+[03:49:32.008] <littledan>
+Do you mean literally the function queueMicrotask, or the V8 API used to implement it?
+
+[03:49:48.529] <Justin Ridgewell>
+Sorry, I meant `queueMicrotask`
+
+[03:49:59.378] <Justin Ridgewell>
+No, `EnqueueMicrotask`
+
+[03:50:00.789] <Justin Ridgewell>
+Ugh
+
+[03:50:10.642] <littledan>
+Oh! ok, the V8 API 
+
+[03:50:15.200] <littledan>
+Now I understand better
+
+[03:50:26.822] <littledan>
+Yeah I can imagine that we need something there
+
+[03:51:30.848] <Justin Ridgewell>
+Specifically, steps 13-15 of https://tc39.es/ecma262/multipage/control-abstraction-objects.html#sec-promise-resolve-functions are all jobs code, but they're implemented in V8 as a single `EnqueueMicrotask`
+
+[03:52:07.273] <Chengzhong Wu>
+Node.js tracks `queueMicrotask` with the async resource API: https://github.com/nodejs/node/blob/main/lib/internal/process/task_queues.js#L152
+
+[03:52:15.461] <Chengzhong Wu>
+similar to `setTimeout`
+
+[03:52:21.824] <Justin Ridgewell>
+Thenables shouldn't need specific support, the spec for them would work if V8 had fully implemented the job hooks
+
+[03:54:32.989] <littledan>
+Please, let’s make our arguments on the basis of what is useful, not on what someone is expected to do based on how the spec is written. The latter is a weaker argument and less relevant.
+
+[03:55:31.156] <littledan>
+> <@legendecas:matrix.org> Node.js tracks `queueMicrotask` with the async resource API: https://github.com/nodejs/node/blob/main/lib/internal/process/task_queues.js#L152
+
+This makes sense to me. Though if the V8 API did something fancier, it might be more efficient.
+
+[03:56:20.782] <littledan>
+This is a place where we should learn from Yoav’s implementation experience 
+
+[03:57:49.775] <Justin Ridgewell>
+> Please, let’s make our arguments on the basis of what is useful, not on what someone is expected to do based on how the spec is written
+
+Because it prevents an embedder from implementing a feature specifically designed in the spec, I do think it's a problem.
+
+[04:03:40.343] <littledan>
+I think if you make an argument on this basis, you will get a flat no. It just isn’t the contract that engines sign up for.
+
+[04:04:02.673] <littledan>
+If we make an argument based on case by case utility, it will be more effective 
+
+[04:05:09.342] <littledan>
+Part of this is, there are some things about the interface Ecma-262 provides which are very wacky and bad; engines don’t actually want to sign up for implementing all of that
+
+[04:06:01.581] <littledan>
+So you are asking for more than you need if you say that they should do everything corresponding to that interface 
+
+[04:07:47.508] <littledan>
+Eg it is fine that there is no actual imperative V8 API to get the time zone and that it does things via libc or ICU
+
+[04:08:50.988] <Justin Ridgewell>
+I think we're getting off on a tangent.
+
+[04:09:07.986] <Justin Ridgewell>
+The spec will have explicit requirements for `AsyncContext`, and when that exists, the hooks won't really matter
+
+[04:09:19.674] <Justin Ridgewell>
+They only matter now because we're trying to shoehorn in `AsyncContext`
+
+[04:09:27.201] <Justin Ridgewell>
+It's unfortunate it doesn't work properly
+
+[04:09:33.091] <Justin Ridgewell>
+But that'll go away with the real impl
+
+[04:09:41.948] <littledan>
+Yes, the spec will have requirements, and we will also design a V8 API
+
+
+2023-01-23
+[17:30:03.767] <littledan>
+> <@littledan:matrix.org> Will post outline of presentation edits here in the coming hours
+
+OK, coming in at a bit under 100 hours from when I promised this, here's the edits I'd make to the slides:
+- Don't you want to use the run() function in your wrap() implementation? (Aside: rename run())
+- I think mixing in the part about monkey-patching console.log is a distraction which would be better removed.
+- I would replace the React Cache example with OpenTelemetry (legendecas can do this as he knows that area much better than me). Really, the OpenTelemetry case of holding a span ID instead of an initial timestamp has exactly the same needs--we should say this explicitly.
+- Slide 18 is really key (maybe reference the main thread scheduling proposal? maybe not?) but the code doesn't then correspond to anything about prioritization, so it's a little confusing
+- In general, let's say "async context" intead of "async stack" to reinforce the intuition around the terms. Also "stack" implies linear memory usage for the number of async items, which is definitely not the case here, but definitely is the case with general async stack traces (which is a specific non-goal here, and which we should probably avoid comparing this with in slide 19, as it will probably make browsers uncomfortable)
+- All the stuff about "the dynamic scoping elephant" should be probably rephrased as "Bonus slides (if time allows): ocap analysis" and then just defer to Mark to say he thought about it and decided it's OK. I expect the committee to continue disagreeing internally on whether this deserves to be called "dynamic scoping", and really, that's all irrelevant
+
+    [thread: 3 messages, see threads/2023-01-23-01.txt]
+
+[17:30:34.670] <littledan>
+Let me know if you want me to make these edits; by default I would leave this to you two champions, since you'll actually deliver this. But I can help if you don't have time.
+
+
+2023-01-24
+[22:46:26.126] <littledan>
+Shu added a schedule constraint for AsyncContext since he's getting the background on that magical API that Justin found. It's pretty weird, it was implemented in https://chromium-review.googlesource.com/c/v8/v8/+/2005849 but I can't find any usages.
+
+[22:47:16.357] <littledan>
+It'd be nice to identify where this implementation falls over for thenables, and whether that's something to fix at the V8 level, or whether it's something for each custom thenable to do something-or-other (I don't know exactly what)
+
+[22:48:37.044] <James M Snell>
+It's also worth pointing out that it should be possible to workaround with thenables by using something like Node.js' `AsyncResource`. Not elegant but it gets the job done.
+
+[22:53:37.187] <littledan>
+right, or as it's called in this proposal, `wrap`
+
+[22:54:13.116] <littledan>
+so, the question in my mind is: is Justin's example something that V8 should fix, or should it just be fixed by saying, Working As Intended, use `wrap` if you want it to have the other behavior
+
+[22:54:26.698] <littledan>
+(this is concretely something we should get back to V8 on)
+
+[23:14:58.796] <Justin Ridgewell>
+Yoav’s work is also using this API, and I can’t imagine that Task Attribution is happy with the way micro tasks aren’t properly tracked
+
+
+2023-01-25
+[00:54:46.893] <littledan>
+Justin Ridgewell: Do you have a link to the reference site? I couldn't find it
+
+[00:55:02.199] <littledan>
+I definitely expected that Yoav's work would use this
+
+[00:55:23.797] <Justin Ridgewell>
+Reference site?
+
+[00:57:31.018] <littledan>
+err, callsite
+
+[00:58:05.152] <littledan>
+just trying to find Yoav's patches or design docs or anything like that
+
+[00:59:16.429] <Justin Ridgewell>
+[third_party/blink/renderer/modules/scheduler/task_attribution_tracker_impl.cc](https://source.chromium.org/chromium/chromium/src/+/main:third_party/blink/renderer/modules/scheduler/task_attribution_tracker_impl.cc)
+
+[00:59:48.943] <littledan>
+ah I see thanks!!
+
+[01:00:05.789] <Justin Ridgewell>
+They're using continuation API, and there's no special handling for `enqueueMicrotask` that I can find
+
+[01:00:12.988] <Justin Ridgewell>
+So they're falling into the same thenable bug
+
+[01:01:02.075] <littledan>
+how is setTimeout handled here?
+
+[01:01:03.841] <littledan>
+does it work?
+
+[01:01:36.535] <littledan>
+Shu is skeptical of putting too much work into thenables. I don't understand the issue in enough detail to know how it would be solved, or whether it should be solved.
+
+[01:11:02.624] <Justin Ridgewell>
+Looks like `setTimeout` is handled on the Blink side
+
+[01:11:16.520] <Justin Ridgewell>
+TaskAttribution users: https://source.chromium.org/search?q=%22GetTaskAttributionTracker()%22&ss=chromium%2Fchromium%2Fsrc
+
+[01:13:40.892] <littledan>
+OK, good, this is all useful context
+
+[01:13:50.421] <littledan>
+thank you
+
+[01:14:02.326] <littledan>
+Shu will look into this and be in some level of contact with Yoav
+
+[01:14:30.096] <littledan>
+Chengzhong Wu: How is it going with proposing a meeting between us and Yoav?
+
+[01:18:50.679] <littledan>
+> <@littledan:matrix.org> OK, coming in at a bit under 100 hours from when I promised this, here's the edits I'd make to the slides:
+> - Don't you want to use the run() function in your wrap() implementation? (Aside: rename run())
+> - I think mixing in the part about monkey-patching console.log is a distraction which would be better removed.
+> - I would replace the React Cache example with OpenTelemetry (legendecas can do this as he knows that area much better than me). Really, the OpenTelemetry case of holding a span ID instead of an initial timestamp has exactly the same needs--we should say this explicitly.
+> - Slide 18 is really key (maybe reference the main thread scheduling proposal? maybe not?) but the code doesn't then correspond to anything about prioritization, so it's a little confusing
+> - In general, let's say "async context" intead of "async stack" to reinforce the intuition around the terms. Also "stack" implies linear memory usage for the number of async items, which is definitely not the case here, but definitely is the case with general async stack traces (which is a specific non-goal here, and which we should probably avoid comparing this with in slide 19, as it will probably make browsers uncomfortable)
+> - All the stuff about "the dynamic scoping elephant" should be probably rephrased as "Bonus slides (if time allows): ocap analysis" and then just defer to Mark to say he thought about it and decided it's OK. I expect the committee to continue disagreeing internally on whether this deserves to be called "dynamic scoping", and really, that's all irrelevant
+
+(and, please let me know if you won't do these edits and I should make them)
+
+[01:19:01.223] <Justin Ridgewell>
+I still need to take a look at them
+
+[01:19:30.177] <Justin Ridgewell>
+I think this is how setTimeout works:
+- https://source.chromium.org/chromium/chromium/src/+/main:third_party/blink/renderer/modules/scheduler/dom_scheduler.cc
+- https://source.chromium.org/chromium/chromium/src/+/main:third_party/blink/renderer/modules/scheduler/dom_task.h
+
+[01:33:25.031] <littledan>
+Cool, though I am having trouble tracing it 
+
+[01:33:25.585] <littledan>
+Would be awesome if it is possible to hack up a PR to Chrome to make a pair of functions to get and set this context variable somehow 
+
+[01:34:49.921] <Justin Ridgewell>
+Different than the `Get`/`SetContinuationPreservedEmbedderData`?
+
+[01:35:00.191] <Justin Ridgewell>
+Or do you mean specific to timers?
+
+[02:17:49.013] <littledan>
+I mean that plus this plumbing through all the web APIs (not specific to timers)
+
+[02:17:54.552] <littledan>
+So like the node extension you made but it restores across web APIs including timers in exactly the way yoav’s work does
+
+[02:44:40.146] <James M Snell>
+Currently we (workerd) has to capture the context manually for timers and queueMicrotask web apis. These are still fundamentally based on the v8 API tho. Basically when a timer is set we call GetContinuationPreservedEmbedderData to get the current storage context and enter that manually when the callback function is called. Pretty simple
+
+[02:45:20.697] <James M Snell>
+queueMicrotask will be handled for us once v8 fixes the current limitations
+
+[02:45:45.188] <Justin Ridgewell>
+Do you maintain patches onto V8 for workerd?
+
+[02:45:46.308] <James M Snell>
+Oh, we also capture manually for wrapped functions and AsyncResource
+
+[02:45:51.991] <littledan>
+> <@jasnell:matrix.org> queueMicrotask will be handled for us once v8 fixes the current limitations
+
+Which limitation?
+
+[02:46:08.450] <James M Snell>
+We do but none for this yet
+
+[02:46:48.064] <James M Snell>
+The limitation that v8 is not attaching the context to EnqueueMicrotask 
+
+[02:51:27.917] <James M Snell>
+We certainly could float a patch that covers the queueMicrotask issue but we'd rather that just be addressed upstream. For now we're fine with it not working for thenables but would like that not to be permanent 
+
+[02:55:07.822] <Justin Ridgewell>
+The thenable bug is solved by copying https://source.chromium.org/chromium/chromium/src/+/main:v8/src/builtins/builtins-microtask-queue-gen.cc;l=238-247;drc=bf9ffddf05af0586dc82cd2a320508cd5dcfbc3c into https://source.chromium.org/chromium/chromium/src/+/main:v8/src/builtins/builtins-microtask-queue-gen.cc;l=191-221;drc=bf9ffddf05af0586dc82cd2a320508cd5dcfbc3c
+
+[02:57:10.571] <Justin Ridgewell>
+The generic microtask bug is in that same function, but it's more complicated
+
+[02:59:37.796] <James M Snell>
+Oh nice. Since we have a workaround for queueMicrotask we might be able to just float the change for thenables then wait for the rest 
+
+[03:00:15.696] <Justin Ridgewell>
+I'm assuming you're not using any Blink code for your timers?
+
+[03:00:34.749] <James M Snell>
+Correct
+
+[03:03:02.579] <Justin Ridgewell>
+Perfect
+
+[03:14:21.351] <Justin Ridgewell>
+Sorry, we'll also need these to store the data in the first place
+- https://source.chromium.org/chromium/chromium/src/+/main:v8/src/builtins/promise-misc.tq;l=283-285;drc=39c3a97e848a7ecd1fa95e738771cc61d6d72552 into https://source.chromium.org/chromium/chromium/src/+/main:v8/src/builtins/promise-misc.tq;l=310-316;drc=39c3a97e848a7ecd1fa95e738771cc61d6d72552
+- https://source.chromium.org/chromium/chromium/src/+/main:v8/src/objects/promise.tq;l=44-47;drc=f30f4815254b8eed9b23026ea0d984d18bb89c28 into https://source.chromium.org/chromium/chromium/src/+/main:v8/src/objects/promise.tq;l=64-69;drc=f30f4815254b8eed9b23026ea0d984d18bb89c28
+- https://source.chromium.org/chromium/chromium/src/+/main:v8/src/objects/promise.tq;l=57;drc=f30f4815254b8eed9b23026ea0d984d18bb89c28 into https://source.chromium.org/chromium/chromium/src/+/main:v8/src/objects/promise.tq;l=64-69;drc=f30f4815254b8eed9b23026ea0d984d18bb89c28
+
+
+[03:15:26.026] <Justin Ridgewell>
+So it's the same amount of work to fix generic microtask (I thought those last 3 already existed in thenable tasks, but they didn't)
+
+[03:17:01.762] <Justin Ridgewell>
+Those same 4 changes are all that's necessary to add continuation data to [CallbackTask](https://source.chromium.org/chromium/chromium/src/+/main:v8/src/objects/microtask.tq;l=9-12;drc=f30f4815254b8eed9b23026ea0d984d18bb89c28) and [CallableTask](https://source.chromium.org/chromium/chromium/src/+/main:v8/src/objects/microtask.tq;l=14-17;drc=f30f4815254b8eed9b23026ea0d984d18bb89c28) (I don't really know the difference between them…)
+
+[03:18:21.104] <Justin Ridgewell>
+As far as I can tell, though, nothing in V8 uses the generic microtask queue except promises, it's only if you call into it via the public API
+
+[03:32:19.356] <Andreu Botella>
+The web specs do enqueue microtasks for various things, and in Blink they do seem to use `EnqueueMicrotask`
+
+[03:33:14.388] <Andreu Botella>
+I'm not yet confident that if those microtasks run any user code, or queue tasks that do, that they would want wrap-like behavior
+
+[03:33:29.330] <Andreu Botella>
+I'll look through them though
+
+[15:32:30.517] <Chengzhong Wu>
+> <@littledan:matrix.org> Chengzhong Wu: How is it going with proposing a meeting between us and Yoav?
+
+Sadly, yoav hasn't responded to my email with the meeting doodle.
+
+[15:33:49.357] <littledan>
+> <@legendecas:matrix.org> Sadly, yoav hasn't responded to my email with the meeting doodle.
+
+ah OK I'll ping him today
+
+[15:44:26.337] <Chengzhong Wu>
+thanks!
+
+[17:01:31.784] <Justin Ridgewell>
+@benjamn just did the patches for thenables into his deno impl: https://github.com/benjamn/deno-v8/commit/d72a3dd59139242385203b3aa0167451220d0bdf
+
+[17:42:46.721] <Ben Newman (Apollo, @benjamn on GH)>
+👋
+
+[17:43:21.241] <Ben Newman (Apollo, @benjamn on GH)>
+nice to see some new/familiar faces
+
+[17:46:54.697] <Ben Newman (Apollo, @benjamn on GH)>
+I recently scraped together this Docker image with a custom build of Deno that supports the `AsyncContext` proposal in native async/await code: https://github.com/benjamn/deno/pull/2
+
+[17:47:57.402] <Ben Newman (Apollo, @benjamn on GH)>
+```
+docker run -it --rm benjamn/deno:async-thenables repl
+```
+should give you a Deno REPL where you can play with `AsyncContext`, provided you have Docker installed
+
+[17:52:28.644] <Ben Newman (Apollo, @benjamn on GH)>
+I don't plan to support this Deno fork in the long run, but I thought it might be useful to share, so others can check their intuitions, suggest test cases, identify context loss pitfalls, etc
+
+[18:02:54.444] <Ben Newman (Apollo, @benjamn on GH)>
+(that Docker image is "only" 162MB, thanks mostly to Deno being a single standalone 90MB binary)
+
+[18:15:27.573] <littledan>
+Was the SES meeting cancelled today?
+
+[18:15:36.579] <Justin Ridgewell>
+Nothing on the agenda
+
+[19:17:37.740] <James M Snell>
+Justin Ridgewell: ... what's your sense on how stable the current definition of the `AsyncContext` interface is? Like if we were to do something silly and implement a polyfill in workerd now would we likely be shooting ourselves in the foot
+
+[19:18:24.249] <Justin Ridgewell>
+I don't think the names are stable
+
+[19:19:10.390] <Justin Ridgewell>
+If you're not against it, I would just implement `AsyncLocalStorage` and provide maybe a JS wrapper around it to conform to the current `AsyncContext` API
+
+[19:19:50.358] <Justin Ridgewell>
+Like a `import AsyncContext from "workerd:async-context/v0"` would give you the current interface
+
+[19:20:02.215] <James M Snell>
+Yeah we're just trying to decide whether we really want to encourage too much dependency on ALS while AsyncContext is coming. 
+
+[19:20:33.204] <James M Snell>
+I know it's really difficult to estimate standards logistics machinery, but what's your expectation on when AsyncContext could find its way to stage 3?
+
+[19:20:38.758] <James M Snell>
+(if any)
+
+[19:20:51.783] <Justin Ridgewell>
+You could choose not to expose the ALS API at all, but implement a public AC interface on top of your private ALS interface
+
+[19:21:30.794] <James M Snell>
+we've got customers currently asking specifically for node.js compat with ALS so we're pretty much committed to supporting both apis
+
+[19:21:44.036] <Justin Ridgewell>
+I think the most likely thing to change is `wrap` into an object like `AsyncResource`
+
+[19:21:53.283] <Justin Ridgewell>
+`get`/`run` seem stable
+
+[19:37:11.042] <littledan>
+> <@jasnell:matrix.org> Justin Ridgewell: ... what's your sense on how stable the current definition of the `AsyncContext` interface is? Like if we were to do something silly and implement a polyfill in workerd now would we likely be shooting ourselves in the foot
+
+Please don't do that!
+
+[19:37:28.754] <littledan>
+I'd instead encourage us all to define a subset of AsyncLocalStorage that should be supported across environments
+
+[19:37:54.451] <littledan>
+Once AsyncContext is stable, we can polyfill exactly that subset on top of AsyncContext
+
+[19:37:55.410] <James M Snell>
+heh, I'm not wanting to. We had a question come up about whether we could and I wanted it to not just be me saying "No!"
+
+[19:38:18.508] <littledan>
+great, well, you can cite me as well if it's useful (I can give a more quotable explanation if needed)
+
+[19:38:32.989] <littledan>
+let's actually write down what this subset is though
+
+[19:42:15.036] <James M Snell>
+> let's actually write down what this subset is though
+
+we can do that on tonight's wintercg call probably
+
+[19:46:29.489] <Ben Newman (Apollo, @benjamn on GH)>
+apologies for the vague question (I'm new)… is there a good term for an API like `AsyncContext`… loosely immutable (`get` only), but overridable/censorable (with `run`) if you're calling new code?
+
+[19:47:29.924] <Ben Newman (Apollo, @benjamn on GH)>
+something like a "call stack-hugging environment variable"
+
+[19:47:37.517] <Justin Ridgewell>
+Mark Miller (TC39 delegate) has been calling this a Fluid Variable
+
+    [thread: 3 messages, see threads/2023-01-25-01.txt]
+
+[19:49:30.689] <Ben Newman (Apollo, @benjamn on GH)>
+are we collecting use cases somewhere? maybe the proposal repo?
+
+[19:50:30.833] <Justin Ridgewell>
+https://github.com/legendecas/proposal-async-context/issues/5
+
+[19:59:47.308] <Ben Newman (Apollo, @benjamn on GH)>
+I vaguely remember there used to be a `set` method along with `get`, but that's been removed… is `set` gone for good? (My bias: I hope so, for predictability and efficiency)
+
+[20:00:31.499] <Ben Newman (Apollo, @benjamn on GH)>
+(of course if you want mutability you can store an object of your own design in the `AsyncContext` and provide an API around that)
+
+[20:01:16.615] <Justin Ridgewell>
+I like that it's gone, because it prevents a memory leak
+
+[20:01:36.431] <Justin Ridgewell>
+The Node folks mentioned that it's helpful for APM usage, though, so you don't need to redo the app
+
+[20:02:04.370] <Justin Ridgewell>
+Even my company makes use of it, but I know how to update it once we get a real API
+
+[20:03:01.700] <Ben Newman (Apollo, @benjamn on GH)>
+with no `set` method, I believe you're guaranteed the result of calling `ctx.get()` will always return the same value anywhere you call it in a given function body, which is a very useful invariant
+
+[20:03:44.359] <Ben Newman (Apollo, @benjamn on GH)>
+so you don't have to guess arbitrarily about how often you should poll the context for a new value within a given function
+
+[20:09:55.634] <James M Snell>
+there's some work ongoing to eliminate the need for `set` in the APM cases
+
+[20:12:21.501] <littledan>
+> <@benjamn:matrix.org> I vaguely remember there used to be a `set` method along with `get`, but that's been removed… is `set` gone for good? (My bias: I hope so, for predictability and efficiency)
+
+I prefer omitting `set`, but rbuckton has argued in favor of including it
+
+[20:13:29.765] <littledan>
+`set` usages can sometimes be replaced by using a single mutable object in the AsyncContext variable, and setting a property in that. Other times, that doesn't work, though.
+
+[20:13:52.272] <littledan>
+It'd be great to do a deeper analysis of use cases of `set`
+
+[20:16:32.179] <James M Snell>
+we *could* implement `set`, I'd prefer not to in general. just really dislike that model
+
+[20:17:16.304] <Ben Newman (Apollo, @benjamn on GH)>
+agreed
+
+[20:17:30.773] <Ben Newman (Apollo, @benjamn on GH)>
+I'd at least like to be able to disable `set`, so `AsyncContext.prototype.set.call(<arbitrary context obj>, <new value>)` does not work
+
+[20:20:23.844] <littledan>
+the thing I don't understand about set is how far it applies. Ron seemed to expect it to only take affect in the current function and "inwards", whereas another, simpler model would be for it to take effect across the whole innermost `run` where that particular variable was set. The latter can be implemented in terms of AsyncContext; the former requires some fancier core behavior
+
+[20:21:45.070] <Ben Newman (Apollo, @benjamn on GH)>
+since Ron is also working on the resource management proposal, I wonder if he's interested in the region of time from when the resource is created to when it goes out of scope
+
+[20:22:24.813] <littledan>
+well, yes, Ron has talked about how it's unfortunate that `run` forces you to put everything in a callback (which `using` avoids)
+
+[20:23:17.897] <littledan>
+but... I'm not personally convinced that this is so bad. I think people shouldn't be using `run` anywhere near the same order of magnitude of frequency as `using`.
+
+[20:24:00.851] <littledan>
+if we had `set`, it'd be (potentially) a solution to this problem of forcing everything to be inside the callback (especially if it had the behavior Ron is arguing for, that it shouldn't leak out of the current function)
+
+[20:24:36.498] <littledan>
+(it may be that I misunderstood/misrepresented this suggestion; corrections welcome rbuckton )
+
+[20:25:29.277] <littledan>
+I think of `run` as something you call "once per thread" (conceptually)
+
+[20:25:40.311] <littledan>
+(if you conceptualize async/await being a weird kind of threading with tons of forks)
+
+[20:27:34.512] <Ben Newman (Apollo, @benjamn on GH)>
+if the only way to change the value of the `AsyncContext` is to run new code, then there's an especially convenient representation for the underlying collection of all contexts
+
+[20:29:10.080] <Ben Newman (Apollo, @benjamn on GH)>
+roughly: an immutable map, where you can "add" elements in constant time by creating a new map in terms of old ones, and lookups are amortized O(1)
+
+[20:29:47.058] <Ben Newman (Apollo, @benjamn on GH)>
+I know Justin Ridgewell was working on a similar/better(?) optimization in https://github.com/legendecas/proposal-async-context/pull/15
+
+[20:29:56.375] <Justin Ridgewell>
+Yup
+
+[20:30:14.799] <Justin Ridgewell>
+We can optimize it further if we know whether the current map was "frozen" by a `wrap`
+
+[20:30:30.100] <Justin Ridgewell>
+If it is, we need to reallocate to modify. If not, we can directly mutate
+
+[20:31:38.813] <Ben Newman (Apollo, @benjamn on GH)>
+I believe there's even a way to use `WeakMap` here, so all values for a given `AsyncContext` go away if you discard that object
+
+[20:32:17.275] <Ben Newman (Apollo, @benjamn on GH)>
+I know this may sound like premature optimization, but it's going to be hot code (in terms of CPU and memory) if we're not careful
+
+[20:32:31.972] <Justin Ridgewell>
+From the JS side, unfortunately not, but as an actual implementation, the values should be weakly held by the keys
+
+[20:32:51.356] <Ben Newman (Apollo, @benjamn on GH)>
+keys being `AsyncContext` instances?
+
+[20:32:55.456] <Justin Ridgewell>
+Yah
+
+[20:33:34.394] <Justin Ridgewell>
+In pure spec terms, there's no reason we can clone a `WeakMap`
+
+[20:33:43.010] <Justin Ridgewell>
+It's just not an API currently offered
+
+[20:37:37.475] <Ben Newman (Apollo, @benjamn on GH)>
+true! funny how useless the data structure `ImmutableWeakMap` sounds, but something like that would be useful for this
+
+[20:38:11.140] <littledan>
+it really doesn't need to be weak
+
+[20:38:20.553] <littledan>
+but yes an immutable map structure would be useful here
+
+[20:38:30.326] <Ben Newman (Apollo, @benjamn on GH)>
+private would be good enough, yes
+
+[20:38:40.570] <littledan>
+yes, this is definitely private
+
+[20:39:29.786] <littledan>
+but WeakMap doesn't make sense because there's no practical way that the AsyncContext variable can be garbage-collected while in the middle of a `run` with it.
+
+[20:39:39.000] <littledan>
+Map is the better one
+
+[20:39:56.934] <littledan>
+ImmutableMap could avoid the linear cloning cost, while preserving the fast lookup, but ultimately this is an optimization available to implementations
+
+[20:40:10.733] <littledan>
+nothing visible in the API about whether it's implemented with Map or WeakMap or ImmutableMap
+
+[20:40:21.267] <Ben Newman (Apollo, @benjamn on GH)>
+right
+
+[20:40:46.616] <Ben Newman (Apollo, @benjamn on GH)>
+my point is, it's one of those optimizations that works best (for the implementations that choose to take advantage) if there are some restrictions in the API
+
+[20:41:40.807] <rbuckton>
+> <@littledan:matrix.org> (it may be that I misunderstood/misrepresented this suggestion; corrections welcome rbuckton )
+
+I think that is a valid summary. It would be unfortunate to not have it, but not a deal breaker.
+
+[20:41:53.987] <littledan>
+> <@benjamn:matrix.org> my point is, it's one of those optimizations that works best (for the implementations that choose to take advantage) if there are some restrictions in the API
+
+yes, `set` would definitely add complexity to the potential use of ImmutableMap (but not invalidate it I think)
+
+[20:42:27.676] <littledan>
+it would definitely be something to think through before concluding that we should have `set`
+
+[20:43:11.692] <Ben Newman (Apollo, @benjamn on GH)>
+rbuckton: can you speak to what `set` can provide that mutable top-level context values (as an implementation detail) are not adequate for?
+
+[20:43:20.490] <rbuckton>
+Is `AsyncContext` threaded through generators as well, or just async operations? If it isn't threaded through generators, then you could potentially write a generator function that `yield`s execution and upon returning control to the generator, evaluates *inside* of that context. 
+
+    [thread: 13 messages, see threads/2023-01-25-02.txt]
+
+[20:44:14.461] <rbuckton>
+Can you clarify what you mean by "mutable top-level context values"? I haven't caught up on the conversation 
+
+[20:45:57.152] <Ben Newman (Apollo, @benjamn on GH)>
+(edited my text above a bit) if you `ctx.run([/*mutable array*/], () => { ... })` and code within that block has access to `ctx`, then they can do `ctx.get().push(...)` as if the context value was mutable
+
+[20:46:34.045] <Ben Newman (Apollo, @benjamn on GH)>
+`AsyncContext` is decidedly not just async operations (I sort of think the name undersells the sync side of the coin, where it also helps greatly)
+
+[20:52:38.702] <Ben Newman (Apollo, @benjamn on GH)>
+> <@benjamn:matrix.org> (edited my text above a bit) if you `ctx.run([/*mutable array*/], () => { ... })` and code within that block has access to `ctx`, then they can do `ctx.get().push(...)` as if the context value was mutable
+
+so I'm wondering if that kind of object mutability is adequate for your use cases, or you really need the top-level context value to be changeable within the scope of a single function body
+
+[20:55:03.744] <Ben Newman (Apollo, @benjamn on GH)>
+no rush to answer btw; I'm just trying to get my thoughts sorted out before the meeting next week
+
+[21:03:43.390] <Ben Newman (Apollo, @benjamn on GH)>
+> <@littledan:matrix.org> I think of `run` as something you call "once per thread" (conceptually)
+
+one use case I like to imagine is an async task runner system, where `run` gets called behind the scenes once per subtask, setting the current subtask object for that execution subtree, say
+
+[21:05:35.060] <Ben Newman (Apollo, @benjamn on GH)>
+(which is mostly to say `run` could happen fairly often in normal code)
+
+    [thread: 1 message, see threads/2023-01-25-04.txt]
+
+[21:07:43.966] <Andreu Botella>
+would `wrap` affect V8's async stack tracing?
+
+    [thread: 31 messages, see threads/2023-01-25-03.txt]
+
+[21:07:49.756] <littledan>
+Subtask is a better word than thread, yes
+
+
+2023-01-26
+    [2 new messages in thread from 2023-01-25, see threads/2023-01-25-03.txt]
+
+    [1 new message in thread from 2023-01-25, see threads/2023-01-25-01.txt]
+
+    [3 new messages in thread from 2023-01-25, see threads/2023-01-25-02.txt]
+
+    [3 new messages in thread from 2023-01-23, see threads/2023-01-23-01.txt]
+
+[17:51:39.900] <James M Snell>
+Just for visibiity... WinterCG discussed defining an interoperable subset of AsyncLocalStorage ... draft is here https://github.com/wintercg/proposal-common-minimum-api/pull/38
+
+[17:52:00.424] <James M Snell>
+the idea is to define a minimal subset of the API that runtimes can implement now while waiting for AsyncContext to be finished
+
+[17:52:28.617] <James M Snell>
+the subset is intended to be minimally compatible with the model being defined here in order to prevent incompatibilties down the road
+
+[18:28:32.675] <Justin Ridgewell>
+> the subset is intended to be minimally compatible with the model being defined here in order to prevent incompatibilties down the road
+
+I think we're going to have an issue with `EventEmitter`/`EventTarget`
+
+[18:29:14.409] <Justin Ridgewell>
+My expectation on the web side is that `addEventListener` will act as an async resource and capture the current frame to be used when the event is emitted
+
+    [thread: 13 messages, see threads/2023-01-26-03.txt]
+
+[18:36:36.887] <James M Snell>
+I've had this pop up in other conversations also. I'm fine if we do that but it does introduce an incompatibility with Node.js, which does not currently propagate the context for either of these
+
+[18:37:25.388] <James M Snell>
+We have greater flexibility/authority to define the behavior for `EventTarget` here than `EventEmitter`, which is a node.js defined API
+
+[18:38:05.549] <James M Snell>
+but we can definitely raise this. one concern I know will come up with `EventEmitter` is that with the current async_hooks based design, there's going to be a performance hit
+
+[18:38:14.206] <James M Snell>
+but that's an implementation specific concern
+
+[18:38:35.470] <James M Snell>
+can I ask you to comment in the PR on this?
+
+[18:39:08.996] <littledan>
+> <@jridgewell:matrix.org> My expectation on the web side is that `addEventListener` will act as an async resource and capture the current frame to be used when the event is emitted
+
+This doesn't match my expectation. I think Andreu Botella is investigating this sort of issue.
+
+[18:39:26.964] <littledan>
+I think addEventListener will *sometimes* act like this, and sometimes not
+
+[18:39:53.919] <Andreu Botella>
+investigating that is on my TODO list
+
+[18:41:12.331] <littledan>
+anyway I don't think solving this problem should block Deno and Cloudflare from shipping their AsyncLocalStorage subset
+
+    [thread: 1 message, see threads/2023-01-26-01.txt]
+
+[18:41:21.095] <James M Snell>
+Sadly this one is pretty complicated. there are three distinct modes:
+
+1. Capture the context on EventTarget/EventEmitter creation (extends AsyncResource style, ala Node.js `EventEmitterAsyncResource`)
+2. Capture the context on addEventListener/on (e.g. AsyncResource.bind() / wrap())
+3. Use the current context when dispatchEvent/emit is called.
+
+[18:42:32.971] <James M Snell>
+The subset as currently described allows all three, with 3 being the default. Making either of the other two the default makes 3 more difficult (or even impossible?)
+
+[23:25:13.977] <Justin Ridgewell>
+Ben Newman (Apollo, @benjamn on GH): do you want to submit your thenable patch to V8?
+
+    [thread: 9 messages, see threads/2023-01-26-02.txt]
+
+
+2023-01-27
+    [1 new message in thread from 2023-01-26, see threads/2023-01-26-02.txt]
+
+[18:33:53.927] <Justin Ridgewell>
+Anyone know how to read Chrome's Pinpoint performance metrics? https://chromium-review.googlesource.com/c/v8/v8/+/4173598
+
+    [thread: 5 messages, see threads/2023-01-27-01.txt]
+
+    [12 new messages in thread from 2023-01-26, see threads/2023-01-26-03.txt]
+
+[21:48:00.343] <James M Snell>
+What's the current plan for dealing with the `extends AsyncResource` case that we have in Node.js? For instance `class Foo extends AsyncResource { doIt() { this.runInAsyncScope(() => {}) } }` ... it admittedly is not a great pattern and is difficult to optimize around. 
+
+[21:49:42.285] <James M Snell>
+What we *almost* need is a way of capturing the reference to the async context frame ... something like a...
+
+```
+class AsyncContextFrame {
+  static readonly attribute AsyncContextFrame current;
+  run(fn, ...args);
+}
+```
+
+[21:50:30.603] <James M Snell>
+such that in an object I could do...
+
+```
+class Foo {
+  #frame = AsyncContextFrame.current;
+  doSomething() {
+    return this.#frame.run(() => {});
+  }
+}
+```
+
+[21:51:20.535] <Justin Ridgewell>
+The initial design for `AsyncContext` had a mutable static property, and it was shot down
+
+[21:52:30.991] <Justin Ridgewell>
+Is there a reason they can do `#run = AsyncContext.wrap((cb) => cb())`?
+
+[21:52:44.596] <Justin Ridgewell>
+(This is the higher-order pattern that I kinda dislike)
+
+[21:53:03.324] <James M Snell>
+other than it's really ugly? lol
+
+[21:53:44.744] <James M Snell>
+not a fan of the boilerplate but it does work
+
+[21:54:10.516] <Justin Ridgewell>
+My original design had a [`Snapshot` class](https://gist.github.com/jridgewell/3970a3078ebfb90e90cd9d0a36ab9c08#file-async-context-ts-L7-L20) that acts like `AsyncResource`
+
+[21:56:45.867] <James M Snell>
+I would expect the pattern to be common enough to justify making a utility... perhaps something simple like
+
+```
+#run = AsyncContext.snapshot(); 
+```
+
+That is simply defined as being equivalent to `AsyncContext.wrap((cb, ...args) => cb(..args))`
+
+[22:04:19.196] <Justin Ridgewell>
+That seems fine
+
+[22:17:05.863] <James M Snell>
+I guess alternatively we could have the variation `AsyncContext.wrap()` (with no arguments passed) be the equivalent to `AsyncContext.snapshot()` but that seems a bit weird
+
+[22:17:13.157] <James M Snell>
+it would save on API surface tho
+
+[23:46:42.698] <littledan>
+When I suggested switching to wrap, it’s because I thought it looked simpler. I would like to understand more about the use cases for AsyncResource to explain its surface area. Could someone compile a few usage examples?
+
+[23:48:50.418] <littledan>
+(I like to think nothing has been shot down yet, we are just iterating through alternatives and can still come back to things. Anyway, I apologize for being too pushy about some of these details.)
+
+[23:50:58.919] <littledan>
+I think adding punned overloads still counts as surface area. But if something is important, we can go back and add it.
+
+[23:57:53.612] <James M Snell>
+So `AsyncResource` originally was just an `async_hooks` thing and didn't have anything to do with AsyncLocalStorage. However, as an artifact of the way Node.js implemented ALS, every `AsyncResource` captures the async context when it is created and allows functions to enter the context using `runInAsyncScope(...)`. Simply put: it's a way of capturing the async context on object creation.
+
+[23:58:39.790] <James M Snell>
+For resource tracking purposes (`async_hooks`), `AsyncResource` is still a thing that will be needed there, but for async context tracking, it's not really needed and it's a bit wasteful
+
+
+2023-01-28
+[00:00:11.352] <James M Snell>
+As Justin suggests, we can easily replace `class Foo extends AsyncContext { bar() { this.runInAsyncScope(() => {}) }}` with...
+
+```
+class Foo {
+  #runInAsyncScope = AsyncContext.wrap((cb, ...args) => cb(...args));
+  bar() { this.#runInAsyncScope(() => {});
+}
+```
+
+To achieve the use case
+
+[00:00:42.640] <James M Snell>
+The idea with `AsyncContext.snapshot()` is to just eliminate the extra boilerplate of that wrap tho
+
+[00:15:43.387] <James M Snell>
+While `AsyncResource` has other use cases relating to async_hooks, the only one that is relevant here is capturing the context on object creation and being able to call into that multiple times
+
+    [1 new message in thread from 2023-01-26, see threads/2023-01-26-03.txt]
+
+[15:15:24.914] <littledan>
+Sure, so since this is not expressiveness but rather ergonomics, it would help if someone could point at actual use cases so I could understand why this is worth it
+
+[16:05:57.881] <James M Snell>
+Take a look at the piscina library. That was the origin of Node.js' EventEmitterAsyncResource. It shows a practical use case. Another useful case, look at HTMLRewriter change here https://github.com/cloudflare/workerd/pull/282/commits/0ffd4efd1914b428639499517e0177bd843a6583
+
+[16:07:43.890] <James M Snell>
+That's not using AsyncResource but the effect is the same. We capture the context frame once and enter it each time the registered callbacks are called
+
+[16:08:33.829] <James M Snell>
+Or, we can use AsyncResource to run in the context where the handlers are registered. 
+
+[16:08:45.608] <James M Snell>
+It gives a good amount of flexibility
+
+[18:02:36.904] <Justin Ridgewell>
+- https://github.com/piscinajs/piscina/blob/bcae345594fa5a6c306bff207fc95c14b021293a/src/index.ts#L209-L211
+- https://github.com/piscinajs/piscina/blob/bcae345594fa5a6c306bff207fc95c14b021293a/src/index.ts#L267
+
+[18:04:33.850] <Justin Ridgewell>
+I think in this particular case, using `this.callback = AsynContext.wrap(callback)` would have been appropriate
+
+[18:04:56.884] <Justin Ridgewell>
+But `snapshot()` would be helpful for capturing the context used for multiple callbacks, instead of wrapping each individually
+
+[18:05:29.164] <James M Snell>
+Yep absolutely. We had no other choices at the time.
+
+[18:06:14.871] <James M Snell>
+That's why I also point at the HTMLRewriter example. It has the multiple callbacks so provides a good contrast
+
+[18:15:09.313] <James M Snell>
+Wrapping each individual callback is also very expensive in node.js' current model since each is a separate AsyncResource that copies the context
+
+[18:16:22.591] <James M Snell>
+That won't the case in the revised model, of course, but currently it's pretty expensive to wrap each individual callback so using AsyncResource is less costly but isn't really quite right in most cases
+
+[18:19:03.481] <Chengzhong Wu>
+I've been poking the current implementation to adopt the revised model, based on the current async_hooks.
+
+[18:20:03.014] <Chengzhong Wu>
+The performance improvements can be significant
+
+[18:22:23.786] <Chengzhong Wu>
+it is still worthwhile to update the current implementation, since we won't get the new v8 apis on older LTS lines
+
+[18:24:56.684] <James M Snell>
+Yeah I think once we get a few tweaks in place we should be able to transition fairly easily while keeping the old releases on the asynchooks model
+
+[18:27:31.777] <Chengzhong Wu>
+yeah, maybe I can submit my micro-benchmarks first -- I still need more time to cleanup my improvements.
+
+[18:34:35.641] <Chengzhong Wu>
+but, right, with the revised model, wrap and snapshot should have no performance differences.
+
+
+2023-01-30
+    [8 new messages in thread from 2023-01-26, see threads/2023-01-26-02.txt]
+

@@ -1,0 +1,433 @@
+2024-08-01
+[03:24:52.465] <ljharb>
+of course they are; `import type` vs `import`, "what gets stripped" vs "what doesn't", etc
+
+[03:25:21.311] <ljharb>
+i would be surprised if any user actually didn't understand that typescript wasn't what runs in the actual application
+
+[05:47:23.604] <sffc>
+About Decimal and primitives, littledan's logic makes a lot of sense to me. If we were to have decimals as a primitive, they would need to be normalized (no quantum). However, the champions have presented rationale for why decimals should retain their quantum. Therefore, Decimals should be objects, not primitives.
+
+This logic flows completely independently from any argument about whether or not engines may eventually change their position on decimals being a new primitive.
+
+[07:55:36.635] <Luca Casonato>
+> <@ljharb:matrix.org> i would be surprised if any user actually didn't understand that typescript wasn't what runs in the actual application
+
+You’d be surprised 😃
+
+[08:14:31.235] <Rob Palmer>
+In the old days, folk learned JS before they learned TS, so had a strong mental model of the difference.
+
+Nowadays many people learn TS first (or at least, it's not sequenced).
+
+And we have runtimes with built-in support, further hiding the difference.
+
+[17:42:04.754] <ljharb>
+are most of those newcomers using those alternative runtimes tho?
+
+[17:53:17.347] <Anthony Bullard>
+Definitely not. Most still use the browser - though through transpilers - or node(same).
+
+[17:59:09.824] <ljharb>
+that matches my intuition - anyone who's using "not browsers or unflagged node" is not a newcomer and knows the difference.
+
+[18:25:57.387] <Justin Ridgewell>
+> <@ljharb:matrix.org> of course they are; `import type` vs `import`, "what gets stripped" vs "what doesn't", etc
+
+I don’t understand your point. To users writing functions, `deferred`/`immediate` seems very similar to `readonly` in `readonly number[]` which tells the user they can’t don `foo[0] = 1`. `derred () => void` means they can’t call that function within their function body, only pass it off to another deferring function or store it for later.
+
+[19:40:06.296] <ljharb>
+`: readonly number[]` tho. it's part of the type.
+
+[20:47:04.378] <Justin Ridgewell>
+Yes, and `: deferred () => void` is part of the type, too.
+
+[20:48:20.219] <Justin Ridgewell>
+The type system should error if you call a defferred callback sync, the same way it will if you mutate a readonly array.
+
+[22:56:04.325] <shu>
+is the only way to observe number of ticks via user code `then` handlers?
+
+if i have some spec doing the following:
+
+```
+let p1 = new %Promise%;
+let p2 = new %Promise%;
+PerformPromiseThen(p2, () => p1, () => {});
+return p2;
+```
+
+where `p1` and `p2` are built-in promises, and `p1` never escapes to user code, are the two ticks unobservable? is that equivalent to returning `p1` directly?
+
+[23:06:42.483] <bakkot>
+shu: do you meant to have `let p3 = PerformPromiseThen(p2, () => p1, () => {}); return p3`? Or are you really intending to return the original `p2`?
+
+[23:08:46.701] <shu>
+i am intending to return original `p2`, that's a PerformPromiseThen as in our AO, not p2.then
+
+[23:08:59.641] <shu>
+like p2 does nothing except inherit p1's eventual state
+
+[23:09:41.950] <shu>
+wait i think that pseudocode is just borked
+
+[23:10:26.341] <shu>
+it's like `PerformPromiseThen(p1, () => Resolve(p2))`
+
+[23:16:52.203] <bakkot>
+in this example p1 never resolves so it is perforce not observable
+
+[23:16:58.542] <bakkot>
+perhaps you intend p1 to start out resolved?
+
+[23:18:13.695] <shu>
+yes, i think starting out resolved is equivalent to what's actually happening
+
+[23:20:08.057] <bakkot>
+in which case, the difference is observable iff someone is keeping track of ticks while this all is going on, I believe? which they could be
+
+[23:20:27.168] <bakkot>
+```
+(async () => {
+  for (let i = 0; i < 4; ++i) {
+    console.log(i);
+    await 0;
+  }
+})();
+
+// compare:
+(async () => {
+  let p1 = Promise.resolve();
+  
+  p1.then(() => { console.log('done 1'); });
+})();
+
+// vs:
+(async () => {
+  let p1 = Promise.resolve();
+  
+  let resolveP2;
+  let p2 = new Promise(res => { resolveP2 = res; });
+  
+  p1.then(resolveP2);
+  
+  p2.then(() => { console.log('done 2'); });
+})();
+```
+
+[23:24:21.776] <shu>
+ah, of course, thanks for the example
+
+[23:24:28.087] <shu>
+cursed global queue
+
+[23:56:37.366] <ljharb>
+> <@jridgewell:matrix.org> Yes, and `: deferred () => void` is part of the type, too.
+
+ok i think we're violently in agreement :-) i just don't want the keyword appearing where an ES keyword could, but after a colon is where i'd expect it
+
+
+2024-08-02
+[06:38:43.216] <Ashley Claymore>
+If the keyword only works in some places and not others might be confusing. e.g if can't change:
+
+```
+function f(cb: immediate Fn) { cb() }
+```
+
+to
+
+```
+type T = immediate Fn;
+function f(cb: T) { cb() }
+```
+
+[12:03:29.921] <rbuckton>
+> <@aclaymore:matrix.org> If the keyword only works in some places and not others might be confusing. e.g if can't change:
+> 
+> ```
+> function f(cb: immediate Fn) { cb() }
+> ```
+> 
+> to
+> 
+> ```
+> type T = immediate Fn;
+> function f(cb: T) { cb() }
+> ```
+
+`unique symbol` is similarly restricted
+
+[14:19:39.166] <Ashley Claymore>
+True. It's like the reverse. And its not `const s: symbol = unique new Symbol()`
+good point 
+
+[19:24:43.442] <bakkot>
+Michael Ficarra: why does https://github.com/michaelficarra/proposal-concurrency-control include concurrent `reduce`? does that make sense in some way I'm not immediately seeing?
+
+[19:26:07.560] <bakkot>
+I guess the idea is that a lot of operations are associative? but the types only work out if your reducer function is `(T, T) -> T` and not `(A, T) -> A`
+
+[19:29:27.019] <Michael Ficarra>
+yep, don't do concurrent reduce if your operation isn't associative
+
+
+2024-08-03
+[22:54:07.335] <snek>
+this is good advice for synchronous code too
+
+
+2024-08-06
+[01:48:15.558] <Michael Ficarra>
+@devsnek:matrix.org nah, non-associative reducers are fine when you're iterating in-order
+
+[01:50:55.452] <Michael Ficarra>
+see https://en.wikipedia.org/wiki/Catamorphism
+
+[02:38:47.778] <rkirsling>
+you know it's a good day when we're busting out the article on catamorphism
+
+[06:43:30.259] <snek>
+> an initial algebra is an initial object in the category of F-algebras for a given endofunctor F
+
+[06:43:41.038] <snek>
+cannot escape this sentence 
+
+[07:29:04.460] <rkirsling>
+technically it's straightforward to break down 😆
+
+[07:29:40.669] <rkirsling>
+effectively "initial algebra = initial object of type Algebra<F>"
+
+[07:32:45.975] <rkirsling>
+i.e. "if you have learned what an initial object and an algebra are, then you're ready to understand what an initial algebra is"
+
+[13:42:05.728] <Michael Ficarra>
+don't make me tap the recursion schemes diagram
+
+[20:36:18.042] <shu>
+haha absolutely deranged
+
+[20:40:51.781] <shu>
+the only morphism i need is monomorphism 🙏🙏🙏
+
+[22:19:15.565] <Michael Ficarra>
+> <@shuyuguo:matrix.org> the only morphism i need is monomorphism 🙏🙏🙏
+
+I was so confused by this at first because a monomorphism is an injective homomorphism. But you mean like, as opposed to polymorphic/megamorphic.
+
+[22:23:14.733] <shu>
+hell yeah i do brother
+
+
+2024-08-07
+[01:40:06.246] <rkirsling>
+I have definitely been confused by that before
+
+
+2024-08-11
+[17:35:25.545] <bakkot>
+I've written up some stuff about how iterators / generators / etc work https://github.com/tc39/how-we-work/blob/iterator-protocol/iterator-protocol.md
+
+[17:35:46.101] <bakkot>
+does anyone have opinions where it should live? by default I would shove it in how-we-work but that's not necessarily the best place
+
+
+2024-08-12
+[13:54:56.237] <Michael Ficarra>
+honestly, MDN
+
+[16:56:05.333] <shu>
+i agree how-we-work doesn't feel appropriate
+
+[16:57:00.852] <shu>
+it also doesn't appropriate for MDN as general web developer-facing documentation. are there MDN articles that are tagged like "internals, intended for implementers, tooling authors, polyfill authors, etc"?
+
+[17:02:41.668] <Rob Palmer>
+Shall we create `tc39/docs` repo?
+
+[17:05:30.967] <shu>
+i feel like no, actually, i agree that MDN is a better fit than our spinning up a new repo. i'd just like it to not muddle with the general developer-facing docs on there
+
+[17:26:27.265] <Michael Ficarra>
+@shuyuguo:matrix.org developers implement (both consume and produce) these protocols, there's nothing inappropriate about it living on MDN IMO
+
+[17:28:53.764] <bakkot>
+I think this is too much detail for MDN personally; very few developers should be thinking about this stuff
+
+[17:29:28.233] <shu>
+> <@michaelficarra:matrix.org> @shuyuguo:matrix.org developers implement (both consume and produce) these protocols, there's nothing inappropriate about it living on MDN IMO
+
+that is not true, most developers do not produce these protocols at that level of detail
+
+[17:29:51.049] <shu>
+like the only way they would produce this protocol is if they are writing a VM, or a downlevel transform, right?
+
+[17:30:20.892] <shu>
+but i think we're splitting hairs: i think MDN is fine. i don't want it to be misconstrued as "general knowledge"
+
+[17:31:27.906] <bakkot>
+here's MDN's page currently (which josh-cena has done a fair bit of work on recently) https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Iteration_protocols
+
+[17:32:01.920] <bakkot>
+which I think covers everything developers should know
+
+[17:32:23.495] <bakkot>
+(and I guess is partially based on my doc)
+
+[17:32:52.424] <bakkot>
+I guess I mostly feel weird about MDN being a place to live because I don't treat MDN as authoritative about the language, and I don't expect other implementers to do so either
+
+[17:33:20.708] <bakkot>
+it's describing things at the level of detail you need to know as a developer, which can elide certain things which are important only to implementers
+
+[17:34:13.657] <Michael Ficarra>
+> <@shuyuguo:matrix.org> like the only way they would produce this protocol is if they are writing a VM, or a downlevel transform, right?
+
+no, all sorts of developers will manually implement the iterator/generator protocols, doing something as commonplace as creating a data structure
+
+[17:34:30.359] <shu>
+that is really not true for this case
+
+[17:36:23.110] <shu>
+kevin's document would be inappropriate level of detail for someone implementing an object that satisfies the protocol
+
+[17:42:30.920] <Michael Ficarra>
+🤷‍♂️ it's the level of detail I'd want, but maybe that's just me
+
+[17:43:20.072] <shu>
+i can say with some certainty you are grossly miscalibrated if the calibration we're going for is "all sorts of developers"
+
+[17:43:27.513] <Michael Ficarra>
+lmao kaomoji are impossible on matrix
+
+[20:06:39.463] <ljharb>
+¯\\\_(ツ)_\/¯
+
+
+2024-08-13
+[00:17:09.987] <Chris de Almeida>
+FWIW, I recall seeing some docs along the lines of "internals, intended for implementers..." in MDN
+
+
+2024-08-14
+[16:52:06.795] <dminor>
+At the last plenary we discussed https://github.com/tc39/proposal-upsert a bit, in particular, that it's planned as an implementation project for students at Bergen, but the current champion is no longer active in committee. Since I'm planning to mentor an implementation in SpiderMonkey, I'd like to put my name forward to take over as a champion for the proposal. If there's no objections, I can put an update on the agenda for the next plenary and we can discuss it further then.
+
+[16:56:32.786] <mgaudet>
+That sounds pretty cool! 
+
+
+2024-08-16
+[01:54:55.438] <Aki>
+Based on the notes from last plenary, it seems like Decimal for Stage 2 was supposed to be continued but never was. is that accurate?
+
+[02:17:07.406] <Chris de Almeida>
+> <@akirose:matrix.org> Based on the notes from last plenary, it seems like Decimal for Stage 2 was supposed to be continued but never was. is that accurate?
+
+no.  we went over the timebox more than 30 minutes and that was that
+
+[02:17:36.036] <Aki>
+Cool, just making sure i didn't lose track of the note somehow. Thank you!
+
+[02:20:22.007] <Chris de Almeida>
+> <@akirose:matrix.org> Cool, just making sure i didn't lose track of the note somehow. Thank you!
+
+ah, looking at the notes we did want a continuation but we didn't have time as another topic ended up going over as well
+
+[02:46:05.742] <Aki>
+Notes PR is open!
+
+
+2024-08-19
+[16:00:29.856] <Michael Ficarra>
+so I just noticed that the parameter to Iterator.prototype.{take,drop} is coerced to a number since it predates our decision to stop coercing parameters
+
+[16:01:15.013] <Michael Ficarra>
+is there any appetite from implementations to change that to stop coercing before anybody ends up using it? @shuyuguo:matrix.org @dminor:mozilla.org @linusgroh:matrix.org
+
+[16:02:04.715] <shu>
+not at this time from me
+
+[16:05:59.551] <Michael Ficarra>
+k
+
+[16:19:31.994] <linusg>
+I'm open to any last minute changes if they align proposals with new rules (including temporal) but I'm an outlier in that regard 😄
+
+
+2024-08-20
+[15:05:03.909] <littledan>
+Can we link to the TC39 public calendar from the website?
+
+[15:05:11.093] <littledan>
+I think it's pretty difficult for people to find right now
+
+[17:03:56.451] <Michael Ficarra>
+Agreed. The whole point of making the public/private separation was so we can better publicise our open access calls. We should make the calendar easy to find and browse.
+
+[20:47:55.777] <Chris de Almeida>
+gentle reminder to review the meeting notes PR:  https://github.com/tc39/notes/pull/337
+
+
+2024-08-22
+[11:25:00.999] <Rob Palmer>
+We have a matrix room for in-person attendee coordination for the Tokyo meeting in October:  https://matrix.to/#/!esMMWWzCSbZuzkptYP:matrix.org?via=matrix.org
+
+Please say if you would like an invite.
+
+    [thread: 1 message, see threads/2024-08-22-01.txt]
+
+
+2024-08-23
+[16:08:28.421] <Chris de Almeida>
+gentle reminder -- please complete the `in-person registration form` for Tokyo if you plan on attending: https://github.com/tc39/Reflector/issues/537
+
+
+2024-08-25
+[23:18:23.512] <bakkot>
+possibly of interest, especially to people working on the signals proposal: https://github.com/WICG/webcomponents/issues/1069
+
+[23:33:15.693] <snek>
+seems like a nice shorthand for going through the DOMParser api
+
+
+2024-08-26
+[16:30:59.661] <nicolo-ribaudo>
+@michaelficarra:matrix.org / @ljharb:matrix.orgSorry 😅
+
+(edit: Idk why that sorry is auto-linked)
+
+[16:32:22.379] <Michael Ficarra>
+we should have an Action that unmarks as ready to merge when a PR gets pushed or something
+
+[16:35:48.508] <snek>
+i think github has a setting to dismiss reviews on push
+
+[17:29:44.761] <Chris de Almeida>
+automatically dismiss stale reviews is more annoying than the good it (sometimes) provides
+
+[17:30:04.330] <Chris de Almeida>
+small typo? rebase? boom, all reviews dismissed
+
+
+2024-08-28
+[17:15:16.107] <Chris de Almeida>
+> <@softwarechris:matrix.org> small typo? rebase? boom, all reviews dismissed
+
+part of this problem is an unfortunate GH behavior that really should get fixed -- there is no record that the review result was an approval
+
+[17:38:55.560] <ljharb>
+also, even a rebase, with the diff remaining identical, will clear reviews - and shouldn't imo. iow i think that the only thing that should maybe require rereview is changes in the diff, and even then it's probably too annoying
+
+[17:45:14.384] <Mathieu Hofman>
+Some bots exist to carry forward the approval when they judge the content of the PR has not "significantly changed", which is intrinsically a  language and repository specific concept
+
+[17:54:34.759] <ljharb>
+true. with github tho and CODEOWNERS, they could certainly determine when a diff has changed and only invalidate reviews on those files
+
+
+2024-08-30
+[23:13:50.250] <canadahonk>
+👋 hi folks! as a small intro, I'm Oliver (or `@canadahonk`). you may have seen me around as I actively contribute to WinterCG and make an ahead-of-time JS engine/compiler/etc, [Porffor](https://porffor.dev) (now full-time!). excited to get more into standards and hope to see some of you in Tokyo! (but also happy to chat in dms anytime)
+

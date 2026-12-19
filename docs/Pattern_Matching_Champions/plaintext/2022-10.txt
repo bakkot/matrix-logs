@@ -1,0 +1,279 @@
+2022-10-02
+[02:23:23.517] <Jack Works>
+> <@tabatkins:matrix.org> I'm fine with this, tho do we want to have it as part of the main proposal, or layered as a "next step"?
+
+I want to gradually change the current spec into "next step"
+
+[02:23:41.409] <Jack Works>
+rewriting this whole spec from the ground up is a little pain
+
+[02:24:27.695] <Jack Works>
+so if everyone like `expr is pattern` expression, I can merge that
+
+
+2022-10-05
+[19:47:44.722] <TabAtkins>
+Yeah, I think lgtm from me. We can discuss exactly what subset we want to present for the Stage 2 request later.
+
+[19:47:53.567] <TabAtkins>
+It's straightforward and useful
+
+
+2022-10-06
+[17:44:22.522] <ljharb>
+sure, that's a fair point
+
+
+2022-10-21
+[14:15:42.035] <Jack Works>
+so what's next? change `{ a }` from direct match to `{ a: let a }`? is this valid? `{ a: let {x, y} }`?
+
+[16:46:18.898] <ljharb>
+i'm still not comfortable with that direction, especially including let and/or const (and/or var)
+
+[19:09:30.337] <rbuckton>
+I'm open to other ideas, though I'm not in favor of completely divorcing declarations from pattern matching. 
+
+[19:10:19.072] <rbuckton>
+While I prefer the explicit `let`, I'm also partial to Rust-like `@` bindings (i.e., `when { a: Number, b: c @ String }: c`)
+
+[19:15:31.495] <rbuckton>
+I know `::` was under discussion at some point, but I found the examples confusing. I'm also concerned about using `::` when there have been multiple proposals considering it for call-like behavior that could potentially apply to Extractors as well (i.e., `when { a: foo::Message(b) }` could potentially be a thing)
+
+[20:31:30.821] <TabAtkins>
+(I also could never actually quite decipher the `::` examples that were produced, at least not in a consistent way.)
+
+[20:32:26.389] <TabAtkins>
+But yeah I don't have a strong opinion on how the irrefutable pattern is spelled.
+
+[20:33:06.140] <TabAtkins>
+The Rust `@` pattern requires you to still specify a pattern, right? You can't just say "bind to this name, no further checks"?
+
+[21:02:49.331] <rbuckton>
+Rust binds by default unless you specify a pattern or identifier that already exists, in which case it treats it as a pattern.
+
+[21:03:26.964] <rbuckton>
+that kind of ambiguity wouldn't work well in JS though.
+
+[21:06:39.559] <rbuckton>
+If we did use `@`, it would probably need to be necessary for all bindings. So `when { x: y }` would _always_ treat `y` as a pattern, meaning you'd need to write `when { x: y @ }` to introduce a binding. 
+
+[21:08:03.040] <rbuckton>
+That syntax seems a little awkward, which is why I still prefer `when { x: let y }` to introduce a binding and `when { x: let y and pattern }` to bind _and_ match. The `let` syntax is not as terse, but its much less ambiguous.
+
+[21:11:16.898] <rbuckton>
+Plus, `let` is more flexible. with `let` you can create multiple bindings for the same value, or a mutable and immutable binding, i.e.:
+
+```js
+when { x: let a and let b }: [++a, --b],
+when { y: const originalY and let changedY }: originalY === (changedY %= 10) ? changedY : originalY,
+```
+
+You can't really do that with `@`
+
+[21:14:42.983] <rbuckton>
+I'm a bit wary of mixing pattern matching and destructuring, so I'm weakly against `when { a: let { x, y } }`. I could potentially see `when { a: { let x, let y } }` as a shorthand for `when { a: { x: let x, y: let y } }`, as well as `when { let a: Number }` as a shorthand for `when { a: let a and Number }` though.
+
+[21:22:58.221] <rbuckton>
+`let` also gives you a convenient place to attach an initializer:
+
+```js
+match (x) {
+  when { kind: "a" }: ...,
+  when { kind: "b" }: ...,
+  when { kind: let kind = "<missing>" }: print(`unknown kind: ${kind}`),
+  when let other = "<missing>": print(`unknown input: ${other}`)
+}
+```
+
+[21:36:56.651] <ljharb>
+i mean, regardless, imo the pattern must come first
+
+[21:37:11.129] <ljharb>
+since the bindings are not bound unless the pattern matches, it wouldn't make sense to have the bindings come before the pattern
+
+[21:37:56.684] <ljharb>
+using `let` would be fine if we only had one way to make vars, but we have 3, and it's very weird and confusing and inconsistent if we have 1 but not all 3 - and regardless, it forces the linting community to come up with a convention, or adapt existing linting rules, and creates another source of style arguments for no benefit i can see
+
+[21:38:52.566] <ljharb>
+i'm perfectly comfortable with a syntactic marker for bindings, it's just that the language has no precedent for that besides let/const/var, or "nothing/everything", a la destructuring (where there's a marker outside the pattern but not inline on individual bindings)
+
+[22:01:37.077] <rbuckton>
+When I talk about adding `let` bindings, I am also including `const`. I don't have a preference on `var`.
+
+[22:04:06.314] <rbuckton>
+With `let` bindings, the `let x` _is_ a pattern (an irrefutable one that always matches), so order doesn't matter. `when { a: let x and Number }` and `when { a: Number and let x }` are pretty much the same. With Rust's `@` syntax, the binding comes first, i.e. `when { x: Binding @ Pattern }`.
+
+[22:05:15.399] <ljharb>
+for an inline `let` i think that's probably fine
+
+[22:05:31.575] <ljharb>
+my ordering reaction is more to the `when let` suggestions, where there's a "binding space" and a "pattern space"
+
+[22:06:07.148] <ljharb>
+but including var is problematic because of scoping, and including const/let would be "fine" but weird to omit var and also would create those style debates that would be best avoided
+
+[22:06:46.934] <rbuckton>
+The `when let` example above is still a pattern, i.e.: `when (Number and (let x = init)):`, etc.
+
+[22:07:33.295] <rbuckton>
+I don't think its too terrible to omit `var` in this case, but even if we left it in scoping for `var` wouldn't change.
+
+[22:07:48.174] <rbuckton>
+(i.e., it would hoist and be overwritten if the pattern matches)
+
+[22:08:18.342] <rbuckton>
+pattern matching will have more than its own share of style debates, so that's a lost cause, IMO.
+
+[22:16:32.060] <TabAtkins>
+The bindings dont' ahve to come before the name. they don't today, where the "binding" is a pattern itself - you can equally write `a and [...]` or `[...] and a`.
+
+[22:17:01.249] <TabAtkins>
+And that would continue to be true since `let x` or whatever is just our new spelling for irrefutable matchers
+
+[22:17:42.979] <TabAtkins>
+I still think going with `as X` for the spelling is best, akin to imports.
+
+[22:18:12.105] <TabAtkins>
+I suspect that if we ever do unify destructuring with import syntax, it'll be done precisely by adding the `as X` syntax to destructuring
+
+[22:19:37.069] <TabAtkins>
+(And yeah, I feel like `{x: y@}` looks a little weird; I'd prefer to stick with the model that it's just an irrefutable matcher if we can, as then it works automatically with everything without us having to add any more cases to the grammar.)
+
+[22:20:33.593] <rbuckton>
+`as X` doesn't let you specify mutability though, or let us open the door to other variable types like `using` (not sure I would allow `using` in there, but there could be others).
+
+[22:21:00.037] <ljharb>
+why bother with reassignable variables at all tho (assignment !== mutability :-p )
+
+[22:21:10.631] <ljharb>
+you can do `let x = y;` in the RHS if you really need that
+
+[22:21:21.400] <TabAtkins>
+yeah just make them all const bindings imo
+
+[22:21:36.873] <rbuckton>
+(binding mutability, i.e. Rust's `let` is a constant binding, but `let mut` is a mutable binding).
+
+[22:21:59.588] <rbuckton>
+> <@ljharb:matrix.org> you can do `let x = y;` in the RHS if you really need that
+
+But only once we get `do` expressions.
+
+[22:22:10.115] <TabAtkins>
+which we will!
+
+[22:22:25.211] <TabAtkins>
+or, annoyingly, with an iiafe
+
+[22:22:29.955] <rbuckton>
+(still wants `throw` expressions)
+
+[22:22:39.439] <ljharb>
+right, pattern matching is an expression solely because we're assuming do expressions advance
+
+[22:25:11.159] <rbuckton>
+still not a huge fan of `as`, but its better than `@` and has the same meaning. `when { x: as y }` isn't much different than `when { x: let y }`, but it definitely means TypeScript won't be able to use `as` as a cast in a pattern (which is potentially a thing we'd need with custom matchers).
+
+[22:25:44.189] <rbuckton>
+We definitely don't want to use `<T>x` as a cast, since I hope we one day have relational patterns even if it's not in the MVP.
+
+[22:25:59.430] <TabAtkins>
+ugh, yeah TS overlap is annoying.
+
+[22:26:35.497] <rbuckton>
+It's not so bad for `import`/`export`, but if you want to extend `as` to destructuring we could have serious issues.
+
+[22:26:49.114] <rbuckton>
+we=TypeScript
+
+[22:28:30.230] <rbuckton>
+Since we allow casts of simple assignment targets:
+
+````ts
+let x: any;
+(x as number) = 1;
+[x as number] = [1];
+({ x: x as number } = { x: 1 });
+````
+
+[22:29:09.016] <TabAtkins>
+oh, funky, ok
+
+[22:29:25.191] <TabAtkins>
+python does that by just having you mention the variable beforehand
+
+[22:30:30.018] <rbuckton>
+It's a thing for reasons (mostly for working with incorrect or outdated 3rd party types)
+
+[22:31:49.529] <rbuckton>
+also in initializers:
+```js
+({ x = y as number } = { });
+```
+
+[22:32:42.448] <TabAtkins>
+ah yeah, no arglist destructuring in python (since py3 killed tuple destructuring there) so that makes sense
+
+
+2022-10-23
+[06:02:31.256] <Jack Works>
+> <@ljharb:matrix.org> but including var is problematic because of scoping, and including const/let would be "fine" but weird to omit var and also would create those style debates that would be best avoided
+
+I think that's acceptable. `if (cond) var x` is valid and `if (cond) let x` is syntax error. we already have `var`/`let,const` split in the language
+
+[06:05:59.764] <Jack Works>
+`let { a: b } = expr;` No, `let { a as b } = expr;` Yes!
+
+
+2022-10-25
+[20:38:44.594] <TabAtkins>
+Right, I think that's what'd happen, with `let {a as b: {c}} = expr;` for further destucturing *alongside* the naming. (In this case, storing expr.a as b, and expr.a.c as c.)
+
+[20:39:25.223] <TabAtkins>
+But pattern matching needs to have `as b` in the value space as a matcher, so it's usable in other types of patterns as well.
+
+[22:06:58.695] <rbuckton>
+> <@tabatkins:matrix.org> Right, I think that's what'd happen, with `let {a as b: {c}} = expr;` for further destucturing *alongside* the naming. (In this case, storing expr.a as b, and expr.a.c as c.)
+
+Trying to parse that in my head is making my brain hurt
+
+[22:07:31.507] <rbuckton>
+Though, I guess we can't avoid that with pattern matching in general. Some things just won't make sense 
+
+[22:11:47.116] <TabAtkins>
+Well that's just destructing not pattern matching
+
+[22:12:28.687] <TabAtkins>
+As a pattern it would be `{a: as b and {c}}`
+
+[22:21:30.690] <rbuckton>
+Those two syntaxes are very much at odds with each other.
+
+[22:22:12.443] <rbuckton>
+You have one as `{ a as b: c }` and the other as `{ a: as b and c }`. Shifting the placement of the `:` is very confusing.
+
+[22:23:34.838] <rbuckton>
+And if you're going to use `as b`, I'd rather find something clearer in the way that `let b` is clearer. `as` is an infix keyword, not a prefix keyword, so its usage here is not clear.
+
+[22:25:06.851] <rbuckton>
+Rust uses `@` because bare identifiers always bind, i.e. the pattern `{ a }` binds a, while `{ a: C }` matches a to C, and `{ a: b @ C }` matches a to C and binds a to b.
+
+[22:28:33.968] <rbuckton>
+If you're going to propose `as id` as a drop-in replacement for `let b`, I might be amenable, but given that example I would be wholly against introducing `as` in a completely different place in destructuring. 
+
+[22:57:49.024] <TabAtkins>
+Yeah, import syntax forged a new variant as well, so destructuring will be in the cross-hairs of two slightly clashing syntaxes :/
+
+[22:58:14.792] <TabAtkins>
+We could match destructuring and patterns, but then it woudln't match imports
+
+[22:58:50.160] <TabAtkins>
+And arguably that would be more acceptable, since the destructuring syntax is closer to pattern matching in general; import syntax is pretty limited in several ways.
+
+[23:07:12.169] <rbuckton>
+I'm less concerned about matching imports, there's less overlap. Import bindings are weird compared to binding patterns anyways, since they're live bindings. 
+
+[23:07:24.573] <TabAtkins>
+hm, fair
+

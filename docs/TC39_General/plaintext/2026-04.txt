@@ -1,0 +1,191 @@
+2026-04-03
+[18:34:47.586] <Jack Works>
+make something interesting on our engine
+
+[18:36:34.131] <Jack Works>
+engine keeps structured error message when throwing native errors, and display them in the devtools
+
+
+2026-04-08
+[15:05:16.518] <bakkot>
+neat https://discourse.llvm.org/t/rfc-jsir-a-high-level-ir-for-javascript/90456
+
+[15:10:15.009] <bakkot>
+> We distinguish between l-values and r-values in JSIR [...] L-values and r-values are represented in the same way in the AST
+
+only because you chose a dumb AST...
+
+[15:21:27.003] <Michael Ficarra>
+I mean, it's just estree, right?
+
+
+2026-04-14
+[14:32:38.000] <Shark>
+I noticed some missing tests in test262. When I make a PR, should the new tests go into staging or directly into the test suite as it is not new behavior and every major engine should pass them?
+
+[15:44:51.292] <bakkot>
+directly into the test suite; staging is primarily for tests imported from other test suites which have not yet been made to match the test262 house style https://github.com/tc39/test262/blob/a9af758c4fb6d31eee5683b3a8a6d55525ac9a77/CONTRIBUTING.md#staging
+
+[15:48:12.051] <Shark>
+I read the staging section in the CONTRIBUTING.md but it didn't fully answer my question. Thanks for your clarification!
+
+
+2026-04-17
+[13:53:53.822] <snek>
+building a little display to replace the paper calendar in my kitchen and it is truly incredible how easy temporal has made this
+
+[13:53:55.999] <snek>
+what a beautiful api
+
+[14:00:30.628] <Caio Lima>
+Do you mind sharing a bit more what makes you feel that it's easier? How would the alternative be without Temporal?
+
+[14:01:31.746] <snek>
+well i start with this code
+```
+  const now = Temporal.Now.zonedDateTimeISO();
+  const startOfWeek = now.subtract({ days: now.dayOfWeek - 1 }).startOfDay();
+  const endOfWeek = startOfWeek.add({ days: 7 });
+```
+
+[14:01:58.309] <snek>
+i have no idea what the alternative would be, i'd have to search for a library i guess
+
+[14:02:33.796] <snek>
+also being able to calculate a duration from a calendar event and format it in a human readable way
+
+[14:03:29.907] <snek>
+actually i can just send this i guess https://gist.github.com/devsnek/f8d7c3afb1e76973c4e61628131787c9
+
+[14:04:32.572] <Caio Lima>
+Oh nice!
+
+[16:56:46.951] <Mathieu Hofman>
+bakkot: Thanks so much [tackling promise leaks in v8](https://chromium-review.googlesource.com/c/v8/v8/+/7646250). This has been plaguing the community (really in all engines I've tested) for so long without them realizing.
+
+    [thread: 20 messages, see threads/2026-04-17-01.txt]
+
+
+2026-04-18
+[10:21:23.979] <snek>
+in this code is there a particularly correct way to introduce a week "offset"? like to look at the previous week or the next week or 12 weeks from now. can i just append `add({ weeks: n })` to the startOfWeek expression and all the rest of the math will still work?
+
+[21:46:41.621] <Mathieu Hofman>
+bakkot: btw the resolver holding the promise is not the only leak affecting Promise.race, it's just the most egregious. The other one is the resolver functions of the race result being held by a long-lived raced promise. This is common for these to accumulate in cases where you have an "on exit" type promise that gets continuously raced. This case can be generalized as: a resolver function which no longer has any observable effect (because its linked promise was resolved) being held internally in some spec structure (in this case the reaction list of a long lived promise).
+
+[21:58:31.498] <bakkot>
+Yeah that's a lot more annoying to fix and also try functions themselves are unlikely to hold much data so it matters a lot less
+
+[22:00:44.822] <bakkot>
+Like if you think about what it would take to solve it, you end up at a complete refactor of either the promise machinery or GC
+
+[22:00:52.408] <bakkot>
+So it's probably never happening 
+
+[22:52:16.113] <Mathieu Hofman>
+The race case doesn't need a full refactor as it can do its own bookkeeping. That's what we do in https://github.com/endojs/endo/blob/master/packages/promise-kit/src/memo-race.js
+
+[22:54:19.079] <Mathieu Hofman>
+But also changing the promise machinery to better track promises resolved to other promises (or conditionally resolved in the case of race) is something I've been wanting to explore for a while. I wrote a prototype promise implementation that does some of that a few years ago. Bonus: it would properly detect resolution cycles
+
+[23:12:24.528] <bakkot>
+You'd need Promises to know when callbacks previously passed to their `.then`s have become no-ops (e.g. because they are resolvers for already-resolved functions) and mark those as available for GC, and given how engines do GC that's a huge lift
+
+[23:19:27.066] <bakkot>
+incidentally, Safari has the same `.race` leak I'm fixing in Chrome
+
+[23:20:01.596] <bakkot>
+I am like 80% sure a sufficient fix is to null out the `JSFunctionWithFields::Field::ResolvingPromise` on both `callee` and `other` after these lines https://github.com/WebKit/WebKit/blob/574fccad44f052870183b8d89b7f2f7df2ecfcb9/Source/JavaScriptCore/runtime/JSPromise.cpp#L401-L405
+
+[23:20:32.109] <bakkot>
+I will try to get to this at some point but have no experience contributing to Webkit, so if anyone else does have such experience and wants to beat me to the punch please do so (and ping me so I don't duplicate effort)
+
+[23:21:28.069] <bakkot>
+I don't _think_ this would break anything but I haven't carefully traced how `ResolvingPromise` is used yet
+
+[23:49:23.844] <Mathieu Hofman>
+> <@bakkot:matrix.org> You'd need Promises to know when callbacks previously passed to their `.then`s have become no-ops (e.g. because they are resolvers for already-resolved functions) and mark those as available for GC, and given how engines do GC that's a huge lift
+
+The way our "fix" works is effectively to go from N pending reactions for raced promises to a single one. So it still leaks but no longer O(N) the number of times the promise was raced. 
+
+[23:53:31.097] <Mathieu Hofman>
+But if we were avoiding this in general we'd need to avoid using resolver functions as reactions when the resolution value is a native promise. Shouldn't require any special GC behavior. 
+
+[23:55:16.460] <Mathieu Hofman>
+> <@bakkot:matrix.org> incidentally, Safari has the same `.race` leak I'm fixing in Chrome
+
+That was my recollection. Of the major engines, only spidermonkey didn't have the leak through used resolvers. 
+
+
+2026-04-19
+[05:22:13.173] <justingrant>
+Glad you're enjoying the Temporal API!  Yes, you should be able to chain `add({ weeks: n })` to move forward or back that number of weeks.  Although I'd probably want to put the `add` before the `startOfDay()` call, because there's no guarantee (thanks DST!) that the start of a day is the same time on different days. 
+
+Also, if you just need dates and don't care about times, then you can use `Temporal.PlainDate`. This would also remove the need to worry about `startOfDay`. 
+
+
+2026-04-20
+[21:45:51.380] <bakkot>
+if anyone here has node commit access, or knows someone who does, landing https://github.com/nodejs/node/pull/62336 with my suggestion at the bottom included is currently on the critical path to fixing that Promise.race leak in V8 we were discussing above
+
+[22:02:52.408] <James M Snell>
+> <@bakkot:matrix.org> if anyone here has node commit access, or knows someone who does, landing https://github.com/nodejs/node/pull/62336 with my suggestion at the bottom included is currently on the critical path to fixing that Promise.race leak in V8 we were discussing above
+
+I can take a look tomorrow morning. Maybe tonight if time allows
+
+
+2026-04-24
+[19:42:48.735] <shu>
+@bakkot:matrix.org file an issue on bugs.webkit.org and ping me i can get someone to look
+
+
+2026-04-25
+[01:03:58.055] <Mathieu Hofman>
+Am I the only one who has found the need for a `peerDependenciesMeta` field of `types: true`, to express that a dependency is only providing transitive type info. I guess it's somewhat related to https://github.com/npm/rfcs/discussions/490, but even weaker. Use case is a library that only import and wraps some types from another library without actually needing that library at runtime.
+
+[21:06:32.860] <ljharb>
+if it's providing the types from it at runtime then it *does* need it at runtime
+
+
+2026-04-27
+[18:02:25.261] <Mathieu Hofman>
+when are types ever runtime? is there any system where the type system affect the runtime js code?
+
+[18:05:12.956] <bakkot>
+well, typescript, if you tell it to emit RTTI https://www.typescriptlang.org/tsconfig/#emitDecoratorMetadata
+
+[18:05:27.189] <Michael Ficarra>
+take a look at gradual type systems @mhofman:matrix.org
+
+[18:06:27.865] <bakkot>
+also I think closure compiler IIRC
+
+[18:06:47.288] <bakkot>
+but I don't think any of these are the sense meant above
+
+[18:07:11.514] <Mathieu Hofman>
+using an unsound type system for affecting runtime sounds like a bad idea to me
+
+[18:07:24.163] <bakkot>
+it's a tradeoff
+
+[18:07:40.689] <Mathieu Hofman>
+and anyway, I don't expect the users of this library to do any of that
+
+[18:07:50.594] <bakkot>
+java's type system is also unsound but like... whatever
+
+[21:59:39.162] <ljharb>
+you might be better served by inlining the types as a prepack script, rather than doing peer dep magic
+
+
+2026-04-30
+[23:18:50.342] <bakkot>
+https://bugs.webkit.org/show_bug.cgi?id=313787
+
+[23:20:09.234] <bakkot>
+incidentally I am still blocked on fixing this bug in V8 because I cannot for the life of me get a hold of a node maintainer to apply my suggestion in https://github.com/nodejs/node/pull/62336#discussion_r3111492549 and then land it
+
+[23:20:41.949] <bakkot>
+if anyone knows someone who can land node commits I would be grateful
+

@@ -1,0 +1,1926 @@
+2023-10-01
+[13:46:57.034] <Alexander Kalenik>
+hi, any chance anybody could point me at the place in navigation specification where document's url need to be updated when same-document navigation happens (for example https://html.spec.whatwg.org/multipage/browsing-the-web.html#navigate-fragid)?
+
+[15:22:46.187] <Alexander Kalenik>
+it's actually seems like a spec bug because by the time popstate/hashchange event is fired on step 13 (update document for history step application) document's url should be updated but non of previous steps does that.
+
+[15:48:16.103] <Domenic>
+https://html.spec.whatwg.org/multipage/browsing-the-web.html#url-and-history-update-steps step 8 does it for popstate/hashchange/navigation API intercept
+
+[15:48:33.621] <Domenic>
+Did we somehow mess it up for fragment navigation?
+
+[15:52:47.019] <Domenic>
+Please file an issue
+
+
+2023-10-02
+[07:00:50.505] <annevk>
+TabAtkins: not sure if this is a problem, but when I updated WHATWG's bikeshed boilerplate for a change in new issue URLs, it was picked up automatically without me having to generate the manifest
+
+[07:01:23.037] <annevk>
+TabAtkins: I have now updated the manifest as well, but that makes it seem redundant
+
+[08:50:55.658] <Noam Rosenthal>
+Domenic: added https://github.com/whatwg/html/issues/9824 to track the event loop spec vs. impl differences. hoping to tackle it gradually
+
+[08:53:18.743] <Noam Rosenthal>
+smaug: I think I said something misleading about `fetchLater` when we spoke about it a few days ago. It *is* reliable in the "renderer process is killed" scenario, as the whole logic is spec'ed to work in the network process (inside fetch, in spec terms). It's actually a main feature of `fetchLater` as opposed to sending beacons in `pagehide`.
+
+[08:54:43.388] <smaug>
+ok, so whatever is representing a "network process" in each browser
+
+[08:55:38.886] <smaug>
+OS can still kill those processes on mobile, no?
+
+[08:59:26.473] <Noam Rosenthal>
+smaug: yes, but that's equivalent to killing the whole browser in a way.
+
+[09:01:09.518] <Noam Rosenthal>
+our recommendation (it's also in the spec) is that if there are indication that the browser itself is about to lose execution rights or be killed (e.g. backgrounded on iOS) then flush those ASAP
+
+[09:01:41.780] <smaug>
+depends on the browser.  But yes. And the point is still that we are replacing one unreliable API with another one. The new one is likely less unreliable.
+
+[09:03:34.746] <Noam Rosenthal>
+smaug: It's as reliable as calling `fetch`, which can also not happen if the network process gets killed
+
+[09:03:35.334] <smaug>
+and browsers could have implemented also the old API in a more reliable way, but have chosen not to
+
+[09:04:05.761] <Noam Rosenthal>
+they couldn't. because if the renderer process is killed, you wouldn't get JS execution and `pagehide`
+
+[09:06:09.623] <smaug>
+I didn't say the old one would be as reliable. I said they could have implemented it in a more reliable way.
+
+[09:06:50.378] <Noam Rosenthal>
+you'd need something like "you're about to lose execution rights or be killed, please fire this event"
+
+[09:07:04.896] <Noam Rosenthal>
+That's not a feasible premise
+
+[09:07:52.093] <Noam Rosenthal>
+I would say that `fetchLater(url)` is a practical alternative to something like firing `pagehide` as a kill signal... note that renderer processes that get killed might have already crashed or have a hanging main thread
+
+[09:08:44.558] <smaug>
+I haven't said fetchLater is somehow bad API 🙂 
+
+[09:08:50.643] <Noam Rosenthal>
+if your renderer process crashed/hang, `fetchLater` would still work while I don't see how we could make `addEventListener('pagehide', () => fetch(...)` work
+
+[09:09:01.952] <smaug>
+But we need to always think what extra complexity we want to add to the platform
+
+[09:10:14.574] <smaug>
+per the proposal, implementation could handle fetchLater asap a page is being unloaded or moved to bfcache, right?
+
+[09:10:41.319] <Noam Rosenthal>
+yes
+
+[09:10:57.478] <Noam Rosenthal>
+we try to leave a lot of room for simpler implementations
+
+[09:22:39.023] <smaug>
+What about the page becoming a background page, I mean user switches tab (or whatever similar concepts mobile has)? Ah, looks like activationTimeout is just a hint
+
+[09:23:08.206] <smaug>
+So UA could trigger fetchLater fetches immediately also in that case
+
+[09:23:14.437] <Noam Rosenthal>
+smaug: yes, it's "please fetch this, no later than `activationTimeout` if posslbe"
+
+[09:24:13.175] <smaug>
+I wonder if that property should have "hint" in its name, or perhaps deadline or some such, just to give the impression that it isn't by no means accurate 
+
+[09:24:36.787] <Noam Rosenthal>
+I'm fine with calling it deadline
+
+[09:30:13.969] <Noam Rosenthal>
+(by "fine with" I mean I agree that it tells a more accurate story)
+
+[09:32:56.411] <smaug>
+Noam Rosenthal: so there is no way to track which fetches have been processed?
+
+[09:35:45.097] <Noam Rosenthal>
+smaug: sure, the return value of `fetchLater` has an `activated` boolean
+
+[09:36:08.309] <smaug>
+how does that tell it?
+
+[09:36:21.127] <smaug>
+oh, I see
+
+[09:37:09.557] <Noam Rosenthal>
+yea when the fetch is activated the network process also posts a task on the document to flip the flag
+
+[09:37:18.327] <Noam Rosenthal>
+... if the document is still around
+
+[11:02:53.331] <annevk>
+Jeffrey Yasskin: thanks, that indeed seems to work well!
+
+[11:32:54.772] <canadahonk>
+Was `MessageEvent.userActivation` ever added to the HTML spec, afaict only the navigator interface was? (ref https://github.com/whatwg/html/pull/8254)
+
+[11:34:58.128] <annevk>
+canadahonk: I don't think it was, nor was that proposal ever finalized afaik
+
+[11:36:29.108] <canadahonk>
+What would be needed to get it in the spec? (Chrome has been shipping since 2018)
+
+[11:43:27.609] <annevk>
+canadahonk: a specification with a design that has agreement?
+
+[11:44:03.818] <annevk>
+canadahonk: I haven't looked at this recently, but I believe this feature has a repository with a number of outstanding issues
+
+[11:44:19.912] <canadahonk>
+Yeah https://github.com/dtapuska/useractivation
+
+[11:46:29.843] <canadahonk>
+fwiw I'll probably leave it as it doesn't look like it even has a positive consesus
+
+[11:47:11.575] <annevk>
+canadahonk: yeah I think that proposal was superseded by https://github.com/WICG/capability-delegation but then they never completed that new one
+
+[12:56:31.325] <annevk>
+smaug: when you say something isn't a "UI event", what do you mean by that? Not sure why `scroll` and `resize` are not it. Because they don't use `UIEvent` or some such?
+
+[12:57:09.882] <smaug>
+Those aren't any sort of input events, triggered by the user
+
+[12:57:31.742] <smaug>
+They are just plain normal Events, dispatched when either scrolling or resizing has happened
+
+[12:58:54.198] <annevk>
+smaug: is that because there's some more fundamental event that ultimately caused the scrolling to happen, such as keyboard or mouse input? Would that make click not a UI event either?
+
+[12:59:23.321] <smaug>
+Click isn't user input, no.
+
+[12:59:57.420] <smaug>
+click is normally the "default action" after user has done mousedown and mouseup
+
+[13:00:07.755] <smaug>
+click is synchronous
+
+[13:01:42.468] <annevk>
+Right, I think we still want to define it in relation to those other events precisely because of that, but they might be simpler as they're more of a side effect
+
+[13:02:58.964] <smaug>
+defining when mousedown and up fire would naturally define when click fires (assuming we think about pointer triggered click).  Similarly to keyboard triggered click.
+
+[13:03:43.442] <smaug>
+But the scheduling part is mostly about *down/*move/*up
+
+[13:04:16.984] <smaug>
+Browsers have some scheduling for those, but it is still unclear what is the best in which situations
+
+[13:09:12.477] <smaug>
+we could start by making rendering step its own task, given that all the browsers do that
+
+[13:27:50.358] <annevk>
+Thanks, makes sense to me
+
+[13:38:12.559] <Noam Rosenthal>
+I checked webkit code and it's not exactly a task there, in the `EventLoop` sense from what I could tell
+
+[14:11:02.528] <smaug>
+ah. I based my comment on what was discussed during tpac
+
+[14:18:45.924] <Noam Rosenthal>
+I could be wrong, my webkit foo is a bit out of date
+
+[14:18:58.051] <Noam Rosenthal>
+but I would suggest to double check
+
+[14:59:01.522] <annevk>
+I wouldn't focus too much on the exact code, only on observable differences. We need script to run in the context of a task as otherwise a number of things seem to break down, so we should move "update the rendering" to that model. That it also makes the event loop more readable is a nice bonus.
+
+[15:50:51.878] <TabAtkins>
+> <@annevk:matrix.org> TabAtkins: not sure if this is a problem, but when I updated WHATWG's bikeshed boilerplate for a change in new issue URLs, it was picked up automatically without me having to generate the manifest
+
+Huh, it's definitely not redundant - I've forgotten to update the manifest before and *not* had changes picked up. (Plus that's just how it's specified - it checks against the manifest to see what it needs to download.) 
+
+[15:52:40.352] <TabAtkins>
+Oh tho, hm, it's been a while since I updated the built-in data; it predates the slight change to manifest format. I wonder if it's just noticing that the local manifest is borked and downloading everything (and the fact that the hash was wrong on the remote manifest didn't matter, so long as the file is in there).
+
+[16:03:50.994] <Noam Rosenthal>
+annevk: curious what breaks by not having a current task apart from microtasks?
+
+
+2023-10-03
+[06:01:53.297] <annevk>
+Noam Rosenthal: "prepare to run script"
+
+[06:09:58.409] <Noam Rosenthal>
+oh yea I see. thanks!
+
+[11:15:14.698] <Noam Rosenthal>
+annevk: following up on your `fetchLater` comments, I don't know how to go about the thing about potentially trustworthy URLs
+
+[11:16:01.249] <Noam Rosenthal>
+annevk: I can't handle it in the network layer, as the error has to be thrown synchronously. What I want to do here is allow HTTPS+localhost-ish URLs for `fetchLater` but nothing else... is that not possible to do synchronously? I didn't get why this was related to mixed content
+
+[12:35:45.144] <annevk>
+Noam Rosenthal: okay, disregard that comment in that case; that's not quite the same as a Mixed Content check
+
+[12:36:17.034] <annevk>
+I wish we had a better term than "potentially trustworthy"
+
+[12:38:18.015] <Noam Rosenthal>
+"secure or local"
+
+[12:46:51.620] <Noam Rosenthal>
+annevk: great. so I think everything else is fixed. Regarding the parameter name: `activationTimeout` seems like the wrong term, and it's pretty flexible to. be an `activationDeadline`. How about `activationDelay`?
+
+[12:52:23.654] <annevk>
+Noam Rosenthal: I can take a look tomorrow, it's a holiday here. A comment explaining why it's wrong and what the alternatives could be would help.
+
+[12:55:20.529] <Noam Rosenthal>
+annevk: will do, enjoy the holiday, thanks for checking in.
+
+[14:17:51.506] <canadahonk>
+Hey all, how are siblings defined in the processing model for user activation? The spec (https://html.spec.whatwg.org/multipage/interaction.html#user-activation-processing-model) says:
+> 3. Extend windows with the active window of each of document's ancestor navigables.
+> 4. Extend windows with the active window of each of document's descendant navigables, filtered to include only those navigables whose active document's origin is same origin with document's origin.
+
+[14:18:47.879] <canadahonk>
+eg a frame tree like
+```
+- top
+  - iframe 1
+  - iframe 2 (sibling to iframe 1)
+```
+
+[14:20:27.816] <canadahonk>
+interacting with iframe 1, should it set the ancestor (top), and in impl that itself sets all of it's descendants (iframe 2 etc)?
+
+[14:58:57.726] <canadahonk>
+(also it doesn't include document's own/current window?)
+
+
+2023-10-04
+[03:55:35.050] <Domenic>
+I don't understand the question, sorry... The spec text you quote does not involve the word "sibling", and I can't understand your followup question after you gave the frame tree.
+
+[03:56:14.692] <Domenic>
+I am curious what exact term in the existing specification you don't understand?
+
+[03:57:30.944] <Domenic>
+Like if you implement the spec's algorithms as-written (in a small standalone code, e.g. a JS snippet) where do you get stuck?
+
+[09:17:11.465] <canadahonk>
+> <@domenicdenicola:matrix.org> I don't understand the question, sorry... The spec text you quote does not involve the word "sibling", and I can't understand your followup question after you gave the frame tree.
+
+In reply to Domenic
+I don't understand the question, sorry... The spec text you quote does not involve the word "sibling", and I can't understand your followup question after you gave the frame tree.
+
+
+I meant that it doesn't specify what to do with siblings at all as far as I can tell? And WPTs expect it to set in siblings as well I think
+
+
+[09:17:42.577] <canadahonk>
+it does specify itself as windows starts with it's own the beginning*
+
+[09:21:16.928] <annevk>
+canadahonk: per the spec those tests would be wrong
+
+[09:23:08.678] <annevk>
+canadahonk: if the tests are correct, it might make more sense to track clicks on the agent directly in some kind of origin -> activation timestamp map
+
+[09:32:01.161] <canadahonk>
+> <@canada_goose:mozilla.org> eg a frame tree like
+> ```
+> - top
+>   - iframe 1
+>   - iframe 2 (sibling to iframe 1)
+> ```
+
+would you expect the 2nd iframe to get set if you clicked the 1st from your interpretation of the spec?
+
+[09:36:15.300] <annevk>
+canadahonk: no
+
+[09:39:04.053] <annevk>
+canadahonk: I vaguely recall bringing this up at one point and people said this was intentional; would require some checking; but if it's not what's implemented and tested that's all kinda moot
+
+[09:39:16.372] <canadahonk>
+that's what a WPT expects so :/ (guessing chrome does this too then as it's from them)
+
+[09:41:23.325] <annevk>
+canadahonk: file an issue? And maybe find the original commit/PR as a bonus?
+
+[09:42:34.960] <canadahonk>
+yeah I was asking if it is a spec bug or a wpt bug
+
+[09:47:00.379] <annevk>
+canadahonk: if implementations follow WPT, it doesn't really matter and should be raised at the spec level
+
+[10:37:51.428] <canadahonk>
+filed https://github.com/whatwg/html/issues/9831 for reference
+
+[11:13:01.309] <annevk>
+Hmm, for both `<input type=url>` and `<input type=email>` we don't attempt to canonicalize the input at all, it seems, across browsers
+
+[11:13:27.456] <annevk>
+That strikes me as the wrong thing to do
+
+[12:23:09.048] <annevk>
+I wonder if emilio or jarhar have thoughts on that. As an example, if you enter `https://example.org/?q=🏳️‍🌈` as a URL, that is what gets submitted, not `https://example.org/?q=%F0%9F%8F%B3%EF%B8%8F%E2%80%8D%F0%9F%8C%88` (which is what parsing and serializing would return)
+
+[12:23:45.708] <annevk>
+It's not entirely broken, but it's very much reliant on the fact that the server uses the same email/URL parser
+
+[12:39:33.204] <annevk>
+It does seem like we have a number of ways we could use to make the display value and actual value diverge, like the modes of the `value` IDL attribute
+
+[14:39:27.933] <annevk>
+emilio: jarhar: made it a bit more concrete in https://github.com/whatwg/html/issues/4562#issuecomment-1747014388
+
+[17:12:42.287] <jarhar>
+i dont have really strong opinions on this. i can try to implement and ship what you think is best but if it breaks lots of websites then ill have to reconsider
+
+[17:55:56.606] <annevk>
+jarhar: that's a very kind offer, let's see what the i18n experts have to say (particularly hoping for a reply from Addison) and take it from there
+
+[17:59:22.891] <annevk>
+jarhar: for IP addresses I guess I should look at that more carefully, I saw some comment that even IPv4 email addresses required some kind of [ ] escaping which I don't think browsers handle, but maybe that was just wrong
+
+[18:09:14.897] <bkardell>
+annevk: "Also, it's written by Frédéric Wang as well."
+
+Can you explain what you mean by this?
+
+[18:14:57.957] <bkardell>
+ah probably you mean way further down the preview shows, the authors
+
+[19:47:46.854] <1ln9>
+heya 'yall. :)
+
+
+2023-10-05
+[06:42:54.816] <annevk>
+bkardell: I think you only have to scroll to the right?
+
+[08:02:41.167] <annevk>
+Noam Rosenthal: are you joining WHATNOT?
+
+[08:05:49.470] <keithamus>
+I'm trying to join WHATNOT but its saying someone needs to let me in
+
+[08:07:24.331] <keithamus>
+annevk: are you in?
+
+[08:09:32.152] <keithamus>
+Panos Astithas: ^
+
+[08:23:25.430] <zcorpan>
+keithamus: I invited you, try again?
+
+[08:23:49.643] <Noam Rosenthal>
+> <@annevk:matrix.org> Noam Rosenthal: are you joining WHATNOT?
+
+Not today, public holiday here…
+
+[08:24:20.293] <keithamus>
+Perhaps because I'm using a different email address? I'm using username @ gmail
+
+[08:24:44.147] <keithamus>
+I can switch to my github one though
+
+[08:25:04.060] <zcorpan>
+keithamus: I invited gmail address now instead
+
+[08:25:16.747] <keithamus>
+Thanks!
+
+[09:05:06.468] <annevk>
+keithamus: in https://github.com/whatwg/html/pull/9834 you still need to flip the order of the first two columns
+
+[09:05:28.600] <keithamus>
+doing so right now 😅
+
+[10:16:57.648] <keithamus>
+> <@annevk:matrix.org> keithamus: in https://github.com/whatwg/html/pull/9834 you still need to flip the order of the first two columns
+
+I think this is good now? Thanks for your patience 🙇
+
+[12:45:01.892] <sideshowbarker>
+annevk: About https://bugs.webkit.org/show_bug.cgi?id=262635 if you think the change in https://github.com/WebKit/WebKit/pull/18689 should actually be made — so that we can have interop on this — then I can add some WPT tests to the PR (and export them after the PR is reviewed). And I guess I could could also write a spec patch for https://fetch.spec.whatwg.org/#dom-body-formdata to explicitly state that the Content-Disposition and Content-Type headers names must be parsed case-insensitively
+
+[13:21:13.807] <annevk>
+sideshowbarker: I guess that makes sense for a multipart/form-data payload
+
+[13:21:20.515] <annevk>
+sideshowbarker: there's https://github.com/web-platform-tests/wpt/issues/40946
+
+[13:22:04.259] <annevk>
+sideshowbarker: https://andreubotella.github.io/multipart-form-data/#multipart-form-data-parser has a WIP parser
+
+[13:22:21.039] <Andreu Botella>
+very much WIP
+
+[13:22:38.650] <annevk>
+It does seem to handle case-insensitivity of headers correctly, so there's that
+
+[13:27:04.810] <annevk>
+sideshowbarker: also did a non-reviewer review of your WebKit PR
+
+[14:00:16.328] <sideshowbarker>
+> <@abotella:igalia.com> very much WIP
+
+Ah yeah I remember now you'd written that up
+
+[14:31:45.021] <annevk>
+jarhar: so Chromium might be alone in having something close to what the spec suggests for type=email, accepting IDN and converting to Punycode, I agree with you that preserving that seems good
+
+[14:32:35.107] <annevk>
+jarhar: in terms of supporting IP addresses things are somewhat bad, I guess mainly due to the impl being in terms of a regexp
+
+[14:33:10.416] <annevk>
+jarhar: like yes, some IPv4 stuff works, but IPv6 does not at all; and invalid IPv4 works too and is considered valid
+
+[14:39:29.286] <annevk>
+jarhar: although there's a weird aspect in that the normalization doesn't happen when the value is set through script
+
+[15:16:11.568] <Jeremy Roman>
+Data URLs are weird. In `data:text/html,Hello?world`, the pathname is `text/html,Hello` and the search is `?world`, but the response body is `Hello?world`
+
+[15:17:01.232] <Jeremy Roman>
+(There may well be no way to avoid the hilarity that is how this interacts with URL patterns.)
+
+[15:17:24.725] <annevk>
+Jeremy Roman: Chromium used to make `#blah` part of the body too
+
+[15:18:23.876] <annevk>
+And that should still happen for `javascript:` URLs I think
+
+[15:23:44.926] <Jeffrey Yasskin>
+Many non-hierarchical URL schemes are going to have weird semantics. If their semantics were non-weird, they'd be hierarchical. Definitely don't look at the semantics of https://w3c-ccg.github.io/did-resolution/#dereferencing-algorithm if you want to avoid weirdness. 😈
+
+[16:21:32.482] <jarhar>
+> <@annevk:matrix.org> jarhar: in terms of supporting IP addresses things are somewhat bad, I guess mainly due to the impl being in terms of a regexp
+
+do you think we should support ip addresses? if not, i hope nobody is relying on this
+
+[16:26:46.304] <annevk>
+jarhar: judging on the latest in the thread, I don't think the way we do IP addresses in `<input type=email>` actually work in practice?
+
+[16:27:30.710] <annevk>
+jarhar: as in, we don't reject `s@123.123.123.123` currently, but if you actually wanted that you'd have to write `s@[123.123.123.123]` which we do reject
+
+
+2023-10-06
+[01:58:24.718] <jarhar>
+annevk Domenic i am thinking about multi-select for selectlist (i dont plan on formally proposing this for a very long time), and im wondering if it should have a multiple attribute or a have a distinct tag name. i kind of like having a separate tag name more because then we dont have to handle changes between the single and multiple states, but what do yall think? were "select multiple" and "input type" bad ideas?
+
+    [thread: 6 messages, see threads/2023-10-06-01.txt]
+
+[02:02:00.251] <jarhar>
+this has been briefly discussed in openui but with no recent updates: https://github.com/openui/open-ui/issues/447
+
+[08:44:41.017] <annevk>
+I had forgotten why making progress on `<input type=email>` was difficult, but now it's very clear again unfortunately
+
+[11:07:47.010] <annevk>
+Luca Casonato: very nice to see my URL Interop issue was a dupe. At least there's two people that care. 😅
+
+[11:14:11.327] <Ms2ger>
+Sure it wasn't a dupe for an issue you also filed?
+
+[11:43:10.973] <annevk>
+Ms2ger: 🐢🐢
+
+[14:32:00.194] <keithamus>
+Is it right that a bubbling+composed event with a relatedTarget stops bubbling when it hits the shadowroot? Shouldn't it retarget the relatedTarget to the host?
+
+[14:33:17.685] <keithamus>
+```
+y = $0.attachShadow({mode:'open'})
+y.append(document.createElement('button'))
+x = y.querySelector('button')
+x.addEventListener('focusin', console.log)
+y.addEventListener('focusin', console.log)
+$0.addEventListener('focusin', console.log)
+x.dispatchEvent(new FocusEvent('focusin', { relatedTarget: x, bubbles: true, composed: true }))
+```
+
+I only get 2 `console.logs` when I expected 3
+
+[14:45:17.781] <keithamus>
+If I `s/FocusEvent/Event` I get 3. 
+
+[14:55:52.581] <annevk>
+zcorpan: did you want to give feedback on https://github.com/whatwg/html/pull/9689? I think Jonathan Kew agrees with it so probably have enough in terms of implementer interest, but always nice to get more review
+
+[14:56:54.667] <annevk>
+keithamus: if that's what DOM's dispatch algorithm says, yes (it's been a long time since I looked at this, but I think it's written down)
+
+[15:04:58.121] <annevk>
+Noam Rosenthal: activateAfter makes me think it's no different from activationTimeout
+
+[15:05:33.110] <annevk>
+Noam Rosenthal: as in, setTimeout runs after x seconds
+
+[15:07:20.659] <annevk>
+Noam Rosenthal: before you talked about a deadline, which made me think that if you passed x, running at x-1 would be okay, but x+1 would not be; doesn't that mean "before"? Whereas for "after" x+1 would be fine.
+
+[15:34:35.643] <Noam Rosenthal>
+annevk: both are fine, but for different reasons. The timeout duration is like a preference. The UA would activate before the timeout in case of termination or some such, and after the activation timeout for throttling/batching
+
+[15:35:08.864] <Noam Rosenthal>
+The word "timeout" is maybe confusing because it's the opposite of the abort signal's timeout
+
+[15:35:50.949] <Noam Rosenthal>
+Yea `activateAfter` means the same thing but it's clear it's a timeout *until* activation rather than "A timeout after which activation expires" or something like that
+
+[15:41:46.384] <annevk>
+I see, thanks. Domenic you haven't weighed in yet, maybe tell us what you think after the weekend?
+
+[21:35:53.931] <sideshowbarker>
+jarhar: FYI https://github.com/WebKit/WebKit/pull/18785
+
+[21:43:02.038] <sideshowbarker>
+jarhar: I wonder if we could consider updating the spec to require that in the _“ancestor details revealing algorithm”_, before setting the `open` attribute, we suppress mutation events — in the same way as is done in the _“ensure details exclusivity by closing the given element if needed”_ algorithm https://html.spec.whatwg.org/multipage/interactive-elements.html#ensure-details-exclusivity-by-closing-the-given-element-if-needed
+
+[21:44:32.941] <jarhar>
+oh wow, i didn't know that david actually specced the don't fire mutation events flag
+
+[21:44:41.733] <jarhar>
+sounds great to me! disable mutation events everywhere!
+
+[22:05:43.862] <sideshowbarker>
+In WebKit, there’s actually an assert at https://github.com/WebKit/WebKit/blob/main/Source/WebCore/dom/Node.cpp#L2461 which will get hit unless we introduce some flag for skipping it (which means, skipping the dispatch of the `DOMSubtreeModified` mutation event)
+
+
+2023-10-08
+[17:07:56.431] <Debadree Chatterjee>
+ * hello to all the members here! hope you are doing well! i had a question in regards to the implementation of https://github.com/whatwg/streams/commit/007d729f1476f7f1ea34731ba9bd2becb702117e for nodejs I am encountering a case of what seems like a race conditions between promises this can better explained with an example consider this following code: const { TransformStream } = require('stream/web');
+const assert = require('node:assert/strict');
+
+(async () => {
+  let controller;
+  const ts = new TransformStream({
+    start(c) {
+      controller = c;
+    }
+  });
+  const cancelReason = { name: 'cancelReason' };
+  const cancelPromise = ts.readable.cancel(cancelReason);
+  controller.terminate();
+  return Promise.all([
+    cancelPromise,
+    assert.rejects(ts.writable.getWriter().closed)
+  ]);
+})();
+
+[17:22:58.539] <Debadree Chatterjee>
+Hello everyone! hope you are doing well! I had one question in regards to the implementation of https://github.com/whatwg/streams/commit/007d729f1476f7f1ea34731ba9bd2becb702117e, i have been trying to implement this in nodejs and i am bumping into what seems like a race condition between promises its better explained with code consider the code here https://gist.github.com/debadree25/c54931a99e493baaf9314a903cd52e12 now when we create a transform stream we have one promise created on the writable side the "startPromise" as noted in https://streams.spec.whatwg.org/#set-up-writable-stream-default-controller and when we called the cancel method on the readable we get a cancellation promise as noted in https://streams.spec.whatwg.org/#transform-stream-default-source-cancel now in the code after this we call on controller.terminate which causes the writable side to go into the "erroring" stage, now comes the interesting part the "startPromise" gets resolved and causes the writable part to go into "errored" mode after which the close promise resolves rejecting the cancellation promise we received I think this is expected behaviour? since promises are executed in a queue manner? strangely this issue doesnt seem to affect the reference implementation here https://github.com/whatwg/streams and the promises get executed in the order: -created start promise
+-cancel promise created
+-cancel promise resolving
+-start promise resolving. I dont think this could be a problem with the spec maybe there is something i am missing? if anyone has any insight it would be great!! Thank you for reading! :-)
+
+
+2023-10-09
+[04:31:11.070] <sideshowbarker>
+ * jarhar: The _“A CSS Animation running on an element within a \<details> element is canceled after the \<details> element is closed”_ test at https://wpt.fyi/results/css/css-animations/animation-canceled-by-parent-details-element-being-closed.html times out in Chrome, while passing in Firefox and current Safari.
+
+But the patch in https://github.com/WebKit/WebKit/pull/18785 for implementing auto-expanding `<details>` makes it now time out in Safari too.
+
+The reason it times out (both in Blink and patched WebKit) is that the `cancel` event never fires.
+
+I’m going to make time to investigate it more, but it’s not immediately clear to me why the changes made for auto-expanding `<details>` would cause that test to fail.
+
+[05:04:59.219] <sideshowbarker>
+ * jarhar: The _“A CSS Animation running on an element within a \<details> element is canceled after the \<details> element is closed”_ test at https://wpt.fyi/results/css/css-animations/animation-canceled-by-parent-details-element-being-closed.html times out in Chrome, while passing in Firefox and current Safari.
+
+But the patch in https://github.com/WebKit/WebKit/pull/18785 for implementing auto-expanding `<details>` makes it now time out in Safari too.
+
+The reason it times out (both in Blink and patched WebKit) is that the `cancel` event never fires.
+
+I’m going to make time to investigate it more, but it’s not immediately clear to me why the changes made for auto-expanding `<details>` would cause that `cancel` event to stop firing.
+
+[09:52:49.044] <axo10tl>
+Hi! Can I request some historical information here? 😅
+I was wondering what kind of arguments were raised for the current CSS custom property syntax, more specifically; was the SASS-like dollar syntax considered, and why didn't custom properties adopt something similar to that?
+
+    [thread: 3 messages, see threads/2023-10-09-03.txt]
+
+[09:54:17.601] <axo10tl>
+Tried searching the whatwg github issues, but couldn't find any discussion related to this. Apparently some discussions are held in IRC/Matrix, so there would not be public logs if that's the case?
+
+[10:05:18.520] <Noam Rosenthal>
+> <@axo10tl:matrix.org> Hi! Can I request some historical information here? 😅
+> I was wondering what kind of arguments were raised for the current CSS custom property syntax, more specifically; was the SASS-like dollar syntax considered, and why didn't custom properties adopt something similar to that?
+
+ CSS is specified in W3C, not in WHATWG
+
+[10:06:14.556] <axo10tl>
+oof, thanks (and sorry).. :D
+
+[10:21:07.573] <annevk>
+Panos Astithas: I don't have the Oct 19 WHATNOT meeting in my calendar. I was going to add RitamDas30. Could it be that I'm not on the invite list or did I mess up somehow?
+
+    [thread: 9 messages, see threads/2023-10-09-02.txt]
+
+[13:09:05.867] <sideshowbarker>
+jarhar: The _“A CSS Animation running on an element within a \<details> element is canceled after the \<details> element is closed”_ test at https://wpt.fyi/results/css/css-animations/animation-canceled-by-parent-details-element-being-closed.html times out in Chrome, and in Safari built from https://github.com/WebKit/WebKit/pull/18785 — apparently because, with the switch to using `content-visibility: hidden` to close the `details` element (rather than removing the element from the DOM), the `cancel` event never fires.
+
+Per-spec _is_ the `cancel` event actually supposed to fire at an element when `content-visibility: hidden` is set on an ancestor?
+
+If it’s not supposed to fire, then I guess that test needs to be changed.
+
+But if it _is_ actually supposed to fire, then I guess that’d mean both Blink and WebKit have a bug in their content-visibility implementations that needs to be fixed?
+
+    [thread: 3 messages, see threads/2023-10-09-01.txt]
+
+[14:11:43.570] <freddy>
+shower thought: Wouldn't it be nice to have a "sameoriginmessage" (name to be bikeshedded) counterpart of the "message" Event type which code could consider implicitly trusted (or not)?
+
+[14:20:05.015] <annevk>
+freddy: possibly, or some kind of event listener filter option
+
+[14:27:44.373] <freddy>
+The options bag for addEventListener doesn't seem like a great pattern to support specific options only for certain event types. But sure, I don't have strong feelings. This started off as a shower thought ;)
+
+[15:33:48.989] <zcorpan>
+> <@annevk:matrix.org> zcorpan: did you want to give feedback on https://github.com/whatwg/html/pull/9689? I think Jonathan Kew agrees with it so probably have enough in terms of implementer interest, but always nice to get more review
+
+reviewed, thx for the ping
+
+[15:54:30.057] <annevk>
+zcorpan: hah, so I just found a flaw, only submit buttons participate in form submission
+
+[15:54:47.929] <annevk>
+So maybe `dirname` needs to be more limited than `dir=auto` is after all
+
+[15:55:33.776] <zcorpan>
+annevk: good catch. but it's "only" dead code, then, for `dirname`
+
+[15:55:54.044] <annevk>
+Ah I guess the form submission algorithm is still fine as the buttons are filtered early on, indeed
+
+[15:56:14.847] <annevk>
+So it's just a matter of whether `dirname` applies and is conforming, which it should not be
+
+[15:56:23.259] <annevk>
+I'll change that
+
+[15:57:11.811] <zcorpan>
+right
+
+[15:58:20.060] <annevk>
+I was trying to implement this and the BaseButtonInputType class in WebKit was just like no, we don't handle form data here
+
+
+2023-10-10
+    [1 new message in thread from 2023-10-09, see threads/2023-10-09-02.txt]
+
+    [1 new message in thread from 2023-10-09, see threads/2023-10-09-03.txt]
+
+[08:07:00.577] <annevk>
+Domenic: https://github.com/whatwg/html/pull/9538#discussion_r1328593134 still seems concerning with the unsafe parser methods
+
+[08:07:28.443] <annevk>
+Domenic: is there test coverage for that state? In particular because implementations also are not aligned on HTMLDocument vs XMLDocument vs Document and such
+
+[08:07:39.394] <Domenic>
+annevk: I agree with Joey here that everything is initialized and all spec code that can be shared, is shared.
+
+[08:07:50.867] <annevk>
+Domenic: so you're saying type should be "xml"?
+
+[08:07:51.439] <Domenic>
+There is test coverage for that state.
+
+[08:07:59.757] <Domenic>
+No, type gets set to html elsewhere
+
+[08:08:23.509] <annevk>
+Domenic: note that type and content type are distinct
+
+[08:08:32.006] <Domenic>
+https://whatpr.org/html/9538/dynamic-markup-insertion.html#parse-html-from-a-string
+
+[08:10:20.589] <annevk>
+Domenic: I see, so URL will be about:blank meaning relative URLs will break?
+
+[08:10:28.911] <Domenic>
+Yes, this is intentional.
+
+[08:10:34.659] <Domenic>
+We discussed it upthread in the PR
+
+[08:10:46.122] <Domenic>
+If people want URL inheritance we can add a { url } option in the future.
+
+[08:13:17.164] <annevk>
+https://github.com/whatwg/html/pull/9538#discussion_r1293136059 is hard to find and the commit message doesn't describe it, but okay.
+
+[08:15:22.324] <annevk>
+Anyway, I guess that's fine. Though `new Document()` does inherit the origin. Hmm. Maybe it shouldn't have?
+
+[09:24:25.462] <Domenic>
+Yeah the inheritance seems all very magic to me, I say, if you want it, we should make that the non-default.
+
+[09:26:24.233] <Domenic>
+I recorded that we need tests for document.origin in Joey's CL, I missed that one, thanks.
+
+[09:51:12.622] <annevk>
+Domenic: not sure what I want, but I can imagine web developers wanting it for URL at least, having `<img>` not work has been an issue of sorts before I vaguely recall
+
+[09:51:40.785] <annevk>
+(work in the sense of `.href` not returning something useful)
+
+[09:52:29.366] <annevk>
+zcorpan: https://github.com/whatwg/html/pull/9689 should be good now, but happy to wait a bit to see if more people want to chime in
+
+[11:54:30.815] <sideshowbarker>
+annevk: about https://bugs.webkit.org/show_bug.cgi?id=192000, would a patch that conforms WebKit to the `Content-Type` parsing requirements in the Fetch spec actually be accepted? Or instead not — because it would break on too many existing sites?
+
+[12:58:17.538] <Domenic>
+> <@annevk:matrix.org> Domenic: not sure what I want, but I can imagine web developers wanting it for URL at least, having `<img>` not work has been an issue of sorts before I vaguely recall
+
+In reply to @annevk:matrix.org
+Domenic: not sure what I want, but I can imagine web developers wanting it for URL at least, having <img> not work has been an issue of sorts before I vaguely recall
+
+The simplest workaround is for them to inject a `<base>` element. But yeah, we could add something to configure the URL and/or base URL out of band, if we hear a request.
+
+[13:03:05.907] <annevk>
+sideshowbarker: not sure all of it can be fixed in WebKit, but I think it's an area we'd be willing to clean up, might need some kind of preference so it's easy to revert for select sites?
+
+[13:05:27.069] <annevk>
+Domenic: I guess Google should know since iirc Google mainly pushed for this method?
+
+[13:07:44.731] <Domenic>
+Yeah we haven't heard any, that's why I promoted the simpler option.
+
+[14:02:11.320] <annevk>
+I wonder if it's too late to change `new Document()`, but I also don't really want to work on it myself
+
+
+2023-10-11
+[09:08:11.082] <annevk>
+Domenic: is https://github.com/whatwg/html/pull/8467 in your queue?
+
+[09:10:27.638] <Domenic>
+> <@annevk:matrix.org> Domenic: is https://github.com/whatwg/html/pull/8467 in your queue?
+
+No.
+
+[09:10:47.699] <annevk>
+Domenic: let me rephrase that, do you want to look at it before it lands?
+
+[09:10:53.184] <annevk>
+Since you reviewed it before.
+
+[09:12:13.755] <Domenic>
+Nah, seems fine. Although I'm not sure it actually has Chrome support at the moment.
+
+[09:15:47.802] <annevk>
+Chrome engineers drove the change with the CSS WG. If you want to double check on that I can hold off on landing this. Let me know.
+
+[09:18:17.306] <Domenic>
+Yeah we should hold off. They're failing to get signoff on blink-dev last I saw.
+
+[11:58:31.132] <annevk>
+keithamus: I'm gonna wait with another round of review for EventTarget until it's a bit more established what the API shape should be. One thing that did seem to be missing is the parent setter/getter definition.
+
+[11:59:34.373] <keithamus>
+annevk: within `EventTarget`? or `EventTargetInternals`?
+
+[12:08:04.304] <keithamus>
+I've updated which hopefully clarifies the steps for get/set on `EventTargetInternals` `parent`.
+
+[13:16:07.532] <annevk>
+Jake Archibald: I cannot reply to https://twitter.com/jaffathecake/status/1711872418434654419 but isn't the problem Chromium here, perhaps? I wonder what happens in the non-Chromium URLPattern implementation. Custom URL schemes are supported pretty well in URL and the idea is that they are too in URLPattern, provided you have a compliant URL parser.
+
+[13:18:38.139] <Jake Archibald>
+annevk: ohhh, my understanding was that if you use a non http(s) scheme then the rest of the URL won't be parsed by HTTP rules 
+
+[13:22:19.767] <annevk>
+Jake Archibald: see https://jsdom.github.io/whatwg-url/ as an easy way to test specific inputs; generally when people complain about this they are talking about a long-standing Chromium and Gecko bug
+
+[13:22:39.659] <annevk>
+I was hoping that Interop 2023 would fix it, but it seems like it will be at least another year
+
+[13:39:15.621] <annevk>
+Domenic: is https://github.com/whatwg/fetch/issues/1715 in your queue?
+
+[13:41:53.277] <Domenic>
+> <@annevk:matrix.org> Domenic: is https://github.com/whatwg/fetch/issues/1715 in your queue?
+
+Nope, that one is way too large to touch
+
+[13:49:54.364] <annevk>
+Domenic: in particular I asked feedback on the name, not the whole API
+
+[13:50:16.070] <annevk>
+Domenic: are you no longer reading GitHub pings?
+
+[17:51:45.509] <jub0bs>
+ * The guy (who has a huge audience on Twitter and YouTube) wants to talk about
+
+> how CORS was a mistake.
+
+https://twitter.com/t3dotgg/status/1712027342556864952
+
+[17:51:51.309] <jub0bs>
+ * The guy (who has a huge audience on Twitter and YouTube) wants to talk about
+> how CORS was a mistake.
+
+https://twitter.com/t3dotgg/status/1712027342556864952
+
+[18:08:48.106] <jub0bs>
+ * The guy (who has a huge audience on Twitter and YouTube) purports to explain
+
+> how CORS was a mistake.
+
+https://twitter.com/t3dotgg/status/1712027342556864952
+
+[20:00:46.763] <jub0bs>
+ * Nothing but pointless drivel so far...
+
+[20:59:28.489] <Dominic Farolino>
+If a request from a document goes through a service worker, what's the `client` set to of the request that finally makes it to the "HTTP-network-or-cache fetch" algorithm (assuming the service worker did a `respondWith(fetch(e.request))`? Is it the original document's ESO, or the service worker's? After reading https://w3c.github.io/ServiceWorker/#on-fetch-request-algorithm I'm almost positive the answer is "the original document global".
+
+
+2023-10-12
+[01:16:14.383] <sideshowbarker>
+TabAtkins: About https://wpt.fyi/results/css/css-animations/animation-canceled-by-parent-details-element-being-closed.html, I’m trying to figure out what that test should rightly be checking — rather than checking for a `cancel` event to fire.
+
+Looking at https://drafts.csswg.org/css-animations/ and at https://drafts.csswg.org/css-contain-2/#:~:text=While%20an%20element%20is%20skipped%2C%20CSS%20transitions%20and%20animations%20on%20the%20element%20do%20not%20update, I can find neither any spec support for firing a `cancel` event for that case, nor can I figure out what other event might supposed to be fired instead.
+
+I’d like to fix the test, but at this point, I have no idea what to make it check for.
+
+[01:22:16.438] <Domenic>
+> <@annevk:matrix.org> Domenic: in particular I asked feedback on the name, not the whole API
+
+Oh, sorry, you linked to the whole PR, so I thought it was a review request for the whole thing.
+
+
+2023-10-13
+[05:45:35.588] <sbastiandev>
+Hi all, 
+
+[05:48:55.874] <sbastiandev>
+I wanted to let you guys know that I open-sourced a Java implementation of WhatWg-Url. It passes relevant Web platform tests (url parsing, setters) and is up to date with the September 2023 spec. Any feedback is more than welcome ;) over here=> https://github.com/stephanebastian/whatwg-url
+
+[06:03:09.877] <Domenic>
+That's great!!
+
+[06:33:08.494] <sbastiandev>
+Thx 😃
+
+[07:07:24.982] <sideshowbarker>
+> <@sbastiandev:matrix.org> I wanted to let you guys know that I open-sourced a Java implementation of WhatWg-Url. It passes relevant Web platform tests (url parsing, setters) and is up to date with the September 2023 spec. Any feedback is more than welcome ;) over here=> https://github.com/stephanebastian/whatwg-url
+
+I may end up wanting to switch the https://validator.w3.org/nu/ HTML checker to using your implementation rather than the one we are currently using — https://github.com/smola/galimatias (which stopped being maintained years ago).
+
+[07:08:01.454] <sideshowbarker>
+sbastiandev: Does yours implement error reporting?
+
+[07:09:00.223] <sbastiandev>
+Whooa cool ! :)
+
+[07:09:56.447] <sbastiandev>
+For error reporting there is the method Url.validationErrors() returning all validation errors or failures
+
+[07:10:17.024] <sideshowbarker>
+Thanks, I see https://github.com/stephanebastian/whatwg-url#how-to-get-validation-errors now
+
+[07:16:50.553] <sbastiandev>
+sideshowbarker: Obviously, dont't hesitate to contact me if you've got remarks/questions/feedback or ideas for improvements
+
+[07:23:07.139] <annevk>
+sbastiandev: minor nit, we prefer WHATWG, all capitals (it stands for Web Hypertext Application Technology Working Group, but like W3C it's mostly used as its own "word")
+
+[07:29:00.335] <sbastiandev>
+annevk: Sure, I updated the README, should be ok now. Thanks
+
+[10:26:04.745] <smaug>
+keithamus: that relatedTarget issue is interesting. Maybe invoke event should use different name for that, since I _think_ we don't want the event propagation to stop at shadow boundary
+
+[10:27:52.677] <keithamus>
+Yes I was just commenting in the issue smaug; I think it's okay because the invoke event doesn't bubble by default and so if you force it with manual dispatch in userland then you'll be dealing with the caveats that come with it. There is precedent of this behaviour with focusin/focusout which _does_ bubble and also has a relatedTarget and so sometimes won't propagate across the shadow boundary.
+
+[10:28:12.521] <smaug>
+bubbling isn't interesting
+
+[10:28:27.584] <smaug>
+(I mean, there is always capture phase)
+
+[10:29:39.351] <keithamus>
+For me the important use cases (slash my opinions on this) are:
+
+ - invoke dispatches in light dom as you'd expect
+ - a button invoking into a shadowroot shouldn't really be possible
+ - a button within a shadowroot invoking an element outside the shadowroot should be possible, but the relatedtarget should be retargeted to the host
+
+[10:31:27.957] <smaug>
+A question is that if invoke is dispatched to a shadow element, should the user of the web component be able to call preventDefault()
+
+[10:31:56.963] <keithamus>
+They should
+
+[10:32:47.863] <keithamus>
+But I believe an invoke event can only be dispatched to a shadow element _from_ a shadow element in the same tree, or a tree within that tree.
+
+[10:33:12.196] <smaug>
+I don't think any other cancelable event has .relatedTarget
+
+[10:33:57.411] <keithamus>
+Does that become a problem?
+
+[10:34:20.679] <smaug>
+Just that this is a new case
+
+[10:35:01.482] <smaug>
+What if you explicitly set invokeTargetElement to point to some element in another shadow dom?
+
+[10:35:43.076] <keithamus>
+My opinion is that I am okay with that not working.
+
+[10:36:34.549] <keithamus>
+I think shadow->"light" light->"light " and sub-shadow->shadow should work but adjacent shadow trees or light->shadow seems like an odd thing to do, IMO.
+
+[10:37:18.785] <keithamus>
+in other words the "shadow-including inclusive ancestor" rule applies, I believe.
+
+[10:38:51.175] <smaug>
+So the user of a web component couldn't prevent invoke if it was triggered inside the shadow dom, but can if it was triggered outside
+
+[10:38:57.661] <smaug>
+Isn't that a bit odd
+
+[10:39:43.492] <keithamus>
+Are the two mutually inclusive? Does cancelable relate to the event's path?
+
+[10:40:08.521] <smaug>
+outside world can't get access to the event to cancel it
+
+[10:40:24.546] <smaug>
+so yes, they are related
+
+[10:40:55.187] <keithamus>
+I see, that's why I think it shouldn't dispatch from within a shadow tree. Only from outside
+
+[10:41:37.703] <smaug>
+What you mean with "shouldn't dispatch from within a shadow tree" ?
+
+[10:42:15.543] <keithamus>
+A button with an invokeTargetElement pointing to an element inside of a shadow tree that is not an inclusive ancestor should be a noop
+
+[10:44:18.544] <keithamus>
+<button>
+<div>
+  <template shadowrootmode=open>
+    <dialog>
+  </template>
+</div>
+
+^- it should not be possible to wire the button up to the dialog.
+
+<dialog>
+<div>
+  <template shadowrootmode=open>
+    <button>
+  </template>
+</div>
+
+^- it _should_ be possible to wire the button up to the dialog here
+
+[10:44:30.278] <smaug>
+So having a shadowroot with two child elements, one button which has invoketargetElement pointing to the other one. That wouldn't work?
+
+[10:44:59.456] <keithamus>
+Within a shadowroot it should be possible
+
+[10:45:12.674] <keithamus>
+\<div> \<template shadowrootmode=open> \<button> \<dialog>  \</template> \</div>
+
+
+
+^- it should be possible too wire the button up to the dialog
+
+[10:45:26.821] <smaug>
+right, but user of the web component can't cancel invoke
+
+[10:45:29.719] <smaug>
+in that case
+
+[10:45:59.969] <keithamus>
+Oh, the user as in the consumer of a third party WC? 
+
+[10:46:38.760] <smaug>
+So user of the web component could cancel some invokes, but not others
+
+[10:46:53.719] <smaug>
+right
+
+[10:46:57.127] <keithamus>
+I wonder if that's okay... 
+
+[10:48:05.239] <keithamus>
+the user of the web component could cancel invokers if they happen outside of the shadow tree, but they'll never see invoke events from within shadow trees. If a web component author wanted to allow control they'd need to dispatch a separate event for that
+
+[10:48:25.107] <keithamus>
+or... is the click event composed+bubbles? They can prevent that to prevent the invoke
+
+[10:48:40.611] <smaug>
+bubbling doesn't matter 😉 
+
+[10:48:43.790] <smaug>
+click is composed
+
+[10:48:50.850] <keithamus>
+yes sorry
+
+[10:49:11.461] <keithamus>
+so the way to cancel an invoke (per current design) would be to cancel the click
+
+[10:49:25.039] <smaug>
+well, if they then need to use click, we end up using the old style events, and not invoke.
+
+[10:49:37.076] <keithamus>
+I believe this relates to the discussion we had at TPAC then ;) 
+
+[10:50:37.839] <keithamus>
+Do you have a resolution in mind? We could make the invoke composed? Would that suffice?
+
+[10:53:16.111] <smaug>
+Would it be bad to have something else than .relatedTarget? Perhaps .invoker or some such which does itself get the usually retargeting when accessed, so that we don't leak anything from possible shadow DOM. But the event itself wouldn't have related target to stop propagation. 
+
+[10:53:57.574] <smaug>
+Since I thought invoke would be something which could be used to replace click usage 
+
+[10:54:25.605] <keithamus>
+This is specifically because of 5.9.7 and the fact that the name `relatedTarget` is intrinsic to the event dispatch algo?
+
+[10:55:56.674] <smaug>
+not perhaps the name, but the concept
+
+[10:55:59.045] <smaug>
+but yes
+
+[10:57:38.577] <keithamus>
+The nice thing about `relatedTarget` is that it aligns nicely to the existing concepts I had internalized around focus/mouse events. I can envision a conversation in the future telling a developer that even though it behaves very similarly to `relatedTarget` it is called something different because of a very specific rule in the dispatch algo. 
+
+But if that's necessary then that's necessary. 
+
+[10:58:32.834] <smaug>
+But if it didn't work like mouse/focus events in event dispatch, then it would be rather inconsistent and would be hard to explain how event dispatch works
+
+[10:58:50.427] <keithamus>
+yes that's also true
+
+[10:59:02.697] <smaug>
+Are there reasons why invoke propagation should stop at shadow boundary?
+
+[10:59:19.649] <smaug>
+and if so, why it is ok that click does propagate through?
+
+[10:59:47.102] <keithamus>
+I don't have a strong stance, and so I'm quite happy if it does propagate.
+
+[11:01:56.805] <keithamus>
+If we change from `relatedTarget` will this require changes to the event dispatch specification to allow for re-targeting of the new property?
+
+[11:02:35.947] <keithamus>
+Because the property will be dependent from where the event listener resides, no?
+
+[11:03:01.128] <keithamus>
+I suppose the new property can make that affordance in the get steps? 
+
+[11:14:38.242] <smaug>
+it is not about dispatch but accessing the property would need to go through https://dom.spec.whatwg.org/#retarget
+
+[11:15:05.361] <smaug>
+so, similar to many other properties
+
+[11:15:17.019] <keithamus>
+given the currenttarget and the `invoker`?
+
+[11:15:33.130] <smaug>
+yeah
+
+[12:25:37.778] <canadahonk>
+If a lazy loading iframe has a different base URI at parse-time, then is set as eager loading later before becoming in view, should it use the now current base URI (I think this) or the base URI from parse-time? (Double checking as adding WPT for it)
+
+[12:35:26.197] <annevk>
+canadahonk: I thought Dominic Farolino had tests for this already; the setup should be such that the base URL is determined at parse-time
+
+[13:05:36.514] <canadahonk>
+> <@annevk:matrix.org> canadahonk: I thought Dominic Farolino had tests for this already; the setup should be such that the base URL is determined at parse-time
+
+No tests for lazy -> eager checking base URI (sorry for taking long, Matrix died)
+
+[13:13:23.874] <annevk>
+canadahonk: it's still parse time per https://html.spec.whatwg.org/#attr-iframe-loading
+
+[13:13:37.984] <annevk>
+canadahonk: because you use the resumption steps
+
+[13:14:53.860] <canadahonk>
+thanks!
+
+
+2023-10-14
+[14:50:05.815] <seiziziziziziziziziziziziziziziziziziziziziziziziziziziziziziziziziziziziziziziz>
+does anyone slay
+
+
+2023-10-15
+[10:01:47.499] <sideshowbarker>
+annevk: About https://github.com/WebKit/WebKit/pull/19093, I hope to add a spec citation to the code comment and commit message — citing whatever spec statement requires setting the `Referer` of a request initiated by a `location.replace()` call on an `iframe`
+
+[14:14:53.118] <annevk>
+sideshowbarker: I'm pretty sure it's derived from _sourceDocument_. I've done an initial review and provided a pointer.
+
+[14:30:26.992] <sideshowbarker>
+annevk: In the WebKit sources, the first parameter to all the public `Location` member functions is named `incumbentWindow` — _except_ in the case of `assign()` and `replace()` and `reload()`, where for some reason it’s instead named `activeWindow`. But in all cases — for all those `Location` member functions —  it seems to be the same `LocalDOMWindow` that’s getting passed in.
+
+[14:31:28.766] <sideshowbarker>
+…and that gets passed on to `setLocation()` (in the cases of the functions that cases that lead to the location getting set)
+
+[14:31:31.959] <annevk>
+sideshowbarker: that would suggest it's not the parent either, but it's the document itself that's the referrer, no?
+
+[14:32:06.414] <annevk>
+sideshowbarker: matching that seems like a reasonable MVP, figuring out incumbent some unattainable v2 :p
+
+[14:35:28.806] <sideshowbarker>
+Yeah the Location code overall doesn’t seem to map directly to the spec — it doesn’t clearly use the same abstractions as defined in the spec — so it’s it a bit hard to understand sometimes what exactly it’s operating in, in terms of the spec.
+
+[14:37:30.529] <sideshowbarker>
+And until recently the code was not even getting the location from a Window but instead from a Frame — which appears to be what the code uses for representing a browsing context.
+
+[15:09:26.038] <sideshowbarker>
+annevk: <del>Now I begin to wonder if the parameters in all those Location member functions are misnamed — flipped. Specifically, the first parameter _should_ rightly be named `activeWindow` (or something) and the _second_ one should be named `incumbentWindow` (rather than `firstWindow`).</del>
+
+<del>Does the code seem to make more sense to if it used those names?</del>
+
+Regardless, I can see now that I need to just do `firstWindow.document()->urlForBindings()` to get the right URL — rather than `frame->tree().parent())->document()->urlForBindings()`. So I’ll make that change, and push an update.
+
+
+2023-10-16
+[03:35:47.102] <EveryOS>
+Section 4.2.4.3 (https://html.spec.whatwg.org/multipage/semantics.html#fetching-and-processing-a-resource-from-a-link-element) of the HTML spec references setting the synchronous flag of a fetch request, and links to https://fetch.spec.whatwg.org/#synchronous-flag
+
+[03:36:04.745] <EveryOS>
+However, that section of the fetch spec seems to no longer exist
+
+[03:36:11.532] <EveryOS>
+So I think it may be out of date
+
+[03:47:33.301] <Domenic>
+Looks like everything else has been updated but we forgot to delete that step. PR welcome!
+
+[03:48:26.918] <EveryOS>
+Sure, will make a PR tomorrow! (It's late here)
+
+[04:03:31.086] <sideshowbarker>
+TIL that if you’ve got the GitHub command-line tool installed, and you’re looking at a git commit history for a GitHub repo, then you take run `gh browse` with the commit hash, like this:
+
+```none
+gh browse 12dd6fa8ca76bd3bdff0c65a0c5a84b3ca870c3d
+```
+
+…and it’ll open up https://github.com/whatwg/fetch/commit/12dd6fa8ca76bd3bdff0c65a0c5a84b3ca870c3d in your browser. (Maybe I already knew this but subsequently forgot…)
+
+[04:07:55.880] <EveryOS>
+I just implemented a proper event loop and network task queue in the code for my browser, but I'm not properly blocking rendering
+So now you can see the page load each individual external stylesheet. It's quite hilarious, especially on a website with many external stylesheets
+
+[04:12:56.794] <EveryOS>
+sideshowbarker: That's pretty cool. Now I'm wondering if it has a way to open the commit history for a specific file in the browser
+
+[04:14:27.003] <sideshowbarker>
+`gh browse fetch.bs` does take you to the file page at least
+
+[09:45:40.566] <annevk>
+evilpie: `document.createElementNS(null, "blah").namespaceURI === null`
+
+[09:47:11.158] <evilpie>
+I am not sure that is possible when parsing something?
+
+[09:47:38.558] <annevk>
+evilpie: `<div xmlns="">` is also null
+
+[09:47:57.973] <annevk>
+evilpie: empty string is canonicalized to null
+
+[09:48:12.465] <evilpie>
+Ok
+
+[09:48:46.799] <annevk>
+evilpie: `data:text/xml,<root><script%20xmlns="http://www.w3.org/1999/xhtml">alert(document.documentElement.namespaceURI%20===%20null)</script></root>`
+
+[09:49:37.221] <annevk>
+evilpie: now, whether the HTML parser can do this, not sure
+
+[09:50:22.168] <annevk>
+evilpie: but it seems best to design the API with the DOM in mind
+
+[09:51:00.483] <annevk>
+evilpie: at least presumably we're not planning on throwing for namespaces the HTML parser cannot create
+
+[09:52:20.248] <evilpie>
+I think we had discussed at some point throwing for unknown namespaces, because we have a hardcoded list baselines/default/whatever for elements/attributes (per NS)
+
+[09:57:25.838] <annevk>
+If we do that we could have a narrower type as it comes down to the same thing, but it might be less confusing to have an equally wide type and just throw for null. I'm not entirely convinced it's a good idea to throw though.
+
+[10:10:47.385] <Noam Rosenthal>
+Domenic: I gave a first shot at the `navigation.activation` thingy, if you want to take a look: https://github.com/whatwg/html/pull/9856
+Still need to add tests (and implementation of course) but want to make sure I'm on the right track
+
+[10:13:20.916] <Domenic>
+Will try to take a look tomorrow!
+
+[10:22:26.550] <Noam Rosenthal>
+Thanks, no rush!
+
+[12:57:00.355] <annevk>
+Does Gecko have a prototype of declarative shadow roots and if so what does http://software.hixie.ch/utilities/js/live-dom-viewer/?%3Cscript%3Ew(document.createElement(%22template%22).shadowRootMode%20%3D%3D%3D%20%22%22)%3C%2Fscript%3E log?
+
+[12:57:53.296] <annevk>
+smaug: ^^ (last open question on the spec PR from my perspective; Chromium and WebKit both log false due to using null, which isn't allowed by the proposed spec text)
+
+[13:14:24.666] <zcorpan>
+annevk: no prototype yet
+
+[13:14:46.314] <zcorpan>
+https://bugzilla.mozilla.org/show_bug.cgi?id=1712140
+
+[18:12:01.656] <meacer>
+Hello everyone, we are updating the Fetch spec to add HTTPS-Upgrades. I've been thinking how HTTPS-Upgrades works with Service Workers and I gathered some thoughts in a doc (with a very short explanation of how HTTPS-Upgrades works):
+
+https://docs.google.com/document/d/1J5AkicHtSsCq2YVzLYwcFNj27Ah0-9VVTvkyevYxxPQ/edit
+
+So far my conclusion is that:
+- HTTPS-Upgrades is a navigation only feature. It doesn't modify subresource fetches.
+- SWs can't intercept http:// navigations (since they are almost always cross origin). They can intercept http:// subresource fetches.
+- Therefore, we don't need special handling of HTTPS-Ugprades in SWs. We might need to clear the "is HTTPS upgrade" boolean when the navigation completes successfully, but besides that, we shouldn't need to handle HTTPS-Upgrade fallbacks or any other error cases.
+
+Does this sound reasonable? Please feel free to leave comments on the doc as well.
+
+[18:39:57.794] <annevk>
+meacer: yeah that sounds good overall. I think my main feedback on the PR was just that it ought to be moved to https://fetch.spec.whatwg.org/#concept-http-network-fetch
+
+[18:41:53.767] <annevk>
+meacer: as in, putting it in HTTP fetch is too high-level
+
+[18:42:13.248] <annevk>
+(I gotta go for the day)
+
+[18:42:36.912] <meacer>
+annevk: Thanks!
+
+
+2023-10-17
+[06:38:44.684] <Domenic>
+> <@noamr:matrix.org> Domenic: I gave a first shot at the `navigation.activation` thingy, if you want to take a look: https://github.com/whatwg/html/pull/9856
+> Still need to add tests (and implementation of course) but want to make sure I'm on the right track
+
+It's looking quite nice. I'm sorry you ran into a preexisting issue, per https://github.com/whatwg/html/pull/9856#discussion_r1361569089 . I guess it's good to confirm the direction I was leaning for a fix though. Your help implementing that fix would be much appreciated.
+
+[06:50:09.218] <Noam Rosenthal>
+> <@domenicdenicola:matrix.org> It's looking quite nice. I'm sorry you ran into a preexisting issue, per https://github.com/whatwg/html/pull/9856#discussion_r1361569089 . I guess it's good to confirm the direction I was leaning for a fix though. Your help implementing that fix would be much appreciated.
+
+Yea the having to compute navigation type… sure let me have a go at it. Thanks for the review!
+
+[06:52:54.914] <Noam Rosenthal>
+Domenic: re having a new ActivationInfo with each activation, that would mean that a BFCache restore would replace the whole object: are we ok with that? This is the reason I went with an additional internal struct
+
+[06:53:51.347] <Domenic>
+> <@noamr:matrix.org> Domenic: re having a new ActivationInfo with each activation, that would mean that a BFCache restore would replace the whole object: are we ok with that? This is the reason I went with an additional internal struct
+
+Ah, good point. PRobably updating the existing object is nicer. But you can still do that, just have the "update the navigation API for reactivation" poke at the current NavigationActivation's fields.
+
+[08:00:56.791] <annevk>
+Domenic: `python3 factory.py --single urlpattern "URL Pattern"` should work
+
+[08:01:41.370] <annevk>
+Domenic: only `--all` requires `db.json` to be up-to-date
+
+[08:01:59.135] <annevk>
+Domenic: you'll have to create a PR manually but for a one-off that seems fine
+
+[08:46:46.272] <Domenic>
+Ah, nice. I ran out of time for today but will do that tomorrow.
+
+[10:39:11.268] <Rakina Zata Amni>
+Hello, the BFCache team in Chromium has a couple of spec discussions/PRs that are awaiting response from other vendors for a while, and I've been told that it might be good to ask about them here :)
+
+The first is about [queueing messages on BroadcastChannel](https://github.com/whatwg/html/pull/8972#issuecomment-1730905420), which I think got agreement from Firefox but pending some thoughts from annevk . Anne, do you think that all your concerns have been addressed there?
+
+The second is about [NotRestoredReasons](https://github.com/whatwg/html/pull/9360#issuecomment-1733061660): there was a controversial part that smaug and peterv pointed out about randomly exposing cross-origin blocking reasons, which has been removed now. If there's no remaining problem, can we get approval from Firefox folks there? (There is also a [question](https://github.com/whatwg/html/pull/9360#issuecomment-1733467050) about exposing line numbers and URLs there)
+
+Finally this is not under WHATWG but since it's also bfcache related, there's also a discussion about [Clear-Site-Data <> BFCache eviction](https://github.com/w3c/webappsec-clear-site-data/pull/77#issuecomment-1707836953) with annevk. It seems like at least the top-level-frame header eviction shouldn't be controversial, is there any problem with specifying that?
+
+LMK if there's more context needed for any of those. We can also join the WHATWG triage meeting if needed, but we're all in APAC so we'll need to wait for the APAC friendly one.
+
+[10:39:56.046] <smaug>
+Rakina Zata Amni: FWIW, I and peterv will discuss about that NotRestoredReasons later today. We'll comment in the spec issue.
+
+[10:40:24.265] <Rakina Zata Amni>
+Awesome, thanks!
+
+
+2023-10-18
+[00:46:11.806] <sideshowbarker>
+https://html.spec.whatwg.org/multipage/webappapis.html#incumbent:the-iframe-element
+
+> _the consequences of using \[the incumbent concept\] are simply confusing and we hope to one day switch them to use current or relevant as appropriate_
+
+…amen to that
+
+[07:27:30.010] <zcorpan>
+Curious that Element chooses the fingerprint image as the link card image
+
+[08:20:29.715] <Domenic>
+We should likely just add some proper OpenGraph metadata... kitchen sink probably?
+
+[08:59:50.375] <annevk>
+Isn't OpenGraph very much non-standard?
+
+[09:01:09.319] <annevk>
+`<meta property>` doesn't exist. Probably something we'd have to admit defeat on, but that would be quite a bit of work.
+
+[11:35:24.540] <evilpie>
+annevk: I just realized something with unknownMarkup that I had forgotten about. Unlike for elements, we don't know which attributes are known or unknown.
+
+[11:42:19.793] <annevk>
+evilpie: that seems like something we can maintain; I also think that we should not have a global list for attributes that are essentially local to elements, we should flatten that (except for actual global attributes)
+
+[11:44:33.118] <evilpie>
+I am not sure what you mean with flatten in that context. Do you mean have a list of attributes per element or not? { element-tag -> [attributes] }
+
+[11:45:11.106] <evilpie>
+We talked about this a few times before, but at least for Gecko creating such a list is not straightforward
+
+[11:47:09.483] <annevk>
+evilpie: yeah, similar to how `elements` works, embrace that in the default policy
+
+[11:52:25.548] <evilpie>
+Just to clarify this, we would basically needs two maps { elements -> supported-attributes } and { elements -> baseline-allowed-attributes }, because otherwise we can't decide if "onclick" is a known not-allowed attribute, or an unknown attribute.
+
+[11:53:39.529] <evilpie>
+we don't need this for elements, because we currently do this weird thing with basically checking for instanceof HTMLUnknownElement
+
+[11:59:31.484] <annevk>
+Which is a bit of a hack...
+
+[11:59:40.516] <annevk>
+And doesn't work for MathML or SVG I'd think.
+
+[12:00:18.306] <evilpie>
+yes, I think we have for that https://github.com/WICG/sanitizer-api/issues/147
+
+[12:00:37.579] <evilpie>
+maintaining a list of supported elements is a lot easier still
+
+[13:20:58.481] <annevk>
+evilpie: I think. that's why it's really important this becomes part of HTML, so that whenever we add an element or attribute, all the relevant lists get updated
+
+[13:23:30.025] <zcorpan>
+HTMLUnknownElement check also doesn't work for custom elements
+
+[14:25:57.809] <Ms2ger>
+annevk: you around? ^
+
+[17:44:50.438] <Dan>
+Hi! Very cool that WHATWG is on Matrix! 🥳 I just submitted my very first proposal ever! 🙂 https://github.com/WICG/proposals/issues/125
+
+[17:52:18.009] <Dan>
+(Ofc. "Windows" is only an example, surely Linux distros also are affected by this or will be, in the future). I just made sure it says Windows as example.
+also just shortened the proposal, removed the "optional discussion" part in the end.
+
+
+2023-10-19
+[06:41:12.677] <Dan>
+Please upvote my proposal (if you understand that it makes a lot of sense). I'd like to get this drafted asap, to get the best browsing experience out there for everyone asap. Thank you
+
+[08:21:13.590] <delijah>
+hello folks. question regarding the html dialog element. we are facing issues, that dropdown of custom comboboxes and tooltips are cut off at the boundaries of the html dialog element. this is of course not good for UX. are there any known solutions or is this tackled already?
+
+[08:40:42.980] <annevk>
+delijah: do you happen to have a simple demo?
+
+[12:59:11.477] <zcorpan>
+Panos Astithas: WHATNOT still conflicts with Interop
+
+[16:22:24.574] <keithamus>
+annevk: sorry i missed those links before the google meeting ended, could you relay them here please.
+
+[16:23:00.640] <annevk>
+keithamus: https://github.com/whatwg/html/pull/5465/commits (last commit there was the first link I gave)
+
+[16:23:32.491] <annevk>
+keithamus: if someone adds a new commit to that PR you also won't be able to follow the notification link you get for the same reason
+
+[16:24:21.031] <annevk>
+keithamus: you might have seen that we use https://searchfox.org for blame as well because the document is too large for GitHub, it's understandable 😊
+
+[16:24:52.572] <keithamus>
+Noam Rosenthal: could you explain further about your issue? I didn't fully comprehend it
+
+[16:25:50.911] <keithamus>
+I think the check for large files is a size limit which we might be able to make an exception for, for this repo
+
+[16:38:29.283] <Noam Rosenthal>
+keithamus: when someone suggests code changes on the `source` file in the whatwg/html repo, I can't accept it, it tells me I need to refresh
+
+[16:38:49.058] <Noam Rosenthal>
+assuming because it's a super huge file
+
+[18:35:29.527] <ljharb>
+there's also a bug with github where if the suggester has write access, you can't accept the suggestions
+
+
+2023-10-20
+[05:46:06.295] <vrafaeli>
+Hi. I've already touch this topic few months ago, but what do you think about adding a feature that will add link semantics to custom elements, or at least to tr? Because I saw a lot of need for the table row to behave like a link and you cannot wrap it with an a element.
+
+[05:47:51.395] <vrafaeli>
+Yea, actually this is what came to my mind https://github.com/whatwg/html/issues/6223
+
+[06:57:45.453] <annevk>
+vrafaeli: if there's no issue for link semantics in WICG/webcomponents it seems reasonable to open one. It won't help you with `tr` though.
+
+[07:38:58.738] <Domenic>
+Link "semantics" are already possible with ariaRole
+
+[07:39:09.778] <Domenic>
+It sounds like the desire is more for link behavior
+
+[07:39:26.180] <Domenic>
+You can do that with `<tr is="my-link" data-href="my-url">`
+
+[07:39:35.282] <Domenic>
+Where `my-link` is a web component you write
+
+[08:09:25.146] <annevk>
+Domenic: how do you get right-click semantics?
+
+[08:09:46.813] <annevk>
+Domenic: a role is just conveying something to AT, nothing more, it's not the same
+
+    [thread: 2 messages, see threads/2023-10-20-01.txt]
+
+[08:10:16.931] <Domenic>
+I would call those right click behaviors, but yeah, fair point that you don't get them.
+
+[08:11:13.060] <annevk>
+I think it's a semantic as what a UA chooses to offer for links is up to them and it might also vary wildly across platforms
+
+[18:25:55.732] <Panos Astithas>
+> <@zcorpan:mozilla.org> Panos Astithas: WHATNOT still conflicts with Interop
+
+Sorry about that. I'm told that this should only happen when the Interop meeting's cadence is weekly and even then it's only once every 6 weeks. So I'm assuming this will probably be the last conflict for a long while?
+
+[21:27:04.488] <vrafaeli>
+annevk: What exactly are the challenges of implementing (adding to spec) href for \<tr>?
+
+
+2023-10-21
+[06:16:29.531] <annevk>
+vrafaeli: the complexity it brings; e.g., something that's both a table row and a hyperlink is not something AT understands, from a security perspective `<tr>` was safe and now it's maybe not. The use case has to be extremely compelling and I don't think it's that compelling given that there's often other designs possible or workarounds that get you most of the way there.
+
+[06:53:16.624] <vrafaeli>
+I don't really get it. Of course AT does not understand something that is not a defined concept yet. But if allowed I don't see any reason AT should not understand it.
+
+Also I do not understand the security perspective, what exactly is the problem?
+
+
+
+[07:31:59.977] <annevk>
+vrafaeli: I'm just saying it does not come for free and as such it's a trade off against other things we can be working on.
+
+
+2023-10-23
+[05:14:13.232] <Domenic>
+We have several outstanding editorial-ish parser fixes waiting on review. https://github.com/whatwg/html/pull/9792 https://github.com/whatwg/html/pull/9810 https://github.com/whatwg/html/pull/9809 . hsivonen has been pinged but seems busy; and in general our strategy of relying on him for all parser reviews is maybe flawed. Any other parser experts able to help out? zcorpan maybe?
+
+[08:14:48.494] <hsivonen>
+> <@domenicdenicola:matrix.org> We have several outstanding editorial-ish parser fixes waiting on review. https://github.com/whatwg/html/pull/9792 https://github.com/whatwg/html/pull/9810 https://github.com/whatwg/html/pull/9809 . hsivonen has been pinged but seems busy; and in general our strategy of relying on him for all parser reviews is maybe flawed. Any other parser experts able to help out? zcorpan maybe?
+
+I'll take a look. Sorry about the GitHub notifications slipping.
+
+    [1 new message in thread from 2023-10-09, see threads/2023-10-09-02.txt]
+
+[14:32:41.881] <Ms2ger>
+Whoa, I clicked the "more context" arrow on an html PR, forgetting that that never works, and... it worked? 🤯
+
+[14:58:29.547] <zcorpan>
+Domenic: yeah I can also review parser PRs, feel free to add me as reviewer or ping me here
+
+[19:12:42.531] <zcorpan>
+> <@pastith:matrix.org> Sorry about that. I'm told that this should only happen when the Interop meeting's cadence is weekly and even then it's only once every 6 weeks. So I'm assuming this will probably be the last conflict for a long while?
+
+The next time they conflict seems to be Nov 30
+
+
+2023-10-24
+[03:02:16.529] <Domenic>
+PSA for those who build the HTML Standard:
+
+Thanks to Jeremy Roman, whatwg/html-build has replaced its string-substitution Perl preprocessor code with proper-HTML-parsing Rust preprocessor code. Very cool! This opens up many future opportunities for improving the HTML build tooling as well.
+
+In case you don't want to install a Rust toolchain, you can also use the new `--remote` option to do a fully-remote build.
+
+If you run into any problems, please let me know or file an issue.
+
+[08:07:54.666] <i18u>
+hi, does the spec have any word to describe about that, if a Data URL SVG image `svg` can have a `use` child element, in another word, if the DataURL svg image and the the target `svg` element share a same DOM scope?
+
+[08:15:18.341] <i18u>
+for example:
+
+I have a SVG element  contains some symbols. and have a img element use a DataURL, which use a SVG symbol of the main document.
+
+```html
+<svg><symbol id="id" viewBox="0 0 1024 1024">...</symbol></svg>
+<img src="data:image/svg+xml;utf8,<svg><use href="#id"></use></svg>">
+```
+
+[09:47:54.098] <jason ji>
+Hi, everyone. How can I know which new features(proposals)  will be added to the HTML living standard? Which features will be implemented by browser vendors? Thank you in advance!
+
+[09:53:39.782] <jason ji>
+ECMAScript has 5 stages for a new proposal, it's very clear. Does WHATWG have this kind of mechanism to let developers know which new features can be expected in the future? 
+
+[10:06:25.111] <zcorpan>
+jason ji: There's a proposal for such a mechanism, but it's optional to use. See https://github.com/whatwg/meta/issues/290
+
+[10:07:33.935] <zcorpan>
+jason ji: otherwise there's the "addition/proposal" label: https://github.com/whatwg/html/labels/addition%2Fproposal
+
+[10:09:02.743] <zcorpan>
+jason ji: and you can track implementation status in blink-dev (chromium) or dev-platform (gecko), and the relevant bugs for each browser
+
+[10:15:53.333] <jason ji>
+Thank you zcorpan , The solution I can think of is monitoring browser version releases.
+
+[10:16:18.525] <jason ji>
+I will pay attention to those two proposals.
+
+[10:17:41.663] <zcorpan>
+jason ji: yes, release notes tells you when it's shipping (maybe during beta). "Intent to prototype" emails tells you someone will start working on an implementation 
+
+[10:19:41.950] <jason ji>
+The current HTML standard can actually feel somewhat mysterious because there haven't been new versions or clear new feature releases. This can, in fact, diminish the standard's visibility among developers.
+
+[12:40:41.462] <annevk>
+i18u: in theory that ought to work; at some point I added this local URL concept for it to Fetch, but SVG never properly integrated with it I think
+
+[12:41:03.591] <annevk>
+i18u: https://fetch.spec.whatwg.org/#local-urls-only-flag
+
+[13:46:23.043] <annevk>
+Alright, hopefully "directionality" and the dirname attribute are now in a state where they can remain unchanged for another decade or so, modulo the introduction of new text-based form controls
+
+[14:40:48.646] <aja>
+curious how directionality is handled for lang=zxx
+
+[14:41:26.878] <aja>
+/me has been using on lorem ipsum sorta things
+
+[14:45:00.162] <aja>
+same on font samples.   to avoid long bits of nonsense being read out by at
+
+[14:45:50.228] <annevk>
+aja: it's not influenced by language at all
+
+[14:49:28.804] <Panos Astithas>
+> <@zcorpan:mozilla.org> The next time they conflict seems to be Nov 30
+
+I'm told that this should be the last conflict this year and you might be the only one who attends both.
+
+[16:14:56.069] <zcorpan>
+Panos Astithas: ok yeah, I guess I should clone myself :)
+
+[17:14:43.782] <Panos Astithas>
+hehe
+
+[21:28:59.712] <el fenix King rv república de Venezuela>
+Hila
+
+
+2023-10-25
+[08:02:36.142] <Domenic>
+annevk: did you want to take a look at https://github.com/whatwg/html/pull/9860 before we merge it? It seems you were involved in those discussions originally.
+
+[09:08:04.368] <Noam Rosenthal>
+Hola, do we have minutes from TPAC WhatWG meetings anywhere? maybe Panos Astithas 
+
+[10:37:54.516] <aja>
+https://www.w3.org/WAI/APA/minutes ?
+
+[10:41:35.066] <annevk>
+Noam Rosenthal: they're in the TPAC issue on whatwg/meta
+
+[10:42:03.505] <Noam Rosenthal>
+> <@annevk:matrix.org> Noam Rosenthal: they're in the TPAC issue on whatwg/meta
+
+Makes sense, thanks!
+
+[10:43:44.888] <Noam Rosenthal>
+annevk: on that note, I think all the issues on deferred fetching are resolved. `NotAllowed` is thrown only on 3p iframes and some such, there is no permission-based model currently
+
+[10:44:50.294] <annevk>
+Domenic: it's not clear to me we have Gecko or WebKit buy-in at this point. For WebKit it'll require a bit more time anyway.
+
+[10:49:32.698] <annevk>
+Noam Rosenthal: okay, that sounds reasonable in principle. I hope to have time this week.
+
+[10:54:55.663] <Noam Rosenthal>
+annevk: I'm actually not seeing in the minutes anything about a problem with cross-origin iframes and deferred fetching.
+
+[11:08:02.723] <annevk>
+Noam Rosenthal: I think we discussed that much earlier on at one of the Performance WG meetings. I had forgotten about it for a bit though and recently remembered again.
+
+[11:09:16.300] <Noam Rosenthal>
+> <@annevk:matrix.org> Noam Rosenthal: I think we discussed that much earlier on at one of the Performance WG meetings. I had forgotten about it for a bit though and recently remembered again.
+
+Yea I looked at those minutes and the cross-origin iframe discussion was about isInputPending and not about this 
+
+[11:16:30.913] <annevk>
+I think the concerns for `fetchLater()` came down to:
+
+1. If the limit is shared for a given partition, this might introduce certain leaks. If it's not shared it might be easier to hit the total limit.
+2. It's not clear that cross-site documents should have access to this capability by default. In particular if the budget is shared perhaps Permissions Policy ought to be used.
+
+[11:17:49.540] <annevk>
+I also recall Alex not being super happy about giving cross-site documents access to such a powerful capability to begin with. (Though I imagine Permissions Policy would be acceptable as we have treated it as equivalent to `postMessage()` everywhere else.)
+
+[11:23:55.304] <Noam Rosenthal>
+Ok thanks, let me ponder on this. For now the PR goes down that route 
+
+[12:50:36.980] <Noam Rosenthal>
+> <@annevk:matrix.org> I think the concerns for `fetchLater()` came down to:
+> 
+> 1. If the limit is shared for a given partition, this might introduce certain leaks. If it's not shared it might be easier to hit the total limit.
+> 2. It's not clear that cross-site documents should have access to this capability by default. In particular if the budget is shared perhaps Permissions Policy ought to be used.
+
+The limit is per document. so this shouldn't be a problem
+
+[12:55:37.616] <Noam Rosenthal>
+annevk: but for the other thing, yea, perhaps we should have permission policy for this. let me chat with the team about it
+
+[13:00:55.517] <annevk>
+Noam Rosenthal: doesn't a per-document limit allow for limitless abuse? You can create near infinite nested documents.
+
+[13:02:38.793] <Noam Rosenthal>
+annevk: what would be the point? you can simply call fetch instead
+
+[13:08:03.787] <Noam Rosenthal>
+annevk: I think it comes down to what the quota tries to protect against
+
+[13:16:03.274] <Noam Rosenthal>
+annevk: the keepalive quota is also per-document and one can abuse it with infiinte nested iframes, we wanted to be consistent with that
+
+[14:40:21.957] <Noam Rosenthal>
+> <@annevk:matrix.org> I also recall Alex not being super happy about giving cross-site documents access to such a powerful capability to begin with. (Though I imagine Permissions Policy would be acceptable as we have treated it as equivalent to `postMessage()` everywhere else.)
+
+Would be good to know what makes this more of a powerful feature than, let's say, regular keepalive
+
+[14:54:21.807] <Ms2ger>
+Is yielding in the middle of an infra map for-each loop like in https://webidl.spec.whatwg.org/#es-map-iterator actually well-defined?
+
+[14:54:24.259] <Ms2ger>
+CC annevk 
+
+[15:19:47.497] <annevk>
+Ms2ger: https://github.com/whatwg/infra/pull/451
+
+
+2023-10-26
+[05:48:49.391] <jjaschke>
+Following up on that — what is the expected behavior for a maplike (or setlike)? In my understanding, a maplike should work as a map, so iterating should use live data. 
+But then there is [this wpt](https://github.com/web-platform-tests/wpt/blob/b2a38f9f6f/css/css-highlight-api/HighlightRegistry-iteration-with-modifications.html), which (given the commit message) deliberately iterates on a copy of the data. Is there some section in the spec I’m missing, or is this not defined properly?
+
+[07:34:29.440] <Ms2ger>
+I think the latter
+
+    [2 new messages in thread from 2023-05-11, see threads/2023-05-11-02.txt]
+
+[08:59:45.650] <Domenic>
+maplike and setlike being undefined is the major motivation for that in-progress PR.
+
+[16:07:12.568] <chargeitall>
+The button background color is not changing when toggling between fullscreen and no fullscreen using F11 and Esc. 
+
+Link: https://pastebin.com/KQqMMjUh
+
+[16:59:14.526] <Dan Fabulich>
+I have a random shot-in-the-dark question… not sure if this is the right place to ask it.
+
+Recently HTMX has seen a surge in popularity, and, in particular, I think its users have some interest in standardizing some of its features, especially having HTML have the ability to do same-origin requests for HTML document fragments and swapping/merging them into the current page.
+
+Is WHATWG the right forum to discuss something like this? (If not, is there a better place for that discussion?)
+
+[17:03:21.408] <zcorpan>
+Dan Fabulich: it seems like a good place to discuss. File a spec issue for html
+
+[17:15:39.038] <annevk>
+There's probably an issue for client-side includes already, if I understand the suggestion correctly.
+
+[17:16:08.085] <Noam Rosenthal>
+not exactly, it's submitting a form that only replaces part of the document
+
+[17:17:06.692] <annevk>
+Oh I see. Declarative AJAX.
+
+[17:39:00.161] <Dan Fabulich>
+I'm actually a bit stumped on how to write "use cases" for declarative AJAX. (It does so much!)
+
+[18:10:20.063] <Noam Rosenthal>
+Dan Fabulich: search the web for "HTMx use cases" and you'll probably find copy-pastable things
+
+[18:10:35.939] <Noam Rosenthal>
+(An HTMx fan here)
+
+
+2023-10-27
+[06:58:23.346] <chargeitall>
+brilliant statement " Please leave your sense of logic at the door"
+
+[12:15:29.800] <chargeitall>
+Here is a list of CSS pseudo-classes. I am wondering if there is an easy way to identify which ones require JS to work, like the case with :fullscreen. https://developer.mozilla.org/en-US/docs/Web/CSS/Pseudo-classes
+
+[16:40:50.210] <annevk>
+I was very much expecting https://github.com/whatwg/html/pull/9885 to be spam, but it seems legit
+
+    [thread: 6 messages, see threads/2023-10-27-01.txt]
+
+
+2023-10-30
+    [2 new messages in thread from 2023-10-27, see threads/2023-10-27-01.txt]
+
+[12:37:44.654] <draginfable>
+Hello everyone! 
+While trying to register protocols for a PWA, I noticed that while I can register for the call protocol, that is not the case for the callto protocol.
+I see that the callto protocol is not in the allow list: https://html.spec.whatwg.org/multipage/system-state.html#safelisted-scheme
+
+Does someone know where I should ask for it to be added? Thank you!
+
+[13:53:24.582] <Ms2ger>
+annevk: any chance you could take another look at https://github.com/whatwg/html/pull/9872 ? networkException already rediscovered one of the typos and submitted their own PR for it
+
+[14:50:39.037] <annevk>
+Ms2ger: will do; I don't think I got a notification that anything had happened to the PR
+
+[14:55:33.643] <annevk>
+Ms2ger: I ended up doing a squash merge as at least one commit title ended in a dot
+
+[14:55:51.051] <Ms2ger>
+Thanks
+
+[15:33:08.228] <zcorpan>
+> <@draginfable:matrix.org> Hello everyone! 
+> While trying to register protocols for a PWA, I noticed that while I can register for the call protocol, that is not the case for the callto protocol.
+> I see that the callto protocol is not in the allow list: https://html.spec.whatwg.org/multipage/system-state.html#safelisted-scheme
+> 
+> Does someone know where I should ask for it to be added? Thank you!
+
+File an issue. (Looks like you did, https://github.com/whatwg/html/issues/9894 ) But also see https://github.com/whatwg/html/issues/9158
+
+[21:37:17.326] <TabAtkins>
+> <@chargeitall:matrix.org> Here is a list of CSS pseudo-classes. I am wondering if there is an easy way to identify which ones require JS to work, like the case with :fullscreen. https://developer.mozilla.org/en-US/docs/Web/CSS/Pseudo-classes
+
+You mean ones which will never match without JS doing something? There is no easy way, no. (And :fullscreen can match without JS; you can click the fullscreen button on a <video>, for instance.)
+
+
+2023-10-31
+[06:59:05.439] <draginfable>
+> <@zcorpan:mozilla.org> File an issue. (Looks like you did, https://github.com/whatwg/html/issues/9894 ) But also see https://github.com/whatwg/html/issues/9158
+
+Thanks a lot zcorpan ! 
+
+[07:23:05.780] <chargeitall>
+> <@tabatkins:matrix.org> You mean ones which will never match without JS doing something? There is no easy way, no. (And :fullscreen can match without JS; you can click the fullscreen button on a <video>, for instance.)
+
+The video interface currently has native support for triggering fullscreen mode, but other elements require JavaScript coding to achieve the same effect. I have observed that the :modal pseudo class does not work without JavaScript, which raises the question of which other pseudo classes also require JavaScript to function properly.
+
+[10:55:19.476] <keithamus>
+annevk: I wonder if you have an opinion on whether an `InvokeEvent` should be composed or not? smaug raised that they perhaps should be (https://phabricator.services.mozilla.com/D190449#inline-1066299), which sounds good to me. But then in patching Chrome's impl (https://chromium-review.googlesource.com/c/chromium/src/+/4987342) jarhar pointed out https://github.com/whatwg/html/issues/9381#issuecomment-1735259937 where `toggle` events aren't composed because they leak the shadow tree.
+
+I have no strong opinions either way on this, other than to get it resolved ;)
+
+[10:56:39.236] <keithamus>
+Based on your commentary in the above issue, I'd say that given invoke events _could_ occur on a shadow host, then it is reasonable/desirable for them to be composed.
+
+[11:00:08.701] <smaug>
+(click isn't user input)
+
+[11:02:41.326] <keithamus>
+because domactivate is? Or because events aren't input?
+
+[11:06:04.228] <smaug>
+Click is dispatched as a reaction to *down/*up events, or keypress or what not, or one can trigger it using click() etc. Click is quite special.
+
+[11:06:19.434] <keithamus>
+right yes, makes sense, thanks
+
+[11:06:45.396] <smaug>
+And in some sense invoke is similar-ish activation event
+
+[11:07:40.675] <smaug>
+My main question is that if invoke isn't composed, doesn't that lead the user of the component to then usually rely on click?
+
+[11:08:49.800] <smaug>
+I don't feel very strongly about this. But if it is not composed, then invokeEvent.invoker doesn't need to be retargeted, since nothing should be leaked.
+
+[11:10:09.806] <keithamus>
+For manual dispatch it will leak but I suppose that's considered okay?
+
+[11:11:47.424] <smaug>
+well, sure, if you explicitly dispatch composed event. It is like dispatching CustomEvent with detail pointing to something inside the shadow dom.
+
+[11:13:23.579] <keithamus>
+Right. FWIW I like the idea of making it composed, I think it makes sense especially if we consider the idea of having built ins dispatch invoke events to announce their own internal behaviours (such as a summary opening the details) - it seems to explain those better.
+
+[11:15:59.978] <smaug>
+Relatedly, are there use cases where one should be able to target host as invokee, and then somehow we'd retarget that invoking operation to something inside the shadow dom? I guess it would mean the component announcing their behaviors. I could imagine <video> inside shadow dom, and then action being "play" or "pause" etc
+
+[11:17:57.778] <keithamus>
+I would imagine in those use cases you would use scripting to dispatch correctly to elements in the shadowdom
+
+[14:24:03.387] <TabAtkins>
+> <@chargeitall:matrix.org> The video interface currently has native support for triggering fullscreen mode, but other elements require JavaScript coding to achieve the same effect. I have observed that the :modal pseudo class does not work without JavaScript, which raises the question of which other pseudo classes also require JavaScript to function properly.
+
+:modal also is getting declarative invocation behavior, via the dialog/popover stuff 😃
+
+[14:24:27.197] <TabAtkins>
+So like I said, there is no list, and the set will change over time.
+
+[18:06:19.609] <Luke Warlow>
+> <@tabatkins:matrix.org> :modal also is getting declarative invocation behavior, via the dialog/popover stuff 😃
+
+As is ':fullscreen' by the same proposal
+
+[22:16:15.571] <smaug>
+keithamus: where is the most up-to-date custom state pseudo class spec?
+
+[22:17:06.567] <keithamus>
+https://github.com/whatwg/html/pull/8467
+
+[22:17:21.258] <annevk>
+nicolo-ribaudo: do you know why WPT still has a lot of tests assuming support for import assertions rather than import attributes? That seems incorrect.
+
+[22:26:46.520] <annevk>
+I filed https://github.com/web-platform-tests/wpt/issues/42875 to discuss further.
+
+[22:33:59.029] <smaug>
+keithamus: thanks. I just couldn't (and still can't 🙂 ) understand what values can be passed in.
+
+[22:34:13.156] <smaug>
+I'm probably missing something obvious
+
+[22:34:13.558] <keithamus>
+An ident production 
+
+[22:34:20.341] <keithamus>
+Or a dashed ident 
+
+[22:35:15.867] <smaug>
+but dashed idents can't be for example --default
+
+[22:35:51.792] <smaug>
+And I couldn't find in the pr any validation 
+
+[22:35:59.724] <smaug>
+the old spec proposal does have that
+
+[22:36:04.126] <keithamus>
+I agree 
+
+[22:44:11.614] <keithamus>
+There’s also https://github.com/w3c/csswg-drafts/pull/8213 which says the production is the `:state(` function followed by a `<string>` followed by `)` but I think that’s a mistake because every example I see discussed does not seem to use quotes and I don’t know why you would; it seems like it should be custom-ident or dashed-ident but I think that should be validated against in the html customstateset class. 
+
+[22:48:57.276] <keithamus>
+In my opinion it should be a production of :state( [[ident] | [dashed-ident]] ) and the spec should validate the given argument to ensure the given argument is either an ident/dashed-ident. This will ensure compatibility/migration with the older proposal which was `:[dashed-ident]`. 
+
+[23:02:13.200] <annevk>
+I don't understand why we'd validate the API input. We don't validate `getElementById()` either. And you can type almost anything after `#`. I agree that Selectors needs to define the syntax formally as an ident, but I don't think any of the other changes discussed here are needed. jarhar did the right thing, the only thing needed I suppose is some change on the Selectors side.
+
+[23:23:20.845] <smaug>
+yeah, that is one option.  I was just looking at a patch which did some validation and was confused.
+
+[23:30:54.755] <annevk>
+I think reading the PR again an empty string check probably makes sense. We generally don't allow the empty string as identifier so that seems reasonable to follow here as well.
+
+[23:35:05.668] <smaug>
+but we don't really prevent use of empty strings
+
+[23:40:39.618] <annevk>
+smaug: fair, we could allow them and not match
+
+[23:40:46.071] <annevk>
+let me update my comment
+

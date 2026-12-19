@@ -1,0 +1,828 @@
+2024-08-02
+[19:52:03.078] <Justin Ridgewell>
+Congrats @stephenbelanger:matrix.org: https://github.com/nodejs/node/pull/48528#issuecomment-2266038177
+
+[19:52:45.704] <Stephen Belanger>
+Heh, that was quick. 😅
+
+[19:52:46.277] <Justin Ridgewell>
+Last perf improvments were https://github.com/nodejs/node/pull/48528#issuecomment-2253643765
+
+[20:02:17.080] <Justin Ridgewell>
+1.  `.get()` is ~50% faster regardless of the number of async resources
+2.  `.get()` is ~15% faster regardless of the number of nested `.run()` calls
+3.  Creating new async resources/promises is 50% to 1400% faster depending on number of resources
+      - It’s 2%-14% slower when no `Variable` are in use?
+
+[20:03:01.492] <Justin Ridgewell>
+Is there a test for speed of the `.run()` itself?
+
+[20:22:55.516] <Stephen Belanger>
+The degradation when not in use is because of the infectious nature of AsyncResource. I plan on poking at that a bit to see what I can do to improve the performance there, but given that apps without _any_ variables don't actually _exist_ in-practice it's not a _huge_ concern.
+
+[20:24:37.446] <Stephen Belanger>
+And no, I don't think there's a run-only benchmark. I want to build out the benchmarks a bit more around it. Because it was layered over async_hooks forever, and _that_ was always a pile of hacks, it never really got much serious consideration when it came to performance, stability, correctness, etc. I'm hoping to change that with the move off of an async_hooks core.
+
+
+2024-08-03
+[14:58:46.325] <littledan>
+Great work Stephen!
+
+[20:49:38.881] <snek>
+got the same fun happening in deno as well. it was nice to see after landing the optimizations in V8 that we can measure the overhead in cpu cycles now 😄 https://github.com/denoland/deno/commit/3a1a1cc030fb7fc90d51ee27162466d6ac924926
+
+[20:50:24.145] <snek>
+hopefully this proposal can kill that last bit of O(n) complexity 
+
+
+2024-08-04
+[17:22:10.203] <littledan>
+> <@devsnek:matrix.org> hopefully this proposal can kill that last bit of O(n) complexity 
+
+Which one?
+
+
+2024-08-05
+[12:47:32.243] <snek>
+littledan: in the node impl its `super(AsyncContextFrame.current())` and in the deno impl its `{...previousContextMapping}`. There's no efficient copy-on-write structure available in js like there is in native code
+
+[14:00:34.576] <littledan>
+> <@devsnek:matrix.org> littledan: in the node impl its `super(AsyncContextFrame.current())` and in the deno impl its `{...previousContextMapping}`. There's no efficient copy-on-write structure available in js like there is in native code
+
+it should be possible to implement a HAMT in JS, shouldn't it? (hash based on an incrementing number that each Variable has)
+
+[14:00:57.671] <littledan>
+or, equally, the simple linked list model (good enough sometimes--all web frameworks do this)
+
+[15:35:08.026] <Stephen Belanger>
+A linked list of contexts is what I was going for originally, but it makes things uncollectable even if they’ve been replaced in the store because they are held further up in the linked list. Needed to do the map clone approach for reasonable memory characteristics.
+
+[15:35:33.212] <littledan>
+you can use a HAMT for this (the engine doesn't have special powers that JS doesn't have)
+
+[15:35:44.339] <littledan>
+https://en.wikipedia.org/wiki/Hash_array_mapped_trie
+
+[15:36:09.083] <littledan>
+in particular a "persistent" one
+
+[15:36:21.567] <littledan>
+I think engines would *not* implement this with a linked list plus magical GC
+
+
+2024-08-07
+[18:55:41.660] <Andreu Botella>
+Steve Hicks: You previously mentioned that with a single property name on events, developers would have to look up which would be the source of that snapshot for each event. If most events with async sources don't propagate the context but some do, wouldn't developers also have to look up when the context is propagated?
+
+[18:55:48.883] <Andreu Botella>
+and I suspect that would be a lot harder to google
+
+[19:55:36.445] <Steve Hicks>
+> <@abotella:igalia.com> Steve Hicks: You previously mentioned that with a single property name on events, developers would have to look up which would be the source of that snapshot for each event. If most events with async sources don't propagate the context but some do, wouldn't developers also have to look up when the context is propagated?
+
+That's a fair point.  I really do prefer the consistency, but ultimately I think getting the right default as much as possible is a more important trade-off.  I think in order to reason much further about this, we need two things: (1) a more concrete list of events and what context they will run in, and (2) a better understanding of whether the "no context exists" case falls back on the top-level (empty) context or else the registration-time context.  What's the best way to collaborate on #1?
+
+[19:59:08.269] <Andreu Botella>
+last time I checked there were 250+ event names in the web platform (which is not the same as distinct events, since e.g. the `error` event on window is very different from the `error` event on say `WebSocket`)
+
+[20:00:00.675] <Andreu Botella>
+only those that have async sources matter here, but I don't think there's a good way to get the full list of those, short of analyzing every single one
+
+[20:01:21.902] <Andreu Botella>
+although maybe there's a way to analyze e.g. chromium code to get a partial list of events that are guaranteed to have async sources
+
+[20:01:55.646] <Steve Hicks>
+I can ask my internal chrome contacts to see if they've got any pointers
+
+[20:03:18.820] <Andreu Botella>
+one thing nicolo-ribaudo pointed out is that we could try to reach out to JS educators, maybe giving some example APIs for libraries that would be using AsyncContext, and let developers tell us which events they'd use those libraries with
+
+[20:03:46.662] <Andreu Botella>
+since we have a selection bias in that first-party developers won't be engaging because they will not be using AsyncContext directly most of the time
+
+[20:04:56.175] <Steve Hicks>
+that's an interesting approach - I'm a little unsure of what it would mean to use an event with a library, though.
+
+[20:05:31.008] <Steve Hicks>
+I imagine a tracing or DI library is generally pretty orthogonal from the event system, so it more comes down to just what events your application uses at all
+
+[20:07:04.390] <Andreu Botella>
+I'm not familiar with DI systems at all, so I'll have to trust you on that
+
+[20:07:24.247] <littledan>
+by DI here, it's referring to the same kind of thing as React Context
+
+[20:07:44.639] <littledan>
+it'll be good for us all to become familiar with these things, as they're a potentially important use of AsyncContext
+
+[20:08:08.659] <littledan>
+an example of a framework that uses this DI terminology is Vue https://vuejs.org/guide/components/provide-inject
+
+[20:11:36.005] <Steve Hicks>
+Well, I think there's a lot more to DI than what react context does (or else I  may have a too-limited view of what react context is about, since my primary experience is just to avoid prop drilling).  For instance, it's typically used to inject top-level/singleton services, like schedulers, RPC clients, or data stores.  My experience with DI is mostly on the server via Guice (in Java) but in that context, it's a pretty different flavor from drilling props.  A lot of the motivation tends to be looser coupling to support testing and late-loading.
+
+[20:13:32.837] <Steve Hicks>
+Andreu Botella: you mentioned 250+ event names, but presumably this also doesn't include (e.g.) custom element lifecycle callbacks, mutation/intersection observers, etc.
+
+[20:14:47.036] <Andreu Botella>
+for custom element callbacks, as far as I'm aware they're always either triggered synchronously from JS code, or caused by a user or browser event, so I don't think there are any possible async sources
+
+[20:16:09.011] <Andreu Botella>
+for observers, most of them bunch multiple observations, so calling the callback with only one of them would be a merge
+
+[20:17:54.559] <Andreu Botella>
+in the document I describe exposing the snapshot for each of them in the observation object, if it would be useful
+
+[20:18:08.872] <Andreu Botella>
+Chengzhong Wu pointed out that for `PerformanceObserver` they would be
+
+[20:19:55.015] <Chengzhong Wu>
+Yeah, resource timing in fetch is only available from `PerformanceObserver` so it is useful to get each resource timing event's relevant context snapshot
+
+[20:33:03.545] <Andreu Botella>
+another important question: if we use the top-level context for user/browser-sourced events, would users of AsyncContext need a way to tell whether it is the top-level context? or would every possible use only care about its own variables, and it could check whether they have the default values?
+
+[20:35:42.496] <Andreu Botella>
+I'm thinking of userland schedulers, which would have no variables, they would just store a snapshot – is there any use case where it would make sense to do that inside an event listener, and where the scheduler would want to replace the snapshot if it's empty?
+
+[20:41:55.631] <Steve Hicks>
+> <@abotella:igalia.com> for custom element callbacks, as far as I'm aware they're always either triggered synchronously from JS code, or caused by a user or browser event, so I don't think there are any possible async sources
+
+One async source I'm aware of is when a contenteditable element is deleted by user interaction.
+
+[20:42:58.192] <Andreu Botella>
+there's never good terminology for this stuff 😮‍💨
+
+[20:43:22.323] <Andreu Botella>
+when I say async source, I'm discouting events caused by user or browser interactions
+
+[20:44:09.314] <Steve Hicks>
+Ah, I thought "user" meant "developer".  So you're not counting a UI click initiating a click event as an async source?
+
+[20:47:31.679] <Andreu Botella>
+if we go with not using registration-time always, then we'd have one consistent behavior for events fired synchronously from the action of some JS code, and another consistent behavior (whether top-level context or registration context) for events that were not fired due to the action of some JS code in the same agent
+
+[20:48:06.293] <Andreu Botella>
+what I'm concerned with is cases where you have JS code starting an async operation in the browser that eventually fires an event
+
+[20:48:26.835] <Andreu Botella>
+since the spec and browser changes for those events would have to be handled manually, and it's unfeasible to handle every single one of them in the initial rollout
+
+[20:49:54.790] <Steve Hicks>
+Do you have an example of "JS code starting an async operation in the browser that eventually fires an event"?  Are you thinking of e.g. XHR?
+
+[20:50:20.778] <Andreu Botella>
+XHR is a good and common example, which is why I keep using it, but there are many others
+
+[20:51:00.527] <Andreu Botella>
+a lot of those are obscure though
+
+[20:53:05.115] <Steve Hicks>
+I'm not optimistic, but is there any way to hedge here?  When we're rolling out userland APIs internally, we try to lock things down as much as possible at the outset so that not-yet-defined behavior is an early error.  I'm not coming up with any good way to fail fast if anyone were to try to rely on a specific choice of context in the interim before we figure out what the correct default is.
+
+[20:53:54.044] <littledan>
+> <@stephenhicks:matrix.org> Well, I think there's a lot more to DI than what react context does (or else I  may have a too-limited view of what react context is about, since my primary experience is just to avoid prop drilling).  For instance, it's typically used to inject top-level/singleton services, like schedulers, RPC clients, or data stores.  My experience with DI is mostly on the server via Guice (in Java) but in that context, it's a pretty different flavor from drilling props.  A lot of the motivation tends to be looser coupling to support testing and late-loading.
+
+I think React Context is used for a lot of things (certainly data stores, not 100% sure about the others)
+
+[20:55:35.049] <Andreu Botella>
+> <@stephenhicks:matrix.org> I'm not optimistic, but is there any way to hedge here?  When we're rolling out userland APIs internally, we try to lock things down as much as possible at the outset so that not-yet-defined behavior is an early error.  I'm not coming up with any good way to fail fast if anyone were to try to rely on a specific choice of context in the interim before we figure out what the correct default is.
+
+Yeah, I can't come up with a way either
+
+[20:57:42.057] <Steve Hicks>
+The sledgehammer approach would just be to make `variable.get()` throw until a new snapshot is restored, but I don't see that flying.
+
+[20:58:17.248] <Steve Hicks>
+(and even then, people end up depending on errors, etc... web compat is a pain)
+
+[20:59:04.545] <Justin Ridgewell>
+The only future proof default is no context
+
+[20:59:20.954] <Justin Ridgewell>
+Provide both originating and registration via properties
+
+[21:02:51.478] <Steve Hicks>
+I don't think that satisfies the goal that AC-unaware user code does the right thing by defualt.  And it doesn't really leave the door open to providing a different context later (e.g. we have a `beginTrace` API that starts a new trace if there's not one currently active, or opens a child span if there is.  But changing an event from no-context to registration context (for example) ends up changing this behavior, which isn't good.
+
+[21:46:23.137] <Steve Hicks>
+Backing up a bit, I wonder how many events are actually ambiguous.  I suspect that the majority will be pretty clear.  It's a lot of upfront work, but if we can narrow down the list of events that we really don't know what to do with, that might make it easier to talk about.  Is something like https://www.w3.org/wiki/List_of_events a good place to start?
+
+[21:51:35.813] <Andreu Botella>
+that looks very outdated, but it might be a place to start
+
+[21:52:12.049] <Andreu Botella>
+the definitive list of events is probably https://github.com/w3c/webref/tree/main/ed/events, scraped directly from web specs
+
+[21:52:48.921] <Andreu Botella>
+although not all of those are specs that are far along in the process to be implementable in browsers, let alone implemented
+
+[21:58:57.796] <Andreu Botella>
+I have a buggy script somewhere that can take webref data and filter it based on MDN's compat data, I can pull it out and try to make it work on events tomorrow if you think it would be useful
+
+
+2024-08-08
+[00:39:47.699] <Steve Hicks>
+that sounds useful, I was about to try to put something like that together myself
+
+[18:19:07.742] <Andreu Botella>
+I'm looking at chromium event dispatch code, and it seems like there are a number of events (especially dealing with navigation, cross-window communication and similar things) that are synchronous if the window is active, but not if it's in the back/forward cache
+
+[18:21:32.793] <Steve Hicks>
+That seems consistent with click, where it can be triggered either programmatically or by the user interface.  Active vs fallback context should be fine?
+
+[18:22:44.302] <Andreu Botella>
+could be
+
+[18:23:29.475] <Andreu Botella>
+for the `message` event, though, chromium is already propagating the context for task attribution
+
+[18:31:24.497] <Andreu Botella>
+huh, it seems like for at least some of these events with an async source, the way chromium dispatches them would make it easy to propagate the context in the implementation
+
+[18:32:18.886] <Andreu Botella>
+but I don't know how that translates to other browsers, and that definitely does not translate to the specs
+
+
+2024-08-12
+[17:54:04.407] <Andreu Botella>
+So as I mentioned earlier, Chromium has a way to track what scheduled some async tasks (seems to be used for devtools and for ad tracking), so I made a patch that prints out the type of event, and for async sources some string related to the scheduler, for each event dispatch
+
+[17:54:14.603] <Andreu Botella>
+https://chromium-review.googlesource.com/c/chromium/src/+/5774262
+
+[17:55:43.715] <Andreu Botella>
+maybe there's a way to turn that into telemetry that we could get, but the timeline on getting that will be months
+
+[17:56:15.663] <Andreu Botella>
+I also don't expect that this async task tracking covers every event with an async source, so we might not get a full list of such events
+
+[17:56:54.653] <Andreu Botella>
+but I might run a number of Blink web tests overnight and see what results we get
+
+
+2024-08-14
+[00:58:23.401] <Steve Hicks>
+I put together a spreadsheet from the @webref/events github:
+https://docs.google.com/spreadsheets/d/1r-IjEyTEuCzQtJgSyY-a5htrQFME9RPylkv3hT_puqg/edit?gid=1971388798#gid=1971388798
+
+[02:09:51.412] <Steve Hicks>
+So far a handful of cases seem to maybe want to snapshot the context that was active when a task is queued - e.g. `securitypolicyviolation` is fired _asynchronously_ after JS code programatically does something that violates CSP - this seems basically impossible to polyfill, for what that's worth.
+
+[17:17:36.915] <littledan>
+what do you mean by "preserve" here?
+
+[17:18:08.579] <littledan>
+maybe we should maintain a "rationale" column in this doc
+
+[17:20:40.608] <Steve Hicks>
+sounds good, and i can also add anyone else as an editor if you ping me what account to add
+
+
+2024-08-19
+[20:56:05.312] <Steve Hicks>
+I was talking with our tracing folks today (both from the tracing side and the web frameworks side) and had broad agreement that they generally just want event handlers to do as little as possible in terms of snapshot/restore.  I told them about my concerns with polyfilling these "async causes" (i.e. programmatic JS that triggers an event to be queued for dispatch in a future microtask) and the consensus was that, for any events we tend to care about, it's basically always more accurate to run listeners in the root/empty context rather than the registration context, and not to worry about a more-accurate programmatic causal context that we can't get access to.
+
+[20:58:04.553] <Steve Hicks>
+But with our current polyfill (which dispatches events in the registration context), they're running into real problems where event listeners are registered in the "application bootstrap context" and they really want stronger guarantees that that context will completely disappear when bootstrapping is complete.
+
+[21:05:10.504] <littledan>
+[EDIT: Sorry I misread what you wrote above, you already did address this] people have this intuition of "do as little as possible" or "disappear" but I don't think they mean the null context, I think they mean some sort of causal context, which we've discussed the difficulty of defining. Did you raise this difficulty with the requesting teams?
+
+[21:05:45.309] <littledan>
+or maybe you're saying, they are happy with the null context?
+
+[21:07:41.368] <littledan>
+> <@stephenhicks:matrix.org> But with our current polyfill (which dispatches events in the registration context), they're running into real problems where event listeners are registered in the "application bootstrap context" and they really want stronger guarantees that that context will completely disappear when bootstrapping is complete.
+
+This is excellent to know that you're really trying this in a polyfill and it's really not working out. But can you explain a little more about how this comes up mechanically, within a system that already does event delegation?
+
+[21:18:07.661] <Andreu Botella>
+If we do that, and at some later point we realize there's some existing event with an async source that needs the async dispatch context to be propagated, that won't be able to be changed
+
+[21:18:23.293] <Andreu Botella>
+we wouldn't even be able to have use counters
+
+[21:19:37.730] <Steve Hicks>
+what do you mean by "use counters"?
+
+[21:19:43.371] <littledan>
+> <@stephenhicks:matrix.org> But with our current polyfill (which dispatches events in the registration context), they're running into real problems where event listeners are registered in the "application bootstrap context" and they really want stronger guarantees that that context will completely disappear when bootstrapping is complete.
+
+one thing to note is that, if you have a particular variable (like the trace/span id) that you always want to be a particular value (like null), you can set that value explicitly your bootstrapping code. I'm really curious why this kind of thing didn't work for you
+
+[21:19:53.949] <littledan>
+> <@stephenhicks:matrix.org> what do you mean by "use counters"?
+
+this is about assessing the web compatibility of later changes in semantics
+
+[21:20:02.269] <Steve Hicks>
+I'm not sure I'm saying that async events never dispatch with a causal context.
+
+[21:22:07.347] <Andreu Botella>
+Chromium and firefox (probably also webkit, but I don't know that for sure) have telemetry where, if a page uses some combination of features, that usage gets recorded, to asses e.g. how likely is a change in semantics to affect websites
+
+[21:24:02.670] <Andreu Botella>
+you could have use counters for uses of `AsyncContext.prototype.get()` with the null context, or similar, but you can't track cases like
+```js
+foo.addEventListener("bar", () => {
+  asyncVar.run("baz", () => {
+     someUnrelatedAsyncVar.get();
+  });
+});
+```
+
+[21:24:31.828] <Andreu Botella>
+hm...
+
+[21:24:50.145] <Andreu Botella>
+I guess it's not impossible to track, but it might add implementation complexity
+
+[21:26:09.042] <Andreu Botella>
+okay, you could track all uses of contexts derived from an async event without a lot of complexity, but not from a specific async event
+
+[21:26:27.395] <littledan>
+Andreu, I think you're jumping ahead a few steps too many when you're talking about this future compatibility risk; let's focus on figuring out their needs first
+
+[21:27:41.037] <littledan>
+Steve Hicks: Are we talking about the span id/trace id? Is this just one variable? Could you say more about how/when it's initialized, and how "application bootstrap time" becomes misleading compared to being identifiably "null"?
+
+[21:28:29.183] <Steve Hicks>
+Yes, the place where this is coming up is with the root trace, where the bootstrap runs in a bootstrap trace, and then event handlers look for a missing trace to know to start a new one (rather than continue an existing one).  It might be possible to explicitly zero out the trace when registering listeners - I've asked whether that's viable.
+
+[21:30:03.186] <Justin Ridgewell>
+> <@stephenhicks:matrix.org> But with our current polyfill (which dispatches events in the registration context), they're running into real problems where event listeners are registered in the "application bootstrap context" and they really want stronger guarantees that that context will completely disappear when bootstrapping is complete.
+
+This sounds like the tail wagging the dog. They want to ensure that their bootstrap context is GC’d, and think not events capturing context will ensure that, but that’s just not the case. What happens when they have a pending promise or `setInterval`?
+
+I think null-context is the least useful choice for users. It’s simple enough for them to clear the boostrap context before adding event listeners, but we shouldn’t force everyone else to wrap their event handlers because of this case.
+
+[21:31:08.004] <Justin Ridgewell>
+The GC use case prevents us from ever using a causal context in events.
+
+[21:31:37.094] <Steve Hicks>
+Registration context is simply wrong for many, many events.  There may be a more useful causal context that's available, and we should use it when possible, even if we can't polyfill it.
+
+[21:31:39.577] <littledan>
+> <@stephenhicks:matrix.org> Yes, the place where this is coming up is with the root trace, where the bootstrap runs in a bootstrap trace, and then event handlers look for a missing trace to know to start a new one (rather than continue an existing one).  It might be possible to explicitly zero out the trace when registering listeners - I've asked whether that's viable.
+
+ah, OK, they want a bootstrap trace, and then they want event handlers to run in a null trace.... could we address this by loading a null trace snapshot right around addEventListener, narrowly?
+
+[21:32:08.905] <littledan>
+or is it that they really do want a causal trace?
+
+[21:32:43.751] <Steve Hicks>
+My understanding is that the code running `addEventListener` is largely out of our control - third party libraries and whatnot
+
+[21:33:18.971] <littledan>
+maybe patch addEventListener then?
+
+[21:33:59.177] <Justin Ridgewell>
+> <@stephenhicks:matrix.org> Registration context is simply wrong for many, many events.  There may be a more useful causal context that's available, and we should use it when possible, even if we can't polyfill it.
+
+Sure, I see good arguments for causal context. But I don’t think there are any good ones for null context.
+
+[21:34:01.597] <Steve Hicks>
+> <@littledan:matrix.org> maybe patch addEventListener then?
+
+That way lies madness, let me tell you...
+
+[21:34:13.351] <littledan>
+concrete examples of cases where it is wrong is extremely helpful! Now we have one with bootstrap traces. If we can assemble more, it'll be very useful.
+
+[21:34:44.076] <Steve Hicks>
+I think my point was that when causal context is unavailable, empty context is the best alternative - both for lossy polyfills and for standards
+
+[21:35:28.119] <littledan>
+sure, I guess I'm just trying to understand the details of their requirements, and then we can think of the various possible ways to meet them
+
+[21:35:35.830] <littledan>
+rather than reaching a "point" yet
+
+[21:36:31.201] <littledan>
+A new piece of information for me today was that there's a desire to trace how long bootstrap takes, and so this is what makes the registration context wrong. I did not understand that phenomenon before this conversation.
+
+[21:36:47.854] <littledan>
+so this is very helpful
+
+[21:36:48.625] <Steve Hicks>
+In particular, I've been patching addEventListener for my polyfill, and it's super subtle.  Also, short-term patches are nonviable because removeEventListener.  So I think we need to put that out of our heads as a remotely viable suggestion.
+
+[21:37:40.491] <littledan>
+> <@stephenhicks:matrix.org> In particular, I've been patching addEventListener for my polyfill, and it's super subtle.  Also, short-term patches are nonviable because removeEventListener
+
+yeah, I can imagine... I'm just trying to understand the constraints, and curious what kinds of third party libraries you're trying to trace through
+
+[21:37:53.905] <littledan>
+and what kind of flexibility you have about how you use them
+
+[21:38:24.142] <Steve Hicks>
+d3 and tanstack router were two that were named
+
+[21:39:09.998] <Steve Hicks>
+and it's not so much that we want to "trace through" them, so much as that they're involved in the app and all it takes is one library not doing it right to mess everything up - this is why the right defaults are critical
+
+[21:43:01.453] <Stephen Belanger>
+Node.js _never_ patches events, and this is very intentional. Event emitters themselves are not async, they inherit asynchrony from what publishes to them. Therefore it’s actually that _triggering_ thing you need to propagate context to and leave event emitters alone to just continue in the context the dispatch happens in.
+
+[21:43:46.851] <Stephen Belanger>
+In web platform that triggering thing can be internals, so that needs to be taken into consideration.
+
+[21:44:14.942] <Stephen Belanger>
+But it should be treated as a propagation of the web platform thing, not a propagation of event emitters.
+
+[21:45:04.115] <Stephen Belanger>
+Which means event emitters should not be expected to have “consistent” behaviour, because the conditions in which they are triggered is not consistent.
+
+[21:45:10.964] <Andreu Botella>
+propagating the context through everything async in the web platform is simply not feasible at this point in time, which is why I'm talking about async sources for events (which in your terms is async internals that eventually triggers the event)
+
+[21:45:46.881] <Andreu Botella>
+that way we can focus only on the async internals that are observable
+
+[21:46:20.888] <Stephen Belanger>
+It doesn’t need to propagate fully _through_ it necessarily. Only to the extent that is observable from JavaScript. (At least at this point, anyway…)
+
+[21:47:06.928] <Stephen Belanger>
+I _do_ want to have it actually accessible _everywhere_ though as I would _really_ like for profiler samples to capture current context state.
+
+[21:47:31.540] <Stephen Belanger>
+But, as you say, that’s a large effort.
+
+[21:47:34.768] <littledan>
+so, how would it be if EventTargets had a snapshot associated with them (say, the default for the whole document, so the global one) and ran all of their events there?
+
+[21:48:21.778] <littledan>
+and if there's another relevant snapshot for an event, we pass that in a property
+
+[21:49:01.202] <littledan>
+we have to define the web semantics completely, we can't say "whatever falls out"
+
+[21:49:34.844] <Stephen Belanger>
+Binding to the initialization of an EventTarget? I can see how that could be useful for resource attribution, but would not work for the application tracing case without needing to rebind everything to the execution flow path (aka through flow)
+
+[21:50:33.188] <littledan>
+there are two problems we're discussing: the one Steven H raised (avoid misattribution to the bootstrap phase) and this one you're raising (do all the tracing causally)
+
+[21:51:48.632] <Stephen Belanger>
+I think they’re related problems.
+
+[21:52:13.288] <Stephen Belanger>
+The attribution depends on the flow you’re expecting.
+
+[21:52:14.858] <littledan>
+sure, the perfect solution to everything also solves the easier version that Steven described where it's OK for us to cheat and use the null context
+
+[21:53:08.025] <Andreu Botella>
+> <@stephenbelanger:matrix.org> But, as you say, that’s a large effort.
+
+Even having all events with an internal async source propagate the causal context won't be easy, and we have already gotten pushback (from Domenic Denicola) saying that that will be too burdensome for folks working on web specs
+
+[21:53:36.539] <littledan>
+> <@abotella:igalia.com> Even having all events with an internal async source propagate the causal context won't be easy, and we have already gotten pushback (from Domenic Denicola) saying that that will be too burdensome for folks working on web specs
+
+yes, we've gotten this pushback from Anne van Kesteren as well. Together, they represent Chrome and Safari.
+
+[21:53:40.858] <Stephen Belanger>
+Attributing something to boot or EventTarget creation implies you are interested in viewing things from the perspective of resource ownership. Through or causal flow is a more direct line to what triggered the thing.
+
+[21:54:09.080] <littledan>
+> <@stephenbelanger:matrix.org> Attributing something to boot or EventTarget creation implies you are interested in viewing things from the perspective of resource ownership. Through or causal flow is a more direct line to what triggered the thing.
+
+sorry, I meant, just giving up 100% and saying, it's the global default snapshot
+
+[21:54:54.900] <littledan>
+Stephen Belanger: What do you want us to do when you bring up, browsers should do causal flow, when Andreu is reporting that we have pushback from browsers on this, and you also say you don't actually care much about the browser case?
+
+[21:55:26.744] <Andreu Botella>
+I think the right behavior is causal flow, but it seems unfeasible
+
+[21:55:35.316] <Stephen Belanger>
+I think “giving up” is a valid decision given the complexity, though needs to be very clearly encoded and explained as “This is not the _correct_ decision, this is just what we have _now_ because solving this case is hard”
+
+[21:56:10.523] <Stephen Belanger>
+Meaning, not painting ourselves into a corner with expecting that flow forever.
+
+[21:56:27.271] <Andreu Botella>
+> <@stephenbelanger:matrix.org> I think “giving up” is a valid decision given the complexity, though needs to be very clearly encoded and explained as “This is not the _correct_ decision, this is just what we have _now_ because solving this case is hard”
+
+Yes, but the problem with that is that the web is not versioned, so if programs start to rely on the behavior *now*, that behavior will be locked forever
+
+[21:56:46.758] <Andreu Botella>
+and it's even going to be hard to *detect* whether programs rely on that behavior
+
+[21:56:55.296] <Andreu Botella>
+I don't think there are any good solutions
+
+[21:57:11.090] <littledan>
+right, I don't see a way to avoid "painting ourselves into a corner"
+
+[21:57:20.379] <littledan>
+we have to choose what the semantics are
+
+[21:57:39.795] <Stephen Belanger>
+> <@littledan:matrix.org> Stephen Belanger: What do you want us to do when you bring up, browsers should do causal flow, when Andreu is reporting that we have pushback from browsers on this, and you also say you don't actually care much about the browser case?
+
+I mean _I_ care about the browser case. APM vendors maybe _less_ so, but it’s a space we’re gradually starting to need to care about.
+
+[21:57:54.897] <littledan>
+> <@stephenbelanger:matrix.org> I mean _I_ care about the browser case. APM vendors maybe _less_ so, but it’s a space we’re gradually starting to need to care about.
+
+OK sorry ignore the last clause and just focus on the first two
+
+[21:58:31.821] <Stephen Belanger>
+It’s more just that servers have very different execution patterns from browsers, and if you define something _only_ considering browser runtime semantics then you make it unusable for servers.
+
+[21:58:56.677] <littledan>
+maybe you could be more concrete about a server case that you're worried about us defining the wrong semantics for?
+
+[22:00:19.861] <Stephen Belanger>
+> <@abotella:igalia.com> Yes, but the problem with that is that the web is not versioned, so if programs start to rely on the behavior *now*, that behavior will be locked forever
+
+Yes, that’s my concern with the “giving up” approach. If we can be sure that one would never _expect_ an empty context, but it could be present in some scenarios, then it could be seen as just an absence of support for that scenario. But if people begin to _expect_ an empty context in that case then it becomes contract.
+
+[22:02:26.909] <Stephen Belanger>
+> <@littledan:matrix.org> maybe you could be more concrete about a server case that you're worried about us defining the wrong semantics for?
+
+I’ve stated it before, as has Matteo. Users expect things to persist into _temporally_ continuing code, not just call-recursive code. AsyncContext as it is now gets the call-recursive flow fine, but doesn’t flow _out_ to get the temporally continuous context.
+
+[22:03:31.839] <littledan>
+> <@stephenbelanger:matrix.org> I’ve stated it before, as has Matteo. Users expect things to persist into _temporally_ continuing code, not just call-recursive code. AsyncContext as it is now gets the call-recursive flow fine, but doesn’t flow _out_ to get the temporally continuous context.
+
+I know you and Matteo have stated this broad goal, but I think what we need to do is collect more concrete cases of variables and callsites where it's important that this handling be done
+
+[22:03:40.409] <Stephen Belanger>
+Like we need to be able to create a span in a mysql query call, have that span flow out to the function that called it, and become the parent of the next span created in logically continuing code.
+
+[22:03:57.624] <Andreu Botella>
+> <@stephenbelanger:matrix.org> Yes, that’s my concern with the “giving up” approach. If we can be sure that one would never _expect_ an empty context, but it could be present in some scenarios, then it could be seen as just an absence of support for that scenario. But if people begin to _expect_ an empty context in that case then it becomes contract.
+
+There are at least two cases (XHR and same-window `postMessage`) where things internal to Chrome need the context to be propagated asynchronously. So it wouldn't be using the empty context for all events with an async source. But that's probably not enough for developers to not begin to expect an empty context in all other cases
+
+[22:04:24.145] <littledan>
+> <@stephenbelanger:matrix.org> Like we need to be able to create a span in a mysql query call, have that span flow out to the function that called it, and become the parent of the next span created in logically continuing code.
+
+Can this be done by mutating a span object that's held in an asynccontext variable? I thought that's what OTel already does
+
+[22:05:08.716] <Stephen Belanger>
+No, because you lose the causality if you don’t actually have causal flow.
+
+[22:05:09.322] <Steve Hicks>
+> <@littledan:matrix.org> Can this be done by mutating a span object that's held in an asynccontext variable? I thought that's what OTel already does
+
+This is also what we're doing with our internal tracing framework
+
+[22:05:29.648] <littledan>
+> <@stephenbelanger:matrix.org> No, because you lose the causality if you don’t actually have causal flow.
+
+can you elaborate on what you mean here?
+
+[22:05:44.401] <Stephen Belanger>
+I’ve provided examples before that if you, for example, do a Promise.all(…), have no way to know which branch you’re trying to merge back to.
+
+[22:06:11.289] <Stephen Belanger>
+You’d have two branches trying to write to the same span and it would break.
+
+[22:06:32.918] <littledan>
+but... wasn't your solution to choose arbitrarily among them anyway?
+
+[22:06:39.109] <Steve Hicks>
+> <@stephenhicks:matrix.org> This is also what we're doing with our internal tracing framework
+
+And we prefer it over the flow-through model because of the lexical guarantees against context being nuked by a bad actor in the middle.
+
+[22:07:51.202] <Stephen Belanger>
+You can only nuke flow-through if you mess with the context through a global graph, which it’s designed to generally not do.
+
+[22:08:12.071] <Stephen Belanger>
+And you can cause the same problems with around flow right now.
+
+[22:08:38.348] <Stephen Belanger>
+We’re doing exactly that right now with AsyncResource in Node.js messing with a global graph and causing problems for people.
+
+[22:09:08.346] <Stephen Belanger>
+Around flow is not inherently safer.
+
+[22:09:41.395] <Stephen Belanger>
+It’s actually _less_ safe because you frequently need to bind out of the paths it gives you because most are only conditionally useful.
+
+[22:10:54.304] <Steve Hicks>
+I think the ideal state to my mind is that we have a version of my spreadsheet where all 400 rows are filled out consistently, with each either being "registration time", "empty context", or some other combination involving more specific contexts, etc.  And then polyfills would likely fall back on empty context when they can't access the correct one.
+
+[22:12:39.394] <Stephen Belanger>
+Around flow also requires _substantially_ more binding logic than through flow as through flow is in most cases just a continuation of the scope you are already in, while other semantics are continuously trying to return to a prior state out of the state it is in presently.
+
+[22:13:29.055] <Steve Hicks>
+> <@stephenbelanger:matrix.org> It’s actually _less_ safe because you frequently need to bind out of the paths it gives you because most are only conditionally useful.
+
+This is a good point, which demonstrates that the least safe thing of all is bad defaults.  Any time anyone needs to break from the defaults, it leads to risk of (1) not doing it because they didn't realize they needed to, (2) doing it too much/inappropriately because it's subtle.
+
+[22:13:56.057] <littledan>
+> <@stephenhicks:matrix.org> I think the ideal state to my mind is that we have a version of my spreadsheet where all 400 rows are filled out consistently, with each either being "registration time", "empty context", or some other combination involving more specific contexts, etc.  And then polyfills would likely fall back on empty context when they can't access the correct one.
+
+sounds good, but it'd be easier to fill this out if we had some agreed-on examples of cases where we don't want to use the registration context and want to use something else in particular. Do you have a few off the top of your head?
+
+[22:15:32.508] <Steve Hicks>
+Honestly, I almost never want registration context.  setTimeout is about it.
+
+[22:15:52.881] <Steve Hicks>
+XHR
+
+[22:16:11.886] <littledan>
+so, idk, if you could go crazy and fill out the table with your opinions (maybe we could make different columns for us each to "vote") that'd be helpful
+
+[22:16:23.241] <littledan>
+I don't know whether you want things to be null or something else, for the other cases
+
+[22:16:51.446] <littledan>
+I was suggesting above, let's go crazy and make all events always be in the null context; I didn't really get a read for whether you liked that idea
+
+[22:17:29.830] <Steve Hicks>
+sorry, yes, I think that's closer to what I'd prefer
+
+[22:18:04.847] <Steve Hicks>
+though I'm not sure if that answer is quite nuanced enough to fly
+
+[22:18:36.396] <littledan>
+what sort of nuance do you think would be good to correct?
+
+[22:23:26.992] <Steve Hicks>
+A lot of events seem to be triggerable either by code or by user interaction.  I would like to see the active context when the dispatch task was queued for the former case, and the empty context for the latter.  This requires an understanding that the listener needs to be able to handle both empty and non-empty contexts, depending on how the event was triggered.
+
+[22:23:52.920] <Steve Hicks>
+for polyfills, everything looks user-triggered
+
+[22:24:06.065] <littledan>
+OK, if this is the only thing to follow (dispatch context vs empty context) it seems simple enough for me to drop my "this is also Zalgo" thing
+
+[22:24:46.130] <littledan>
+also seems simple enough for browsers' concerns about "can we do this without having some huge understanding of tracing whenever handling any callback"
+
+[22:25:13.516] <littledan>
+in Andreu's analysis, he identified many cases where the registration context just seemed like the right answer, beyond setTimeout. Did you have any thoughts on those?
+
+[22:25:32.265] <Steve Hicks>
+I don't know which those were
+
+[22:25:46.879] <Andreu Botella>
+anything before the event section in the web integration document
+
+[22:25:57.934] <Steve Hicks>
+I think XHR might be one case where it's something other than dispatch-or-empty
+
+[22:26:10.693] <littledan>
+can you look at Andreu's doc and identify which parts you agree and disagree with?
+
+[22:26:57.492] <Steve Hicks>
+> <@littledan:matrix.org> can you look at Andreu's doc and identify which parts you agree and disagree with?
+
+This is https://github.com/tc39/proposal-async-context/pull/100 ?
+
+[22:27:00.851] <Andreu Botella>
+yeah
+
+[22:27:13.371] <littledan>
+thanks
+
+[22:37:13.921] <Steve Hicks>
+* Observers can batch, so you can't get the causal context - I don't feel strongly between null vs registration, but probably we need to expose the cause via mutation record property
+* I don't have enough context for action registrations to speak intelligently, but I think they are similar to events.  Certainly web component lifecycle callbacks need to get a causally relevant (or fallback on null) snapshot, but I suspect something like mediaSession might also have a more relevant context, e.g. if you call `play()` programmatically or something
+
+[22:39:39.583] <Steve Hicks>
+Async completion callbacks all seem good as they are - I generally see registratio-time as a preferred default for callbacks that will run at most once, at a semi-predicatable time.  When it will call more than once, indefinitely into the future, I think registration is the wrong _default_, though you may still need opt back into it in some cases.
+
+[22:41:58.579] <littledan>
+can you elaborate on which cases we should opt back into registration context?
+
+[22:42:21.929] <littledan>
+for observers: do you think the causal context is necessary for the MVP, or is it OK if it's a "for-later" thing?
+
+[22:42:41.204] <littledan>
+observers are a fun test of what we mean by "synchronous"!
+
+[22:49:08.800] <Andreu Botella>
+for observers, since the cause would be a new property, that can be left for later without risk of breakage
+
+[23:30:14.488] <Chengzhong Wu>
+> <@stephenhicks:matrix.org> Yes, the place where this is coming up is with the root trace, where the bootstrap runs in a bootstrap trace, and then event handlers look for a missing trace to know to start a new one (rather than continue an existing one).  It might be possible to explicitly zero out the trace when registering listeners - I've asked whether that's viable.
+
+Is the trace on event handler agnostic to event types? In implementations where instrument known event types, it can determine either creating a new root span, or creating a child span by event type semantics.
+
+[23:31:49.008] <Chengzhong Wu>
+Like in OpenTelemetry, it is needed to be aware of event type semantics to produce useful traces.
+
+
+2024-08-20
+[00:28:17.321] <Steve Hicks>
+By "opt back into" I meant `AsyncContext.Snapshot.wrap` to handle the rare exception to the default - so not "us" opting in
+
+[00:31:40.722] <Steve Hicks>
+> <@legendecas:matrix.org> Is the trace on event handler agnostic to event types? In implementations where instrument known event types, it can determine either creating a new root span, or creating a child span by event type semantics.
+
+My understanding here is that we _do_ fire some events synchronously via `element.click()` or `.focus()` and that those cascading cases are treated as child spans, whereas a user-initiated click (or focus) would be treated as a root span (but with the same tree of children).  In this case, having event handlers "do nothing" produces exactly the right behavior - user-initiated actions come in with an empty context, while synchronous events inherit the caller's context.
+
+[06:43:29.630] <littledan>
+I think the question was about something else: do you have event-specific logic in your tracing system? Do we expect this to exist generally? The answer to this has significant impact on what kinds of API shapes would or wouldn’t work (even if you have identified one which would work).
+
+[08:04:55.080] <Steve Hicks>
+Ah, I think it is probably event-specific, but I don't know exactly. I'll ask, though can you explain why it's such a significant impact?
+
+[08:08:15.691] <Steve Hicks>
+Though, on second thought, the specificity could easily only be in the product code, rather than in the infrastructure.
+
+[13:22:51.045] <littledan>
+Whether it is event-specific determines whether we could indicate important context in event-specific properties, as you had proposed, and have a bit of logic to fix things up with that information 
+
+[13:24:38.143] <littledan>
+This is really core because we know that different variables need different kinds of information flow. So, we are trying to figure out what the requirements are for this tracing variable (which is the motivation for all of the null context and flow-through discussion as far as I can tell)
+
+[13:28:19.085] <littledan>
+Also, maybe you have some other system that you have been comparing AsyncContext to, and converting an existing tracing system to be based on AsyncContext? Can you tell us about this baseline and what its semantics are?
+
+[14:18:35.524] <Andreu Botella>
+I was under the impression that choosing between initial context and registration context for user-sourced events would be trivial, but after thinking some more about it, I don't think it would be
+
+[14:19:06.916] <Andreu Botella>
+after all, you could fire an event synchronously in an inline `<script>`, and that would have the initial context
+
+[14:19:45.654] <Andreu Botella>
+so there would need to be extra browser code and spec text to somehow track when an event is user/browser-sourced
+
+[15:15:18.573] <Andreu Botella>
+whoops, I was writing a long post in https://github.com/tc39/proposal-async-context/pull/100 and accidentally hit "close pull request" before finishing it
+
+[15:28:11.214] <Andreu Botella>
+edited with the remainder of that message
+
+[15:43:50.392] <Steve Hicks>
+> <@littledan:matrix.org> Whether it is event-specific determines whether we could indicate important context in event-specific properties, as you had proposed, and have a bit of logic to fix things up with that information 
+
+I think the difficulty here is two-fold: both third-party libraries and distant first-party developers are doing async things (e.g. listening on events, etc) on their own terms and in their own ways, and it's not reasonable to expect them to know whether and when they need to do special handling to propagate a non-default context, and there's no good way for the framework that cares about that propagation to stick itself in the way to make it happen the right way. This is independent of any event type, and (as far as I can tell at first glance) seems to require that we pick the "right default" from the start, since any incorrect default will break the flow.
+
+This is a lot of upfront work, but may not be infeasible. There's a large but finite number of events to consider, and a divide-and-conquer approach may make it possible within a few months...? I agree that changing this in the future is likely to be problematic, unless we could reasonably poison the context of not-yet-decided events, but I'm having trouble imagining how that could work reasonably.
+
+[15:46:21.791] <Andreu Botella>
+I think at this point we should be involving more web platform folks in these conversations
+
+[16:02:55.461] <littledan>
+we definitely need to be talking more with web platform folks, but (a) I'm not sure if we can get them to read our voluminous discussions, we probably need to come up with a condensed summary of thoughts (b) sometimes we can learn more from them in a small discussion than a big one--it's easier to be interactive that way.
+
+[16:04:47.474] <littledan>
+> <@stephenhicks:matrix.org> I think the difficulty here is two-fold: both third-party libraries and distant first-party developers are doing async things (e.g. listening on events, etc) on their own terms and in their own ways, and it's not reasonable to expect them to know whether and when they need to do special handling to propagate a non-default context, and there's no good way for the framework that cares about that propagation to stick itself in the way to make it happen the right way. This is independent of any event type, and (as far as I can tell at first glance) seems to require that we pick the "right default" from the start, since any incorrect default will break the flow.
+> 
+> This is a lot of upfront work, but may not be infeasible. There's a large but finite number of events to consider, and a divide-and-conquer approach may make it possible within a few months...? I agree that changing this in the future is likely to be problematic, unless we could reasonably poison the context of not-yet-decided events, but I'm having trouble imagining how that could work reasonably.
+
+I'm curious how your tracing framework deals with these third-party integration cases today, and how well that works out.
+
+
+2024-08-23
+[14:33:17.968] <Andreu Botella>
+Steve Hicks: Here's the data I extracted from Chrome for the sources for various events: https://gist.github.com/andreubotella/e1127d588f85ef74cd58b2bd25a652ff
+
+[14:34:17.012] <Andreu Botella>
+since the same event name can have different meanings, the mapping is event name → WebIDL interface name (well, rather C++ class name in Chromium) → source data
+
+[14:39:51.800] <Andreu Botella>
+there are fewer events with an async source than I'd have expected, but I think this is because Chromium isn't tracking all sources
+
+
+2024-08-26
+[16:29:01.055] <nicolo-ribaudo>
+I started adding a column to https://docs.google.com/spreadsheets/d/1r-IjEyTEuCzQtJgSyY-a5htrQFME9RPylkv3hT\_puqg/edit?gid=1971388798#gid=1971388798 called "Context available at async dispatch", which marks for events dispatched asynchronously which async context would be trivially available.
+
+This shows for how many events it would be easy to add a `.dispatchContext` property / how easy it would be to use the dispatch context rather than the registration context. All events that can be triggered by JS and have no "available context", or have the wrong one, will need manual wiring.
+
+
+2024-08-29
+[04:15:50.353] <snek>
+interesting that someone noticed... https://github.com/denoland/deno/issues/25275. i think it's only incidental that it works in nodejs because node happened to implement module loading in js where promise hooks preserved the context.
+
+[05:42:14.871] <Justin Ridgewell>
+We’ve discussed this before, and I think we decided that module evaluation always happens in a clean context?
+
+[05:42:34.454] <Justin Ridgewell>
+Ie, Deno’s behavior now is correct, and this is an intentional difference from ALS.
+
+[05:49:46.090] <snek>
+the PR currently leaves it to be host defined. but either way noticing how people react to things is always useful i think.
+
+[11:36:34.535] <Andreu Botella>
+> <@devsnek:matrix.org> the PR currently leaves it to be host defined. but either way noticing how people react to things is always useful i think.
+
+we've been discussing this as part of the web integration
+
+[11:37:25.399] <Andreu Botella>
+nicolo-ribaudo argues that since module evaluation is idempotent, it should not depend on ambient state (whenever possible)
+
+[12:17:09.669] <Luca Casonato>
+yeah, we discussed this at module harmony a couple weeks ago
+
+[13:43:55.726] <Chengzhong Wu>
+[#98](https://github.com/tc39/proposal-async-context/pull/98) leaves it to be host defined because the "clean context" can contain host defined initial entries. However, this does allow host to propogate the context of very first call to `import()` or `import.defer().exported`. Maybe an editor's note can clarify that "it is recommended to not propagate the context"?
+
+[13:45:46.391] <nicolo-ribaudo>
+We should normatively enforce the behavior we want
+
+[13:46:23.748] <nicolo-ribaudo>
+Module and script records could snapshot the context where they run, and run module.Evaluate() in dynamic import using that context 
+

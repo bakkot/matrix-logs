@@ -1,0 +1,314 @@
+2023-08-03
+[11:40:30.862] <Andreu Botella>
+I just realized that V8 implements async functions as generators
+
+[11:42:47.396] <Andreu Botella>
+I wonder if making generators work with AsyncContext would have any effect on async functions
+
+[14:50:13.403] <shu>
+doesn't... everyone implement async functions as generators?
+
+[14:50:25.033] <shu>
+even transpilers do i thought
+
+[14:51:44.930] <Andreu Botella>
+implementing AsyncContext in V8 is my first time implementing something on a JS engine
+
+[14:52:09.171] <Andreu Botella>
+so this is new to me
+
+[14:55:47.537] <shu>
+ah
+
+[14:56:07.964] <shu>
+basically the suspend/resumption mechanism you need for generators and async functions are the same, so you just build it once
+
+[14:56:32.802] <shu>
+regardless whether a resume point is a yield or an await, still a resume point
+
+[14:58:04.451] <Andreu Botella>
+yeah, I get that
+
+[14:58:29.201] <Andreu Botella>
+I think I might have watched a livestream Yulia did implementing async functions in SM years ago, so it didn't quite come as a shock that this worked that way
+
+[14:59:01.507] <Andreu Botella>
+I just hadn't realized that that would be the case when starting to think about changing generators here
+
+[15:03:19.099] <littledan>
+Yeah, I'm pretty sure the redundancy here is unobservable (the promise reaction will "already" queue up the right AsyncContext)
+
+[21:46:52.596] <ljharb>
+There’s a great babel transform that implements them as purely promises, but only for a lintable subset that excludes some loop patterns. It never got to Babel core tho, sadly.
+
+
+2023-08-16
+[10:40:48.109] <Andreu Botella>
+I opened an issue for the TPAC breakout session:
+https://github.com/w3c/tpac2023-breakouts/issues/39
+
+[11:26:27.915] <littledan>
+Looks great, thanks!
+
+
+2023-08-17
+[09:47:23.870] <Andreu Botella>
+In the last call I mentioned I had an engine262 implementation that I was using to write the tests. I've now opened a PR for it:
+https://github.com/engine262/engine262/pull/227
+
+[12:36:13.149] <littledan>
+You’re on fire, Andreu!
+
+
+2023-08-22
+[17:28:27.771] <littledan>
+https://github.com/tc39/proposal-async-context/pull/53/files
+
+[18:01:02.661] <Andreu Botella>
+I just realized that making `HostCallJobCallback` not swap the snapshot makes it so we'd need to swap it in `CleanupFinalizationRegistry` to preserve the behavior in the current spec
+
+[18:01:51.685] <Andreu Botella>
+and with Justin's suggestion in https://github.com/tc39/proposal-async-context/pull/41#pullrequestreview-1348745850 to store the snapshot in the PromiseCapability, we'd need to add a slot to `FinalizationRegistry` for the snapshot
+
+[18:02:19.041] <Andreu Botella>
+so maybe we should discuss if that is needed/expected, since it wouldn't fall naturally out of how `HostCallJobCallback` works anymore
+
+[20:45:57.684] <Mathieu Hofman>
+Oh interesting, I hadn't realized that `FinalizationRegistry` is the only case of a TC39 "event callback". I would definitely expect the context of that callback to be the one that created the `FinalizationRegistry`
+
+[20:52:11.094] <Andreu Botella>
+yeah, that makes sense
+
+[21:30:06.976] <Mathieu Hofman>
+arguably there is another context that would make sense here: the context at the time of the `finalizationRegistry.register` call
+
+[21:30:54.226] <Mathieu Hofman>
+in which case the context would be stored on the FinalizationRegistry cell instead of the FinalizationRegistry instance. what would make the most sense ?
+
+[21:32:37.324] <Mathieu Hofman>
+I personally think that causing an AsyncContext's lifetime to depend on some value getting collected is a source of issues
+
+[21:33:07.149] <Mathieu Hofman>
+and if programs want to do that, they can create a snapshot and use it as FinalizationRegistry held value
+
+
+2023-08-23
+[14:13:37.399] <Andreu Botella>
+Looking some more at PR 41, it's not clear what to do in `NewPromiseReactionJob` if the handler is empty and the promise capability is not `undefined`
+
+[14:14:44.478] <Andreu Botella>
+IIUC this would be the case with something like
+
+```js
+const delayedRejection = new Promise((_, reject) => {
+  setTimeout(reject, 1000);
+}).then();
+```
+
+[14:16:00.314] <Andreu Botella>
+I think the right snapshot there should be the one from the promise resolution that triggered this reaction, but it's not immediately clear to me how to make that work in the spec
+
+[20:23:25.939] <littledan>
+Andreu Botella: Do you have a case in mind where you're not sure what the observable behavior is?
+
+[20:23:46.255] <littledan>
+I think if the handler is empty, there isn't really any snapshot propagation that you have to do in the first place
+
+
+2023-08-24
+[13:35:11.679] <littledan>
+Andreu, Ms2ger and I learned today in a call with Yoav that they wanted to move task attribution from the context to the isolate. So this shouldn't form a barrier to implementing task attribution on top of AsyncContext.
+
+[13:36:21.047] <littledan>
+Overall I think the call was excellent--we were able to talk through a number of core issues, not necessarily coming to any conclusion, but definitely a deeper shared understanding.
+
+[13:36:32.859] <littledan>
+Thanks for arranging this, Andreu!
+
+[13:36:36.975] <Andreu Botella>
+sure!
+
+[13:36:59.505] <littledan>
+(did my comments in the call seem reasonable to you? Is there anything you'd disagree with?)
+
+    [thread: 1 message, see threads/2023-08-24-01.txt]
+
+[13:37:04.142] <Yoav Weiss>
+https://source.chromium.org/chromium/chromium/src/+/main:third_party/blink/renderer/core/messaging/message_port.cc;l=322;drc=d76bbe1456ab0713d884cc51742ba565fb808cf8;bpv=1;bpt=1
+
+[13:38:09.474] <littledan>
+Yoav Weiss: Is "isolated world" there referring to extensions?
+
+[13:38:16.717] <Yoav Weiss>
+yeah
+
+[15:54:08.868] <Andreu Botella>
+```js
+let reject;
+new Promise((_, rejectFn) => {
+  reject = rejectFn;
+});
+
+window.onunhandledrejection = (evt) => {
+    // Creates a new unhandled promise based on `promise`,
+    // which will cause this listener to be called (again and again).
+    evt.promise.then();
+};
+
+reject();
+```
+
+[15:54:25.269] <Andreu Botella>
+do you expect the `unhandledrejection` listener to be always called with the same snapshot?
+
+[15:59:35.663] <Andreu Botella>
+(assuming no other promises)
+
+[16:10:21.478] <Andreu Botella>
+I think if we want this, and we also want `promise.then()` with no arguments to not catch the current snapshot, we would need to add a new slot to promises
+
+[16:13:20.129] <Mathieu Hofman>
+Out of curiosity, what is the behavior when doing `new Promise(resolve => resolve(evt.promise))`? Is it any different than `evt.promise.then()` ?
+
+[16:17:54.650] <Andreu Botella>
+it would behave the same, I think
+
+[16:21:54.108] <Mathieu Hofman>
+Asking because the former is roughly what internally happens with an async function's return value. In those case, do we want the event handler to run in the context of the initial rejection, or in the context of the call to the async function ?
+
+```js
+const ctx = new AsyncContext()
+
+window.onunhandledrejection = (evt) => {
+    ctx.get(); // ??
+};
+
+const wrap = async (p) => p;
+
+let reject;
+ctx.run(1, () => wrap(new Promise((_, rejectFn) => {
+  reject = rejectFn;
+}));
+
+ctx.run(2, reject);
+```
+
+
+2023-08-28
+[00:50:03.583] <littledan>
+> <@abotella:igalia.com> I think if we want this, and we also want `promise.then()` with no arguments to not catch the current snapshot, we would need to add a new slot to promises
+
+I don't have a strong intuition for what would be the "best" semantics in this case, but I think `then()` is the kind of case where people who do such a strange thing should "take what they get" rather than us adding complexity for that particular case. If we didn't add a new slot to promises, what semantics would fall out/be possible?
+
+[05:34:08.600] <ljharb>
+why is writing `.then()` a strange thing?
+
+[07:03:41.818] <nicolo-ribaudo>
+Because usually you pass a function to it
+
+[09:54:06.911] <Andreu Botella>
+you have the same issue when passing a fulfillment handler without a rejection handler to `.then()`, I think
+
+[19:17:11.127] <Justin Ridgewell>
+> do you expect the unhandledrejection listener to be always called with the same snapshot?
+
+Yes, I think both semantics (promise-init and reject-call) should have the same snapshot here
+
+[19:19:00.405] <Justin Ridgewell>
+> If we didn't add a new slot to promises, what semantics would fall out/be possible?
+
+I think capturing the same context is trivially done? Like, literally no work is required, it just falls out of the current specification (once we fix the bug). This is the same for both init and call time semantics.
+
+[19:20:32.777] <littledan>
+> <@abotella:igalia.com> you have the same issue when passing a fulfillment handler without a rejection handler to `.then()`, I think
+
+Sorry, could you summarize what the issue is and what the semantics would be if you didn't do anything special?
+
+[19:21:02.053] <littledan>
+probably if you give an example of a usage of `.then(cb)` it'll feel less obscure to me
+
+[19:21:44.962] <littledan>
+> <@jridgewell:matrix.org> > If we didn't add a new slot to promises, what semantics would fall out/be possible?
+> 
+> I think capturing the same context is trivially done? Like, literally no work is required, it just falls out of the current specification (once we fix the bug). This is the same for both init and call time semantics.
+
+This is what I expected; are we anticipating any problems with fixing the bug? I mean, I thought the fix did not lead to a snapshot associated with the promise
+
+[19:23:49.140] <Justin Ridgewell>
+I don't anticipate any issues. The snapshot must be restored to the global state before calling the `unhandledrejection` handler, and the promise will be rejected within that tick, so it should just get the context from the global state like everything else.
+
+[21:02:34.876] <Andreu Botella>
+I'm not sure I fully understand all of the semantics that we want for `unhandledrejection`
+
+[21:05:07.369] <Andreu Botella>
+my understanding was that the async context in which `HostPromiseRejectionTracker(promise, "reject")` should be called is the context in which the rejection of this promise was ultimately caused, even if that was in a different promise which caused the current promise to reject via reactions
+
+[21:06:19.163] <Andreu Botella>
+```js
+const unhandledPromise1 = asyncVar.run("foo", () => Promise.reject());
+const unhandledPromise2 = unhandledPromise1.then(() => console.log("Not reached"));
+```
+
+[21:06:40.273] <Andreu Botella>
+so that when `unhandledrejection` is fired for `unhandledPromise2`, `asyncVar.get() === "foo"`
+
+[21:07:48.093] <Andreu Botella>
+if that is the expected behavior, then that should also hold even if the `unhandledrejection` for `unhandledPromise1` has already been called by the time `unhandledPromise2` is created
+
+[21:08:08.171] <Andreu Botella>
+and therefore the `"foo"` snapshot must be stored somewhere
+
+[21:09:44.219] <Andreu Botella>
+currently that snapshot isn't stored anywhere after `unhandledPromise1` because there are no promise jobs created inside the `.run` callback
+
+[21:17:05.472] <Andreu Botella>
+but maybe calling `Promise.p.then` should always use the current snapshot at the time of the call, even for unhandledrejection
+
+[21:17:26.075] <Justin Ridgewell>
+> so that when unhandledrejection is fired for unhandledPromise2, asyncVar.get() === "foo"
+
+This is incorrect. The reaction that creates `p2` has escaped the `foo` context, so it will only see `undefined`. Even with init-time `unhandledrejection` semantics, that wouldn't change. If we eliminate the promise reaction slot and instead store on the promise, `p2` would see `foo`.
+
+[21:18:05.200] <Justin Ridgewell>
+(I'm using `p1` and `p2` because `unhandledPromise1` is too much)
+
+[21:19:25.621] <Justin Ridgewell>
+> if that is the expected behavior, then that should also hold even if the unhandledrejection for unhandledPromise1 has already been called by the time unhandledPromise2 is created
+
+`unhandledrejection` execution is special if we use init-time rejection semantics, because it will copy the promise's snapshot slot into global storage before executing
+
+[21:21:16.103] <Andreu Botella>
+I am not really familiar with V8's promise hooks, and since much of this unhandledrejection has been framed in those terms, I should probably familiarize myself with them first
+
+[21:21:16.798] <Justin Ridgewell>
+If we use call-time semantics, then `unhandledrejection` isn't any different then `rejected.then(() => handleRejection(…))`, where `handledRejection` returns another rejected promise/throw completion
+
+[21:21:25.713] <Andreu Botella>
+because I think otherwise there's a lot of semantics that I'm missing
+
+[21:22:21.030] <Justin Ridgewell>
+Do you mean async hooks?
+
+[21:22:32.366] <Andreu Botella>
+either, I guess
+
+[21:23:24.305] <Andreu Botella>
+but I guess I had been assuming some behavior was expected when it wasn't
+
+
+2023-08-29
+[00:31:32.220] <littledan>
+OK, thanks for explaining, Andreu: the core issue is, if you do `p.then(cb)`, and p is an unhandled rejection, do we get this run in the snapshot of `p`'s rejection, or the callsite of `.then`. If we don't store something extra, it'd be the callsite of `.then`.
+
+[00:33:37.070] <littledan>
+I guess this would generally also apply whenever you await a rejection, which is always like a `.then` call (and not even with a trivial second callback!)
+
+[00:34:55.948] <littledan>
+but... this is also pretty similar to the async context where the promise was allocated, isn't it? the same issue exists when you have a bunch of async functions calling each other and there's a rejection on the inside. Isn't it the outermost promise that's the "unhandled rejection"?
+
+[00:35:22.660] <littledan>
+and so you get the outermost snapshot anyway
+
+[00:36:27.560] <littledan>
+(is that the case currently?)
+

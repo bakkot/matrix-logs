@@ -1,0 +1,2518 @@
+2015-04-01
+[13:11:56.000] <h4writer>
+/me assumes having "JS_OPTIMIZED_OUT" as Value flowing into Baseline is a bug
+
+[13:13:05.000] <h4writer>
+nbp, ^^ any tips on debugging that? (I'm stuck in a opt build)
+
+[13:13:35.000] <nbp>
+h4writer: can you add breakpoints?
+
+[13:13:59.000] <h4writer>
+nbp, masm.breakpoint() and gdb both work (though gdb is quite hard since opt build)
+
+[13:14:14.000] <nbp>
+h4writer: can you enable the Spew even on a debug build? (by hacking the macros)
+
+[13:14:34.000] <nbp>
+JS_OPTIMIZED_OUT is mostly a resume point thing.
+
+[13:14:35.000] <h4writer>
+nbp, I got the spews mostly working. No jsonspewer though
+
+[13:15:23.000] <nbp>
+basically, we assumed that something was not used.  Probably a missing SetImplicitlyUsed or similar.
+
+[13:16:02.000] <h4writer>
+hmmm
+
+[13:16:19.000] <nbp>
+h4writer: this might happen if sombody forgot to add the proper lines in MCallOptimize, or if we remove a branch without flagging the instructions used in the resume point.
+
+[13:16:36.000] <nbp>
+h4writer: do you know which slot is this value in?
+
+[13:16:56.000] <h4writer>
+nbp, I'm starting to get an idea why this occur. Only I reasoned that this shouldn't happen :P
+
+[13:17:20.000] <h4writer>
+nbp, I'm using replaceAllUsesWith to remove a MFilterTypeSet
+
+[13:17:34.000] <h4writer>
+nbp, does replaceAllUses not adjust the resume points?
+
+[13:17:44.000] <nbp>
+h4writer: it does.
+
+[13:18:11.000] <h4writer>
+/me is in that case still sane :P
+
+[13:18:41.000] <h4writer>
+nbp, gonna test to hardcode the "SetImplicityUsed" on that instruction
+
+[13:18:48.000] <nbp>
+opt-only is weird, our compilation should not change between dbg/opt builds.
+
+[13:19:17.000] <h4writer>
+nbp, yeah indeed. Though I cannot repro on debug :(
+
+[13:19:46.000] <nbp>
+h4writer: have you tried to check if it was intermittent on debug builds?
+
+[13:19:48.000] <h4writer>
+nbp, even i make sure the compilation happens at the same time with no offthread compilation etc
+
+[13:19:55.000] <nbp>
+h4writer: in which case you might use rr.
+
+[13:20:03.000] <h4writer>
+rr?
+
+[13:20:21.000] <nbp>
+https://github.com/mozilla/rr/
+
+[13:20:41.000] <nbp>
+h4writer: does valgrind suggest anything?
+
+[13:21:13.000] <h4writer>
+nbp, oh I've never used rr before! I should definitely familiarize myself with it
+
+[13:22:55.000] <nbp>
+h4writer:  rr  is good if you have intermittent or long running programs.
+
+[13:23:21.000] <h4writer>
+nbp, I see
+
+[13:23:46.000] <h4writer>
+nbp, having multiple tries to get the needed information, IIUC
+
+[13:23:50.000] <nbp>
+h4writer:  vgdb (valgrind gdb remote) is good if you have valgrind issues or if you are stuck with pointers and you have no idea from where they are coming from.
+
+[13:24:23.000] <nbp>
+/me back in 5 minutes
+
+[18:40:04.000] <nbp>
+jandem-away: ping
+
+[18:42:00.000] <jandem-away>
+nbp: pong (not around much)
+
+[18:42:33.000] <nbp>
+jandem-away: do you recall how we handle the return value while reading the snapshots from an handle exception?
+
+[18:44:40.000] <nbp>
+jandem-away: We used to return to the instruction before as we couldn't properly handle exception, but as we want to investigate failures with some tricks such as the unwind hook, we have issue of reading these unknown registers.
+
+[18:45:33.000] <jandem-away>
+nbp: hm i don't think we need the return value, just the locals/args?
+
+[18:45:55.000] <nbp>
+jandem-away: I tihnk we do for Bug 1149510
+
+[18:46:24.000] <nbp>
+jandem-away: or at least when we try to reconstruct the baseline frame :/
+
+[18:49:16.000] <jandem-away>
+shu ^
+
+[18:49:19.000] <jandem-away>
+nbp: hm
+
+[18:49:57.000] <nbp>
+haha I was going to ni? him.
+
+[18:50:06.000] <shu>
+what's the question?
+
+[18:50:10.000] <shu>
+the return value thing?
+
+[18:51:15.000] <shu>
+nbp: let me try to repro
+
+[18:51:49.000] <nbp>
+shu: you need a gczeal-enable opt build.
+
+[18:51:56.000] <shu>
+nbp: oh god :(
+
+[18:52:13.000] <nbp>
+shu: the problem is what is described in https://dxr.mozilla.org/mozilla-central/source/js/src/jit/JitFrames.cpp#421-428
+
+[18:52:30.000] <nbp>
+shu: except that the failure case is that the register is not readable.
+
+[18:52:57.000] <nbp>
+shu: I guess we could armor Bailout to Baseline to check if all its registers are available before hand.
+
+[18:53:05.000] <shu>
+nbp: the code to deal with the situation described there is here:
+
+[18:53:28.000] <shu>
+nbp: https://dxr.mozilla.org/mozilla-central/source/js/src/jit/BaselineBailouts.cpp?from=BaselineBailouts.cpp&case=true#894
+
+[18:54:12.000] <shu>
+nbp: on the youngest frame it should be skipping everything unless there're iterators anyways
+
+[18:55:01.000] <shu>
+nbp: the stack shows L912, which isn't the propagatingIonExceptionForDebugMode case, hm
+
+[18:55:46.000] <nbp>
+shu: we are reading "rcx".
+
+[18:56:02.000] <nbp>
+shu: and fail because the machine state constructed from the safepoint is empty.
+
+[18:57:15.000] <shu>
+nbp: do you know what's triggering the bailout?
+
+[18:57:29.000] <shu>
+nbp: if it is indeed onExceptionUnwind, it L912 shouldn't be reached
+
+[18:57:36.000] <nbp>
+shu: yes, the line after the yields
+
+[18:58:31.000] <shu>
+nbp: like, is it bailing out because it throws and ends up needing to call onExceptionUnwind?
+
+[18:58:34.000] <shu>
+nbp: or does it just bail?
+
+[18:59:57.000] <nbp>
+shu: it throws and end-up to call it, let me find you a better stack in my log.
+
+[19:00:20.000] <shu>
+nbp: hm i can't repro even with --enable-optimize --enable-debug
+
+[19:00:32.000] <shu>
+did i need to pass in a JS_GC_ZEAL?
+
+[19:01:07.000] <nbp>
+shu: you need a  --enable-gczeal  on the configure script
+
+[19:01:18.000] <shu>
+nbp: what does that do if i don't pass in an explicit JS_GC_ZEAL?
+
+[19:02:20.000] <nbp>
+shu: I don't use the env var at all, and I can reproduce, just the configure flag.
+
+[19:02:28.000] <shu>
+/me tries
+
+[19:03:00.000] <shu>
+hm, nope
+
+[19:03:01.000] <nbp>
+https://pastebin.mozilla.org/8827909
+
+[19:03:05.000] <shu>
+let me update tip
+
+[19:05:26.000] <nbp>
+shu: I still have no idea what might be the instruction which is call executed by Ion which does this exception.
+
+[19:05:43.000] <shu>
+nbp: gah the office internet here is screwing up
+
+[19:05:57.000] <nbp>
+shu: otherwise, I will investigate more tomorrow.
+
+[19:06:10.000] <nbp>
+shu: I think I am on the right path.
+
+[19:06:25.000] <nbp>
+shu: and I managed to reproduce it so far.
+
+[19:06:52.000] <shu>
+nbp: i get ../Debug/crash.js:10:2 ReferenceError: doubleref is not defined
+
+[19:06:54.000] <shu>
+:/
+
+[19:07:03.000] <shu>
+nbp: i will compile that exact revision, one sec
+
+[19:07:04.000] <nbp>
+shu: yeah, this is the working scenario
+
+[19:07:28.000] <nbp>
+shu: you need an optimized build, it does not reproduce with a debug build.
+
+[19:07:29.000] <shu>
+nbp: what's weird is that in your backtrace, the actual reading from the snapshot is on L912
+
+[19:07:37.000] <shu>
+nbp: this is an optimized build
+
+[19:09:00.000] <shu>
+nbp: so what's weird is that the entry point to ExceptionHandlerBailout definitely is the in-place bailout for debug mode
+
+[19:09:21.000] <shu>
+nbp: yet the test (excInfo && excInfo->propagatingIonExceptionForDebugMode()) seems to be false...
+
+[19:11:22.000] <shu>
+nbp: ah ha, i got the crash
+
+[19:11:37.000] <nbp>
+(gdb) p *excInfo
+
+[19:11:38.000] <nbp>
+$4 = {frameNo_ = 0, resumePC_ = 0x0, numExprSlots_ = 0}
+
+[19:12:45.000] <nbp>
+I made an assertion in the OsiPoint, but it is a bit greedy and reports this issue, as well as all returned registers which are in the snapshot but not in the safepoint.
+
+[19:13:01.000] <shu>
+nbp: i got it to reproduce in a non-optimize build
+
+[19:13:12.000] <shu>
+nbp: my bt is the iter.read from L906
+
+[19:13:34.000] <nbp>
+ok, it might have folded both in the optimized build.
+
+[19:13:46.000] <shu>
+p HasLiveIteratorAtStackDepth(script.get(), pc, i+1)
+
+[19:13:50.000] <shu>
+$4 = true
+
+[19:13:56.000] <shu>
+hm so it thinks there's a live iterator
+
+[19:15:20.000] <shu>
+nbp: do you know how iterators for for-in and for-of loops get captured in snapshots?
+
+[19:16:27.000] <nbp>
+shu: They are supposed to be normal slots in the snapshots, and the offset is indexed by the source notes.
+
+[19:16:50.000] <nbp>
+shu: so this might mean that we failed to captured a copy of the iterator while we were making the call?
+
+[19:17:02.000] <shu>
+nbp: that's my guess
+
+[19:17:09.000] <shu>
+nbp: i recently added trynotes for for-of loops
+
+[19:17:34.000] <shu>
+nbp: which says there are 2 values live on the stack. for-in loops have 1
+
+[19:17:34.000] <nbp>
+recently?
+
+[19:17:37.000] <shu>
+nbp: recently, yes
+
+[19:17:47.000] <nbp>
+I mean days, weeks?
+
+[19:18:09.000] <shu>
+nbp: 10 days ago
+
+[19:18:24.000] <shu>
+nbp: bug 1143194
+
+[19:19:25.000] <shu>
+nbp: is there special code that ensures for-in loops have their iterator kept alive?
+
+[19:19:49.000] <nbp>
+/me thinking
+
+[19:20:15.000] <nbp>
+shu: I don't think so.
+
+[19:20:25.000] <shu>
+nbp: hm...
+
+[19:20:33.000] <nbp>
+shu: I mean, except the fact that it is part of a resume point.
+
+[19:20:51.000] <nbp>
+shu: I don't think we have anything for calls.
+
+[19:20:52.000] <shu>
+nbp: how do i check why it's not being captured in this case?
+
+[19:21:14.000] <nbp>
+shu: it is in the snapshot, so it is captured by the resume point.
+
+[19:21:26.000] <nbp>
+shu: but the safepoint does not have anything.
+
+[19:21:54.000] <shu>
+nbp: ignore the debugger thing for now
+
+[19:21:58.000] <nbp>
+shu: when we construct the machineState(), we have no liveRegs listed.
+
+[19:22:01.000] <shu>
+nbp: how would a normal bailout in this case work?
+
+[19:22:39.000] <nbp>
+a normal bailout will construct its machineState from the spill of all registers.
+
+[19:22:47.000] <nbp>
+which means that it will have rcx.
+
+[19:23:20.000] <nbp>
+A throw might not, as it is supposed to construct its machineState from the safepoint, exactly the same way.
+
+[19:24:06.000] <shu>
+nbp: so for a throw...
+
+[19:24:43.000] <shu>
+nbp: i guess the question is, why are there no liveRegs listed?
+
+[19:25:02.000] <nbp>
+shu: I mean for an exception, but we should only look for these iterators based on the try-notes.
+
+[19:25:19.000] <shu>
+nbp: any call inside span of the for-of trynote should have regs corresponding to the top 2 stack slots considered live
+
+[19:25:41.000] <nbp>
+shu: yes, that's one of the thing that I don't know yet.  But rcx looks likely to be a return register.
+
+[19:26:09.000] <shu>
+nbp: well that i don't know...
+
+[19:26:30.000] <nbp>
+shu: we cannot write a proper try-catch, as the failures happens in the self-hosted code.
+
+[19:29:09.000] <shu>
+nbp: what determines what regs are live when encoding safepoints?
+
+[19:29:23.000] <nbp>
+shu: the register allocator
+
+[19:29:41.000] <shu>
+nbp: i am not familiar with that code unfortunately
+
+[19:29:55.000] <nbp>
+shu: I also got a failure with LSRA
+
+[19:30:19.000] <nbp>
+shu: and with the stupid register allocator
+
+[19:31:30.000] <nbp>
+^ (which seems to also fail for other reasons)
+
+[19:31:34.000] <shu>
+nbp: do those spill everything?
+
+[19:32:43.000] <nbp>
+shu: I don't know, but I got the same crash with LSRA.
+
+[19:32:47.000] <nbp>
+shu: also rcx.
+
+[19:34:04.000] <shu>
+i don't know how to debug this :/
+
+[19:34:14.000] <nbp>
+me neither :P
+
+[19:34:25.000] <nbp>
+I have just been trying since noon.
+
+[19:34:48.000] <shu>
+nbp: so what is the thing that determines what's spilled, the snapshot, right?
+
+[19:35:09.000] <shu>
+nbp: (via the safepoint)
+
+[19:35:23.000] <nbp>
+shu: no the register allocator determines what to spill the snapshots, is just the location of where it is.
+
+[19:35:45.000] <nbp>
+and the safepoint is basically the index of all the live registers which are spilled on the stack at the time of the call.
+
+[19:36:23.000] <nbp>
+shu: I will continue on this tomorrow ;)
+
+[19:36:36.000] <shu>
+nbp: ok, i'll spend some more time on it too
+
+[19:37:10.000] <nbp>
+shu: ok.
+
+[19:37:33.000] <nbp>
+shu: if this helps  https://pastebin.mozilla.org/8827916
+
+[19:37:46.000] <nbp>
+shu: basically without the last evaluate
+
+[19:38:00.000] <nbp>
+shu: and with 'with' statements to prevent some compilations.
+
+[19:38:07.000] <shu>
+nbp: ah i see
+
+[19:38:30.000] <shu>
+nbp: is there an easy way to break on buildSnapshot for a particular safepoint?
+
+[19:38:41.000] <nbp>
+shu: nope
+
+[19:39:00.000] <nbp>
+shu: may be break on assignSafepoint.
+
+[19:39:24.000] <nbp>
+shu: but a lot of spew disappeared from the log since the last time I got in these areas :(
+
+[19:41:59.000] <shu>
+nbp: so this is throwing from inside calling .next() on the iterator...
+
+[19:42:25.000] <nbp>
+you know better than me then.
+
+[19:42:36.000] <nbp>
+self-hosted:2285
+
+[19:43:06.000] <shu>
+nbp: so that for-of loop
+
+[19:43:14.000] <shu>
+nbp: it compiles into some iterator code
+
+[19:43:43.000] <shu>
+nbp: the self-hosted stuff throws, which triggers onExceptionUnwind, and onExceptionUnwind says, i need to bail out every Ion frame on the stack
+
+[19:43:54.000] <nbp>
+shu: LegacyIteratorNext
+
+[19:44:17.000] <shu>
+nbp: it gets to caller frame of LegacyIteratorNext, which is the for-of loop itself
+
+[19:44:55.000] <shu>
+nbp: that's where it crashes when it tries to read out the iterator
+
+[19:45:39.000] <nbp>
+shu: the question I wonder, is why it doesn't crash without the debugger code, and also why do we have to compile the f() function.
+
+[19:46:01.000] <shu>
+nbp: i don't know
+
+[19:46:20.000] <shu>
+nbp: it doesn't crash without debugger because if it weren't for the debugger, we wouldn't bail out every Ion frame on the stack
+
+[19:46:30.000] <shu>
+nbp: we would just pop them all while propagating the exception, since there are no catches
+
+[19:46:46.000] <shu>
+nbp: but the debugger forces bailout Ion->Baseline, so Baseline's epilogue can call onExceptionUnwind
+
+[19:46:51.000] <nbp>
+shu: but we would still have to close the iterators.
+
+[19:47:06.000] <shu>
+nbp: not for for-of, that's the tricky thing
+
+[19:47:13.000] <nbp>
+shu: oh?
+
+[19:47:20.000] <shu>
+nbp: jorendorff said for-of iterators don't need closing, only for-in iterators...
+
+[19:48:00.000] <shu>
+nbp: but of course if we bail to baseline, we still need to read out the iterators, even for for-of
+
+[19:48:11.000] <shu>
+or... do we
+
+[19:49:07.000] <shu>
+bug 1143194 was one where we did have to read it out
+
+[20:01:36.000] <jorendorff>
+nbp, shu: the standard says all iterators are closed
+
+[20:01:49.000] <jorendorff>
+currently we don't do anything special with for-of iterators, but it should be fixed
+
+[20:01:55.000] <jorendorff>
+:(
+
+[20:51:08.000] <nbp>
+jandem-away: Ok, tomorrow, I should know which function is responsible for the PGO issue (hopping that there is only one)
+
+[22:04:09.000] <shu>
+nbp: omg
+
+[22:04:11.000] <shu>
+nbp: still here?
+
+[23:23:58.000] <shu>
+nbp: i got a fix, sorry you spent so long debugging this :(
+
+
+2015-04-02
+[09:24:43.000] <nbp>
+shu: no problem, it would be better if you can save me some time ;)
+
+[18:53:33.000] <evilpie>
+jandem: did you look into my problem?
+
+[19:13:04.000] <jandem>
+evilpie: oops sorry, i forgot all about it
+
+[19:13:12.000] <jandem>
+evilpie: i can do it right now; what was the bug # again?
+
+[19:13:22.000] <evilpie>
+jandem: bug 895223
+
+[19:13:48.000] <evilpie>
+I can't immediately reproduce on tip anymore, but I am going to push to try again
+
+[19:17:47.000] <jandem>
+evilpie: ok
+
+[19:37:49.000] <jandem>
+evilpie: hm so i need the 3 most recent patches in that bug?
+
+[19:37:57.000] <jandem>
+or just the 2 jason reviewed
+
+[19:39:47.000] <evilpie>
+jandem: basically just the one where I don't have a review request
+
+[19:40:05.000] <jandem>
+evilpie: hm i think the IC code is wrong in the own-property case
+
+[19:40:31.000] <jandem>
+evilpie: because it passes the holder as a constant JSObject, the IC could see a totally different object with the same shape
+
+[19:41:01.000] <evilpie>
+so how does this even work, if the holder can be wrong?
+
+[19:41:33.000] <jandem>
+evilpie: i think you want something like this: https://bug895223.bugzilla.mozilla.org/attachment.cgi?id=790948
+
+[19:41:45.000] <jandem>
+the IonCaches part
+
+[19:42:11.000] <evilpie>
+oh I always wondered about that
+
+[19:42:21.000] <evilpie>
+I thought it was some optimization
+
+[19:42:48.000] <jandem>
+so the receiver can be a different JSObject*, the objects on the proto chain should be guaranteed to be the same
+
+[19:44:32.000] <evilpie>
+jandem: oh and we don't guard when obj == holder
+
+[19:45:37.000] <evilpie>
+I mean we don't test that the holder is there, just the shape, so it could be some random object with the same shape
+
+[19:45:40.000] <evilpie>
+got it!
+
+[19:45:47.000] <jandem>
+evilpie: yes exactly
+
+[19:46:18.000] <evilpie>
+going to try to phrase a comment about this
+
+[19:47:35.000] <jandem>
+not sure if this is your cgc bug, seems likely though because the patch isn't that big
+
+[19:49:18.000] <evilpie>
+jandem: indeed, and it fits with that I observed
+
+[19:51:32.000] <evilpie>
+jandem: so another question, the prototype guard makes sure you can't replace the prototochain with an object of the same shape?
+
+[19:53:33.000] <jandem>
+evilpie: right
+
+[19:53:58.000] <jandem>
+so there are two cases, either the shape implies the proto and if we mutate the proto we generate a new shape,
+
+[19:54:27.000] <jandem>
+or the object has the UncacheableProto flag and then we guard on the ObjectGroup instead
+
+[19:54:43.000] <jandem>
+eh sorry, we guard on the proto I mean
+
+[19:55:44.000] <evilpie>
+looks like we guard on the group
+
+[19:55:47.000] <evilpie>
+is that good enough?
+
+[19:56:22.000] <jandem>
+evilpie: oh right, but the receiver guard above that guards on the proto,
+
+[19:57:01.000] <jandem>
+but yes if we mutate the proto we give the object a new group
+
+[19:57:19.000] <jandem>
+so guarding on the group should be enough
+
+[19:57:41.000] <jandem>
+but we don't do that for the receiver object, if it has an uncacheable proto,
+
+[19:57:58.000] <jandem>
+because we will probably see objects with the same proto + shape and different groups
+
+[19:57:59.000] <evilpie>
+btw I wonder why we even create stub in this case, this seems to be a simple array.length
+
+[19:58:03.000] <jandem>
+so there it's better to guard on the proto
+
+[19:58:21.000] <jandem>
+this desperately needs comments btw
+
+[19:58:38.000] <jandem>
+because it's not obvious from the code and pretty tricky
+
+[19:59:20.000] <evilpie>
+indeed, also better hope nothing else ever changes
+
+[20:00:20.000] <jandem>
+evilpie: i assume the .length stub is not used for some reason, maybe something redefined the length or we have bad type info etc
+
+[20:01:45.000] <evilpie>
+might actually be a getelem?
+
+[20:02:16.000] <jandem>
+hm probably
+
+[20:02:57.000] <jandem>
+/me away
+
+
+2015-04-03
+[07:46:40.000] <h4writer>
+/me is not really a fan of asserting optimizations are happening :S
+
+[07:53:06.000] <shu>
+h4writer: where are we asserting that?
+
+[07:55:36.000] <h4writer>
+shu, well the issue is that it is easy to add optimizations to the JS engine. But also to remove them by accident. Usually benchmark will show quite nicely when that happen, but we are getting at more specific stuff and it would be not doable to write for everything a testcase and run it every time (like we do with test errors)
+
+[07:56:15.000] <shu>
+h4writer: but that makes it seem like you *would* be a fan of asserting optimizations are happening?
+
+[07:56:42.000] <h4writer>
+shu, not really. It is annoying solution to an annoying problem
+
+[07:57:41.000] <shu>
+h4writer: heh
+
+[07:57:58.000] <h4writer>
+shu, e.g. sometimes the asserts are asserting that an optimization happens in a specific way
+
+[07:58:29.000] <h4writer>
+shu, so changing the algorithm, would enable the asserts 
+
+[07:58:49.000] <shu>
+h4writer: yeah, i'm well aware of how brittle those tests can be
+
+[07:59:10.000] <shu>
+h4writer: but that annoyance is still preferable to ignorance
+
+[08:01:39.000] <h4writer>
+shu, true. But running jit-tests with some passes disabled, should still pass. But we won't pass now, since some optimizations aren't triggering ...
+
+[08:02:25.000] <shu>
+h4writer: oh so you're really saying you want perf regressions to be triaged and treated differently than correctness regressions
+
+[08:02:30.000] <h4writer>
+shu, also running jit-tests after big changes, will give you optimization-asserts, instead of the assurence it is sane
+
+[08:02:53.000] <h4writer>
+*assurance 
+
+[08:03:01.000] <h4writer>
+shu, I think that would be a good thing
+
+[08:03:22.000] <shu>
+h4writer: i agree with that in theory
+
+[08:03:41.000] <h4writer>
+shu, or at least make the distinction when reporting issues
+
+[08:03:44.000] <shu>
+h4writer: though in practice, an api like SIMD not performing well is as bad as a correctness problem
+
+[08:03:50.000] <shu>
+h4writer: though that's on a case-by-case basis
+
+[08:04:21.000] <h4writer>
+shu, but SIMD not performing well will trigger AWFY
+
+[08:04:42.000] <h4writer>
+shu, having one edge-case that we probably don't care about, will possibly trigger an assert only
+
+[08:04:46.000] <shu>
+h4writer: yes, as long as there's coverage
+
+[08:05:02.000] <shu>
+h4writer: there are a few cases where optimizations figure into correctness
+
+[08:05:05.000] <shu>
+h4writer: but those are rare
+
+[08:05:15.000] <shu>
+h4writer: like Debugger, maybe TCO if we ever get to that
+
+[08:06:28.000] <h4writer>
+shu, I wonder if we can just mark 'optimizations tests' nexto 'correctness tests'. That way after doing things. One at least knows the changes are sane, before looking into fixing hte optimizations bugs
+
+[08:07:08.000] <shu>
+h4writer: are you volunteering for classifying our test suite? :)
+
+[08:07:57.000] <h4writer>
+shu, if people agree and we decided how I have no problem with doing that
+
+[08:08:46.000] <h4writer>
+shu, maybe we can just create a subdir 'optimizations' in jit-tests/tests/ where all such scripts go
+
+[08:08:48.000] <shu>
+h4writer: i think that would be a good idea, though personally i don't know of many tests in jit-tests that assert certain optimizations are applied
+
+[08:08:59.000] <shu>
+h4writer: i know there are C++ unit tests that test certain ion passes
+
+[08:09:07.000] <h4writer>
+shu, yeah :(
+
+[08:09:20.000] <h4writer>
+shu, luckily not too much
+
+[08:09:31.000] <h4writer>
+*currently
+
+[08:10:02.000] <shu>
+h4writer: how did this issue come up for you?
+
+[08:10:23.000] <h4writer>
+shu, I'm currently reviewing a patch that add such things :P
+
+[08:10:29.000] <shu>
+ah ha
+
+[08:10:45.000] <h4writer>
+shu, but I have had such bugs trigger while creating patches
+
+[08:18:02.000] <h4writer>
+jandem-away, nbp ^^
+
+[09:20:26.000] <nbp>
+h4writer: This patch ensure that we assert the right thing when the optimization is triggered, and that the optimization works as expected, which is a correctness issue.
+
+[09:20:47.000] <nbp>
+h4writer: just the name of the function highlights that we are checking for optimizations.
+
+[09:21:20.000] <nbp>
+h4writer: the problem is that our benchmark suite is not complete and it cannot run tons of micro benchmarks.
+
+[09:21:50.000] <nbp>
+h4writer: as this optimization is easy to break, it is better to have assertions to prevent us from doing so without noticing.
+
+[09:22:02.000] <h4writer>
+nbp, did you read the whole conversation?
+
+[09:22:09.000] <nbp>
+h4writer: yes
+
+[09:22:18.000] <h4writer>
+nbp, I'm saying it is an annoying issue. Not that we need to get rid of this!
+
+[09:22:29.000] <h4writer>
+nbp, and I'm proposing something
+
+[09:22:38.000] <nbp>
+sorting would be difficult.
+
+[09:22:53.000] <h4writer>
+nbp, like if we could move/mark these into a "check_optimizations" directory
+
+[09:23:03.000] <h4writer>
+*checks
+
+[09:23:10.000] <nbp>
+h4writer: for example the recover test cases are not only tests cases that we do optimize properly, but that when we optimized it, then we are capable of recovering properly.
+
+[09:23:30.000] <nbp>
+h4writer: so the asssertion is used as a way to garantee that the code is covered.
+
+[09:23:48.000] <nbp>
+h4writer: so how would you calisfy such test, except duplicating it?
+
+[09:25:08.000] <h4writer>
+nbp, just put it in the "check_optimizations" dir :P
+
+[09:25:33.000] <nbp>
+h4writer: so is Ion an optimization?
+
+[09:25:47.000] <h4writer>
+nbp, yes
+
+[09:26:05.000] <nbp>
+h4writer: so everything under ion/  kinds of apply to this definition
+
+[09:26:08.000] <h4writer>
+nbp, no
+
+[09:26:29.000] <nbp>
+h4writer: and we already have this separation.
+
+[09:26:32.000] <h4writer>
+nbp, since those tests are checking if the javascript engine is running correctly
+
+[09:26:46.000] <h4writer>
+nbp, not if Ion is running!
+
+[09:26:48.000] <nbp>
+h4writer: we have reftests (tests/) and we have optim tests (jit-test/)
+
+[09:26:57.000] <h4writer>
+nbp, and if it does a specific optimizations
+
+[09:27:07.000] <h4writer>
+nbp, it only checks correctness and not crashyness
+
+[09:27:29.000] <h4writer>
+nbp, while the optimizations tests are checking the inner gut
+
+[09:27:38.000] <nbp>
+h4writer: ''correctness' == 'not crashyness' ?
+
+[09:27:55.000] <h4writer>
+nbp, not always
+
+[09:28:09.000] <h4writer>
+nbp, correctness could be a wrong value, but not crashing
+
+[09:29:00.000] <nbp>
+h4writer: yeah, depends how you qualify (exit 3)
+
+[09:29:25.000] <nbp>
+h4writer: I personnaly don't think we can go over the current test case and sort them.
+
+[09:29:46.000] <h4writer>
+nbp, where I draw the distinction is: If we would introduce a fourth tier, would test begin to fail?
+
+[09:29:49.000] <nbp>
+h4writer: I think we can easily name the test case by with what they are testing.
+
+[09:30:22.000] <nbp>
+h4writer: I started naming tests cases like: recover-bugQWERTY.js
+
+[09:30:24.000] <h4writer>
+nbp, I think it is quite easy to spot some "test that test optimizations" and already move them
+
+[09:30:39.000] <nbp>
+h4writer: maybe I should create a directory instead.
+
+[09:30:49.000] <h4writer>
+nbp, that is what I'm proposing ...
+
+[09:31:24.000] <nbp>
+h4writer: it is not trivial, a lot of test cases were added for checking ICs in the past, but they are no longer checking ICs right now.
+
+[09:32:05.000] <h4writer>
+nbp, but those are correctness bugs?! They don't ask: "assert if this isn't an IC"
+
+[09:32:12.000] <nbp>
+h4writer: I think sorting properly new tests makes sense.
+
+[09:32:23.000] <nbp>
+h4writer: true.
+
+[09:32:24.000] <h4writer>
+nbp, if they did the later case it would be a "optimization bug"
+
+[09:32:59.000] <h4writer>
+nbp, I don't think we have a lot of "optimization bugs" currently. But it seems like we are adding them in a rapid fashion :P
+
+[09:33:04.000] <h4writer>
+nbp, esp. for recover instructions
+
+[09:33:13.000] <nbp>
+h4writer: we have assertFloat
+
+[09:33:32.000] <h4writer>
+nbp, yeah. That potentially is also "optmization bug"
+
+[09:34:09.000] <nbp>
+h4writer: but within these optimization bug, we also want to check for correctness.
+
+[09:34:16.000] <h4writer>
+nbp, off course
+
+[09:34:24.000] <h4writer>
+nbp, the tests will get run like usually
+
+[09:35:01.000] <h4writer>
+nbp, only making it easier for people to know that they want to check the "normal correctness bugs first", before heading to "optimization bugs"
+
+[09:36:15.000] <h4writer>
+nbp, also I think that "optimization bugs" will have more chance on getting adjusted when failing. Since we introduced something new that this "optimization bug" trips over
+
+[09:36:17.000] <nbp>
+h4writer: this sounds good to me for already classified tests (inIon / assertFloat32 / assertRecoveredOnBailout)
+
+[09:36:59.000] <h4writer>
+nbp, cool
+
+[09:37:35.000] <nbp>
+h4writer: also, I guess we can include any which has some pattern to prevent compilations 'with({}) {}'
+
+[09:37:47.000] <nbp>
+h4writer: or functions like 'bailout()'
+
+[09:38:26.000] <h4writer>
+nbp, not sure about those lasts. "Bailout" doesn't fail...
+
+[09:38:58.000] <h4writer>
+nbp, it is a "correctness bug"
+
+[09:39:06.000] <nbp>
+bailout()  implies that we are forcing a bailout, which refers to Ion->baseline code path, which means that we expected to be in Ion.
+
+[09:39:20.000] <h4writer>
+nbp, yes, but bailout won't assert if we aren't in Ion!
+
+[09:39:56.000] <h4writer>
+nbp, and we don't test after bailout() that we actually bailed out
+
+[09:40:05.000] <nbp>
+h4writer: but then the question is 'is this bailout() statement relevant', and the simple answer is that it would not have been added if it wasn't
+
+[09:40:44.000] <nbp>
+h4writer: check that bailout() works is a correctness of the testing function :P
+
+[09:40:45.000] <h4writer>
+nbp, no the idea is: "to only mark testcases that test specific optimizations happening"
+
+[09:41:00.000] <nbp>
+h4writer: Ion is not specific enough?
+
+[09:41:29.000] <h4writer>
+nbp, it doesn't test if an optimization is happening.
+
+[09:41:59.000] <h4writer>
+nbp, it only adds some constructs that might trip over the engine. And if tripping over happens it is definitely a correctness bug!
+
+[09:42:04.000] <nbp>
+h4writer: so what about range analysis issues?
+
+[09:42:47.000] <nbp>
+h4writer: we have a JS Shell flag to add Range assertions.
+
+[09:43:12.000] <h4writer>
+nbp, if we are doing something like: "now this instruction should have a range from x to z" it is an "optimization bug"
+
+[09:43:16.000] <nbp>
+h4writer: in which case almost every test case is a range analysis optimization test case.
+
+[09:43:52.000] <h4writer>
+nbp, if we just assert if the range we calculated is correct with the given value, but if we don't have a range, we just silently ignore. It is a "correctness bug"
+
+[09:44:40.000] <nbp>
+h4writer: I think this is a good idea to classify the test cases based on what code path we are expecting to be using, but not necessary draw a strict line between  correctness / optimizations, especially if we can easily discriminate with the  assert* functions.
+
+[09:45:56.000] <nbp>
+h4writer: I don't think we can check an optimization without adding a primitive function to introspec, as it would be a correctness issue otherwise :P
+
+[09:46:52.000] <nbp>
+h4writer: so grepping for these introspecting functions should give you this list of tests.
+
+[09:47:00.000] <h4writer>
+nbp, yes
+
+[09:47:34.000] <h4writer>
+nbp, so putting them in a separate directory would be good.
+
+[09:47:34.000] <nbp>
+h4writer: what about gczeal?
+
+[09:48:20.000] <h4writer>
+nbp, not sure what gczeal is able to do
+
+[09:48:43.000] <h4writer>
+nbp, does it test for specific things or just adjust some settings?
+
+[09:49:54.000] <nbp>
+https://pastebin.mozilla.org/8828273
+
+[09:50:23.000] <nbp>
+h4writer: it adjust settings to either use specific code path, or more frequently
+
+[09:51:03.000] <h4writer>
+nbp, I think these are "correctness bug" 
+
+[09:51:23.000] <h4writer>
+nbp, I think it is like we have: "change warmup-count to X"
+
+
+2015-04-07
+[12:19:56.000] <decoder>
+bbouvier: can you take a look at bug 1151333? it's kinda annoying
+
+[12:20:47.000] <bbouvier>
+decoder, hi! just going back from PTO, will give a look at it today
+
+[12:21:10.000] <decoder>
+thx
+
+[12:21:27.000] <decoder>
+jorendorff: we need someone to look at bug 1150837, it's a very frequent and annoying bug with multiple signatures
+
+[12:21:41.000] <jorendorff>
+ok
+
+[12:22:10.000] <jorendorff>
+decoder: terrence has been looking at it for days
+
+[12:22:33.000] <jorendorff>
+wait, no, this is a different assertion. i'll look
+
+[12:22:33.000] <decoder>
+ah ok
+
+[12:22:39.000] <decoder>
+i didnt see anything in the bug
+
+[12:22:45.000] <decoder>
+thx
+
+[12:23:00.000] <jorendorff>
+what terrence has been looking at has been a difficult investigation
+
+[12:23:09.000] <jorendorff>
+i'm on the hook for some code documentation in the wake of that
+
+[15:03:25.000] <bbouvier>
+decoder, looked at the bug and submitted a patch, it's a pretty silly error i've made, thanks for the fuzzbug!
+
+[15:03:44.000] <bbouvier>
+decoder, also, as it's nightly only, do you know whether i need to set the security-rating? flag?
+
+[15:08:34.000] <decoder>
+bbouvier: you dont need to request approval if thats what you mean
+
+[15:08:43.000] <bbouvier>
+decoder, ha ok, thanks
+
+[15:08:44.000] <decoder>
+just go ahead and land, mention in the bug that it's nightly only
+
+[15:09:00.000] <decoder>
+(and maybe set the flags for other versions to disabled)
+
+[15:10:26.000] <decoder>
+thx
+
+[15:10:59.000] <bbouvier>
+decoder, thank YOU :)
+
+[17:28:22.000] <decoder>
+jorendorff: okay :) i just saw that this particular bug seems to cause a lot more crashes than i thought. but for some I am unsure, so it would be good to get a patch soon so we can test if it fixes the other bugs
+
+[17:28:43.000] <jorendorff>
+decoder: note that the new assertions in that bug do not come with any new code
+
+[17:29:10.000] <jorendorff>
+decoder: i was just trying to drive a new invariant into the codebase
+
+[17:29:13.000] <decoder>
+umm.. but we're seeing crashes, not just that assertion
+
+[17:29:43.000] <jorendorff>
+decoder: can you bisect it using a release build?
+
+[17:29:54.000] <jorendorff>
+decoder: It would be very strange if that fingered the assertion changeset
+
+[17:30:06.000] <jorendorff>
+the real culprit must be something else we did around the same time (very possibly also my fault!)
+
+[17:30:19.000] <jorendorff>
+Just a build without assertions is what we want
+
+[17:32:06.000] <decoder>
+jsbugmon isnt working right now. we can ask gkw to look at it since he has a bisect environment
+
+[17:33:42.000] <jorendorff>
+decoder: or i can just fix the stupid assertion and we'll see what happens after that. thanks.
+
+[17:33:53.000] <jorendorff>
+got to run for the moment, will update later
+
+
+2015-04-08
+[12:12:04.000] <decoder>
+jorendorff: you found the bug \o/ :D
+
+[15:38:31.000] <jorendorff>
+of *course* it was me, just not that exact changeset
+
+
+2015-04-09
+[09:21:33.000] <nbp>
+h4writer-: FYI, there is a big perf regression on FxOS Octane Flame.
+
+[09:23:19.000] <nbp>
+h4writer-: I don't think this is a JS engine regression.
+
+[11:25:12.000] <h4writer>
+nbp, yeah. The ARM slaves aren't affected. So probably indeed a FFOS issue...
+
+[11:25:42.000] <h4writer>
+nbp, but the regression is real?
+
+[11:29:42.000] <h4writer>
+jandem, do you know if something like: "defineBoxedFixed" is possible?
+
+[11:45:24.000] <h4writer>
+jandem, oh I found how to do it
+
+[11:49:40.000] <jandem>
+h4writer: back, ok
+
+[11:54:46.000] <nbp>
+h4writer: I see it on both flame devices.
+
+[11:54:58.000] <nbp>
+h4writer: So I think it is, and it is persistent
+
+[11:55:08.000] <h4writer>
+nbp, we definitely need to report that!
+
+[12:23:38.000] <nbp>
+h4writer: Bug 1152748, I think this is likely to be the vsync change.
+
+[12:24:31.000] <h4writer>
+nbp, thanks
+
+[12:48:28.000] <nbp>
+h4writer: http://raptor-ui.divshot.io/#/dashboard/script/mark.js?device=flame-kk&branch=master&memory=319&suite=coldlaunch in case you haven't seen
+
+[12:49:37.000] <h4writer>
+nbp, no i haven't seen that yet
+
+[12:49:41.000] <h4writer>
+nbp, whta is that?
+
+[12:50:10.000] <nbp>
+h4writer: that's the replacement of datazilla interface.
+
+[12:50:51.000] <h4writer>
+nbp, so that takes talos info IIUC
+
+[12:51:02.000] <h4writer>
+nbp, and beautifies it
+
+[12:51:06.000] <nbp>
+h4writer: I don't know
+
+[14:10:12.000] <h4writer>
+bbouvier, do you know a bit about register allocator?
+
+[14:10:29.000] <bbouvier>
+h4writer: really not that much, i'm afraid :/
+
+[14:11:00.000] <h4writer>
+sunfish, ping?
+
+[14:11:24.000] <h4writer>
+bbouvier, hehe. I was assuming that was the answer :P
+
+[14:27:55.000] <sunfish>
+h4writer: pong
+
+[14:28:14.000] <h4writer>
+sunfish, I think I just found the issue :D
+
+[14:28:35.000] <h4writer>
+sunfish, yep, register allocator isn't barking to me anymore :D
+
+[14:28:35.000] <sunfish>
+unpong then ;-)
+
+[18:56:34.000] <evilpie>
+h4writer: that regressions page on awfy is nice!
+
+[18:57:09.000] <h4writer>
+evilpie, thanks :D
+
+[18:57:35.000] <evilpie>
+h4writer: is that some existing solution, or all hand coded?
+
+[18:57:46.000] <h4writer>
+evilpie, hand coded
+
+[18:57:59.000] <h4writer>
+evilpie, though I took some knowledge from talos ;)
+
+[18:58:15.000] <evilpie>
+I like the simple design, very clear
+
+[19:00:32.000] <h4writer>
+evilpie, yeah with the number of tests/benchmarks/machines increasing there was really need for something like this.
+
+[19:00:37.000] <h4writer>
+evilpie, really a time-saver for me
+
+[19:02:07.000] <h4writer>
+evilpie, fyi it is finished yet. Still quite alpha state. So if you find issues or improvements, feel free to file issues on github ;)
+
+[19:02:22.000] <evilpie>
+is there a closed category?
+
+[19:02:46.000] <h4writer>
+evilpie, when you click "advanced search"
+
+[19:02:56.000] <h4writer>
+evilpie, you will see "improvement/fixed/wontfix/noise/infrastructure"
+
+[19:03:03.000] <h4writer>
+evilpie, which are the "closed categories"
+
+[19:03:08.000] <evilpie>
+ok cool
+
+[19:03:45.000] <evilpie>
+are those entries linked from the awfy main page?
+
+[19:04:59.000] <h4writer>
+not sure if I understand the question. But there is a python script running on the server that searches for regressions every X minutes. So they use the same data as the graphs on the frontpage
+
+[19:05:42.000] <evilpie>
+yeah, so i.e. when you see a regression in the graph, there isn't a link yet to the page for that regression
+
+[19:07:20.000] <h4writer>
+evilpie, indeed. They are not linked.
+
+[19:07:38.000] <h4writer>
+evilpie, didn't think about making it possible for people to report regressions
+
+[19:08:32.000] <h4writer>
+evilpie, that is actually a good idea
+
+[19:09:12.000] <h4writer>
+evilpie, as in: "would not require a lot of extra code" and would make it possible to report regressions that the "regression detector" misses
+
+[19:10:29.000] <evilpie>
+oh that is a good idea as well
+
+[19:10:51.000] <evilpie>
+I was actually thinking about linking existing reports to the point on the awfy graph
+
+[19:12:42.000] <h4writer>
+oh. I was kinda not wanting to do that. Since that is quite a nightmare to nicely show. Translate: I'm no UI guru to find a suitable way to display them :S
+
+[19:14:03.000] <h4writer>
+(also I have been postponing to rewrite the graph displayer on the website. It is in a JM state currently :P)
+
+[20:33:28.000] <efaust>
+Does SingleObjectPolicy do ToObject semantics, or just bail if the thing is not already an object?
+
+[20:33:48.000] <efaust>
+it looks like it bails, from what I can see, but there's a small maze
+
+
+2015-04-10
+[08:48:18.000] <h4writer>
+jandem, ping
+
+[08:49:26.000] <jandem>
+h4writer: pong
+
+[10:48:06.000] <h4writer>
+shu, jandem we don't support debugMode in Ion right? We just bail and stick to interpreter/baseline in that case, right?
+
+[10:49:58.000] <jandem>
+h4writer: yes
+
+[10:51:13.000] <jandem>
+(debug mode can be more per-script/frame now though, instead of toggled for the whole compartment)
+
+[10:54:53.000] <h4writer>
+jandem, so in IonCaches in the fallback stub if that happens, we just silently ignore that, still attach stubs, like nothing has happened. Those stubs won't get used, since we will invalidate upon return. And "AutoDetectInvalidation" makes sure the right return value is returned.
+
+[11:05:15.000] <jandem>
+h4writer: yes
+
+[14:33:16.000] <bbouvier>
+nbp: re bug 1142668, what's the matter with having a Label in a MIR node? is it because it's not space-efficient to have a duplicated label per instance?
+
+[14:33:50.000] <nbp>
+bbouvier: because Labels are a CodeGen concept.
+
+[14:34:26.000] <bbouvier>
+nbp: as is addition, which is also a common codegen concept shared by all architectures
+
+[14:36:06.000] <nbp>
+bbouvier: look in which header file it is defined, does this sounds reasonable to you to include the Assembler-shared in the *M*IR.h file?
+
+[16:02:24.000] <nbp>
+h4writer: how is ARM going, do we have anybody to take over the slaves?
+
+[16:02:45.000] <nbp>
+mjrosenb: ^ ?
+
+[16:02:55.000] <h4writer>
+nbp, I volunteered myself ;)
+
+[16:04:13.000] <h4writer>
+naveed, ^
+
+[16:04:38.000] <naveed>
+h4writer : \o/
+
+[16:04:45.000] <h4writer>
+naveed, not sure if a decision was already made?
+
+[16:05:22.000] <naveed>
+h4writer : i asked mjrosenb to ship them to mtn view - from there we can ship them to you if you want or you can run them from mtn view
+
+[16:07:07.000] <h4writer>
+naveed, ok :D. (my preference is to have them nexto the other slaves here at home ;))
+
+[16:07:21.000] <nbp>
+h4writer: Then I think I can only say good luck :)
+
+[16:07:49.000] <naveed>
+h4writer : someone there should be able to help get them to you
+
+[16:07:54.000] <nbp>
+h4writer: do you want 3 Unagi and 3 flames devices too?
+
+[16:08:14.000] <h4writer>
+naveed, awesome. Thanks. I'll wait till they arrive there
+
+[16:11:49.000] <nbp>
+h4writer: wouldn't it be better if we could get this setup outsource to another team?
+
+[16:12:21.000] <h4writer>
+nbp, one of the biggest advantages of these machines is being able to reproduce it on the actual machine
+
+[16:12:44.000] <nbp>
+h4writer: is this worth our time?
+
+[16:12:57.000] <h4writer>
+nbp, for me it it doesn't take a lot of extra time
+
+[16:13:02.000] <nbp>
+h4writer: TBH, I would love if I could delegate the B2G work to another team.
+
+[16:13:38.000] <h4writer>
+nbp, there is a difference between B2G work and running performance tests
+
+[16:13:57.000] <nbp>
+h4writer: but everytime I look, I feel that I still looking at a configuration that B2G team do not care about :(
+
+[16:14:14.000] <h4writer>
+nbp, it just happens that with how everything is setup on the flame/unagi over there, that you often need to report things
+
+[16:14:31.000] <h4writer>
+nbp, and things break a lot
+
+[16:14:42.000] <h4writer>
+nbp, that hasn't been true for mac/windows/arm slaves
+
+[16:14:55.000] <h4writer>
+nbp, even for the android flame slave
+
+[16:16:25.000] <nbp>
+h4writer: yeah, at the same time, building the JS shell / browser, is way easier than building a full OS, flashing it over USB, and getting the result back.
+
+[16:16:44.000] <h4writer>
+nbp, definitely true
+
+
+2015-04-13
+[13:19:09.000] <nbp>
+h4writer: I am tired of B2G regressions, even if the reported results I do not have a single revision to blame :(
+
+[13:19:28.000] <nbp>
+h4writer: especially on sunspider.
+
+[13:24:38.000] <h4writer>
+nbp, and what do you propose?
+
+[13:25:16.000] <nbp>
+h4writer: no idea, I can bet most of these are nor even JS regressions, as seen recently.
+
+[13:25:43.000] <nbp>
+h4writer: http://hg.mozilla.org/integration/mozilla-inbound/pushloghtml?fromchange=dbb9ef6b8a5c71072f7b179ebd0bd949e3959198&tochange=530a769b0dbd13fb386b1fdb0ecb9e55f3fe9f6f (latest big kraken regression) not filed yet
+
+[13:25:51.000] <h4writer>
+nbp, yeah. But good we found it and reported!
+
+[13:26:31.000] <nbp>
+h4writer: but sunspider is likely to be tiny accumulation of regressions from our part :(
+
+[13:26:39.000] <nbp>
+h4writer: or from others.
+
+[13:26:50.000] <nbp>
+h4writer: but today we are worse that we ever did.
+
+[13:27:00.000] <h4writer>
+nbp, right. I mean, we have the same on windows/mac
+
+[13:27:12.000] <h4writer>
+nbp, we sometimes allow sunspider regressions for other improvements
+
+[13:27:33.000] <nbp>
+http://arewefastyet.com/#machine=14
+
+[13:27:49.000] <h4writer>
+nbp, though it might be a good time to give SS some love and find some places we can optimize
+
+[13:27:55.000] <nbp>
+^ the last time we had such performance issue was back in 2013
+
+[13:30:32.000] <nbp>
+I will file a bug on the kraken regression.
+
+[13:30:32.000] <h4writer>
+nbp, around 31 March we had a big kraken regression? Would it be possible to run some additional runs to have a better regression range?
+
+[13:31:13.000] <nbp>
+h4writer: I see it also on the ungi, which exclude the merge commit.
+
+[13:42:14.000] <nbp>
+h4writer: would it be possible to have a TZ next to the timestamp?
+
+[13:42:56.000] <h4writer>
+nbp, on the graphs?
+
+[13:43:01.000] <nbp>
+h4writer: yes
+
+[13:43:15.000] <h4writer>
+nbp, those are adjusted to your own timezone
+
+[13:43:16.000] <nbp>
+h4writer: I never know what TZ they correspond to
+
+[13:43:51.000] <nbp>
+h4writer: which sucks.
+
+[13:44:09.000] <nbp>
+h4writer: I would prefer to have +0200
+
+[13:44:51.000] <h4writer>
+nbp, ?
+
+[13:44:53.000] <nbp>
+h4writer: or just have them all in -0700
+
+[13:45:00.000] <h4writer>
+nbp, you are in +0200 right?
+
+[13:45:05.000] <nbp>
+http://hg.mozilla.org/integration/mozilla-inbound/rev/3a221788015a
+
+[13:45:07.000] <h4writer>
+nbp, so you should see it as +0200
+
+[13:48:23.000] <nbp>
+h4writer: in fact I would highly prefer if I could just push Gaia sha1 in addition to Gecko changesets.
+
+[13:48:31.000] <nbp>
+h4writer: this would make my life easier.
+
+[13:48:44.000] <h4writer>
+nbp, ok
+
+[13:48:49.000] <h4writer>
+nbp, that is doable
+
+[13:49:13.000] <h4writer>
+nbp, this is possible with https://github.com/h4writer/arewefastyet/issues/50
+
+[13:49:25.000] <h4writer>
+nbp, so I should probably do it myself and fix this now
+
+[13:50:54.000] <h4writer>
+nbp, I'll try to do this asap
+
+[13:51:00.000] <nbp>
+h4writer: ok.
+
+[16:30:32.000] <bbouvier>
+https://twitter.com/dschenkelman/status/586992686848208896
+
+[16:32:03.000] <bbouvier>
+so this guy is comparing variants of a function, which aren't doing the exact same thing, but still -- the SIMD loops should be faster at least, and somehow they aren't
+
+[16:32:31.000] <bbouvier>
+codegen seems alright in these cases, wonder if that's related to something else
+
+[16:32:51.000] <bbouvier>
+sunfish: ^ if you're around and have some ideas...
+
+[17:46:11.000] <mjrosenb>
+nbp: what did you ping me about?
+
+[17:46:30.000] <nbp>
+mjrosenb: ?
+
+[17:46:31.000] <mjrosenb>
+aah, yes.
+
+[17:46:54.000] <mjrosenb>
+nbp: I couldn't find what day you said 12:06 < nbp> mjrosenb: ^ ?
+
+[17:49:31.000] <sunfish>
+bbouvier: why is the scalar sum doing i = i + 4?
+
+[17:50:37.000] <bbouvier>
+sunfish: i is in bytes (it's right-shifted in the loop)
+
+[17:51:00.000] <bbouvier>
+owait, the length is in number of elements
+
+[17:51:17.000] <sunfish>
+yeah, that doesn't seem to add up
+
+[17:52:13.000] <bbouvier>
+yep, that's the issue
+
+[17:52:19.000] <bbouvier>
+with this, SIMD is way faster than the scalar one
+
+[17:52:20.000] <sunfish>
+also, the "& mk4" think in the simd loop is odd
+
+[17:54:29.000] <bbouvier>
+sunfish: it doesn't make a difference on x64, but on x86 it's a hint for the bounds checking?
+
+[17:56:40.000] <sunfish>
+bbouvier: it's overhead on x64, and it's an unfortunate hack that helps with bounds checking on x86 that we're hoping to make unnecessary
+
+
+2015-04-14
+[13:46:23.000] <bhackett>
+jandem: ping
+
+[13:46:30.000] <jandem>
+bhackett: pong
+
+[13:46:45.000] <bhackett>
+jandem: when should we remove lsra?
+
+[13:47:22.000] <bhackett>
+jandem: I’d like to get around to landing bug 1067610, but want to rewrite that patch first, but can’t do that without separating out the bits that are common to both allocators
+
+[13:47:44.000] <bhackett>
+if lsra was just removed, I could just fix all the structures in place
+
+[13:47:58.000] <bhackett>
+but if we’re keeping it around, I can just make two copies of the code for now I guess
+
+[13:48:06.000] <bhackett>
+(this is the stuff in LiveRangeAllocator.*)
+
+[13:48:32.000] <jandem>
+bhackett: bug 1136898 has some discussion, i think now makes sense (new cycle)
+
+[13:49:11.000] <bhackett>
+sunfish: ^^^
+
+[13:49:13.000] <bhackett>
+ok
+
+[13:49:48.000] <jandem>
+bhackett: at this point, even if we find a serious backtracking bug, i think reverting to lsra may be more risky
+
+[13:50:01.000] <bhackett>
+jandem: yeah, good point
+
+[13:50:15.000] <bhackett>
+asm.js doesn’t work with lsra anymore anyways
+
+[14:35:21.000] <bbouvier>
+does the ArgumentsCheck check that arguments belong to a given object group?
+
+[14:35:28.000] <bbouvier>
+(acting as typebarriers?)
+
+[14:45:20.000] <bbouvier>
+bbouvier: yes
+
+[14:47:13.000] <h4writer>
+/me doesn't like linking errors
+
+[16:18:16.000] <sunfish>
+bhackett: cool, i'll rebase by lsra patch and prepare to submit it
+
+[18:05:14.000] <luke>
+jandem: who are the LICM experts?
+
+[18:07:45.000] <jandem>
+luke: sunfish
+
+[18:07:55.000] <luke>
+jandem: ah hah, hg annotate just confirmed :)
+
+[18:07:59.000] <jandem>
+:)
+
+[18:08:07.000] <jandem>
+he rewrote it not that long ago
+
+[19:45:33.000] <sunfish>
+jandem-away: the remove-lsra patch got an r+ from you a while ago
+
+[19:45:45.000] <sunfish>
+jandem-away: are you ok with the rebase landing now, or do you want to re-review?
+
+[19:45:59.000] <sunfish>
+h4writer: ping, any objections to removing lsra at this time?
+
+[19:46:07.000] <h4writer>
+sunfish, no
+
+[19:46:29.000] <h4writer>
+sunfish, now is the time ;)
+
+[19:46:35.000] <sunfish>
+yay! :)
+
+[19:47:20.000] <h4writer>
+sunfish, oh did you rewrite LICM? I thought it was the same like when I was intern and my office mate did that
+
+[19:52:21.000] <sunfish>
+h4writer: yeah, i did. it's basically the same in terms of what it does, but the way it does them changed
+
+[19:52:50.000] <h4writer>
+sunfish, oh I had no idea
+
+[20:15:05.000] <jandem-away>
+sunfish: go for it
+
+[20:19:28.000] <sunfish>
+\o/
+
+
+2015-04-15
+[09:59:26.000] <h4writer>
+nbp, ping
+
+[09:59:32.000] <nbp>
+h4writer: pong
+
+[10:00:02.000] <h4writer>
+nbp, for flame/unagi do you use the normal "submitter" class to report to AWFY?
+
+[10:00:43.000] <nbp>
+h4writer: Yes, I made an extra one to just report locally instead of submitting results, which I use when I bisect.
+
+[10:01:32.000] <h4writer>
+nbp, ok. I'll update it a bit to make it possible to report "a description". I'll let you know what the difference is upon finish ;)
+
+[10:02:55.000] <nbp>
+h4writer: ok, thanks :)
+
+[10:07:57.000] <bbouvier>
+nbp: did you know there is a local submitter already? you can use it with: python dostuff.py -s print
+
+[10:12:35.000] <nbp>
+bbouvier: which prints URL, I know.
+
+[10:12:50.000] <bbouvier>
+nbp: no it prints the results
+
+[10:41:42.000] <h4writer>
+nbp, yeah. BBouvier added that recently :D
+
+[10:42:04.000] <h4writer>
+/me has no idea why the double uppercase b
+
+[10:51:49.000] <h4writer>
+nbp, the change is: https://github.com/h4writer/arewefastyet/commit/1253876b45fba9517ef2d406a1e9b3c3279288d7
+
+[10:52:28.000] <h4writer>
+nbp, can you let me know when you rolled that out to your slaves?
+
+[10:52:34.000] <h4writer>
+nbp, than I can start the next phase ;)
+
+[11:47:27.000] <nbp>
+h4writer: for the moment, none of the phone are checking anything, I will wait until they unbroke it before applying the patches.
+
+[11:48:06.000] <nbp>
+h4writer: sorry, but so far waiting is the best strategy I found for fixing Marionette issues.
+
+[11:48:18.000] <nbp>
+h4writer: or other similar issues.
+
+[11:55:03.000] <h4writer>
+nbp, sure
+
+[12:58:49.000] <bbouvier>
+what's the status of the arm64 patches? is somebody taking them over?
+
+[12:58:54.000] <bbouvier>
+sstangl, jandem-away ^?
+
+[15:23:35.000] <sstangl>
+bbouvier: yeah, I'm working on them. I'm going to address the review comments and land them in separate bugs.
+
+[15:23:52.000] <sstangl>
+right now I'm rebasing on top of a new version of VIXL
+
+[16:22:17.000] <nbp>
+hum …  error: use of undeclared identifier 'lifeAlloc'
+
+[16:22:30.000] <nbp>
+I am doomed.
+
+[16:43:53.000] <nbp>
+Is there anybody who use the ::dump functions manually with a different FILE* ?
+
+[16:44:56.000] <nbp>
+Would anybody be troubled if I replace these variant with a Sprinter-like one, while keeping the ::dump() variant?
+
+[16:45:50.000] <nbp>
+jandem-away, bbouvier, sunfish, djvj, sstangl: ^
+
+[16:46:23.000] <sunfish>
+nbp: no objections here
+
+[16:47:50.000] <bbouvier>
+nbp: i'm just using the json spewer for iongraph, so as long as it keeps working, i don't have any objections :)
+
+[19:13:26.000] <efaust>
+what's the easiest way, from IonBuilder, to branch around |if (obj == CONSTANT)|? Write a little MInstruction that does it?
+
+[20:18:20.000] <h4writer>
+efaust, yes indeed
+
+[20:18:52.000] <h4writer>
+efaust, creating blocks in IonBuilder that don't correspond with the cfg of the bytecode is really a pain
+
+[20:19:24.000] <h4writer>
+efaust, so having a specific MInstruction to do that is easier
+
+
+2015-04-16
+[17:46:31.000] <nbp>
+h4writer: I have a few tiny reviews for you ;)
+
+[17:46:59.000] <h4writer>
+nbp, oh?
+
+[17:49:03.000] <nbp>
+h4writer: Soon, we should be able to get the compilation spew in JS.
+
+[17:50:10.000] <nbp>
+h4writer: For the moment, we are *only* able to get it even without --ion-offthread-compile=off :D
+
+[17:51:11.000] <h4writer>
+nbp, in JS? Why do we need that?
+
+[17:51:43.000] <h4writer>
+nbp, in release and with --ion-offthread-compile=on is awesome, though ;)
+
+[17:51:49.000] <nbp>
+h4writer: to assert for optimization, to pretty-print the optimized code in JS, …
+
+[17:52:20.000] <nbp>
+h4writer: currently this is still in Debug-only, but this is just a matter of removing the #ifdef
+
+[17:53:00.000] <nbp>
+h4writer: in JS, I mean from the JS shell / Debugger.
+
+[17:53:52.000] <h4writer>
+/me is still no fan to assert for optimizations!
+
+[17:53:53.000] <nbp>
+h4writer: maybe we could use the c1vizualizer from mralpeh?
+
+[17:54:36.000] <h4writer>
+/me prefers to assert for correctness as much as possible
+
+[17:55:31.000] <nbp>
+h4writer: correctness does not garantee optimizations, and we do not have either enough benchmarks, nor time to run them to verify that all optimizations are working as expected.
+
+[17:57:52.000] <h4writer>
+nbp, heuristics will often throw in "failures" even when everything is fine. And I'm pretty sure if we go the route of: "assert all optimizations" we will hit them the whole time ...
+
+[17:59:36.000] <nbp>
+h4writer: Do you want me to open another bug for these 3 patches?
+
+[18:00:01.000] <nbp>
+h4writer: where I do not mention testing optimizations without adding C++ code?
+
+[18:08:08.000] <h4writer>
+nbp, I'm just expressing my concerns... The concerns stay w/wo mentioning that in the bug ... 
+
+[18:09:25.000] <nbp>
+h4writer: I think having such function would be better than constantly adding more code in C++ to assert for expected behaviour.
+
+[18:09:47.000] <nbp>
+h4writer: assertFloat / assertRecoveredOnBailout can both be rewritten using this JSON spew.
+
+[18:11:34.000] <nbp>
+h4writer: the same spew (or c1) can also be used to display a graph (or reverse engineered JavaScript) to the user ( http://mrale.ph/irhydra/2/#graph )
+
+[18:11:45.000] <h4writer>
+nbp, the concern is not that it won't be handy. I just think we should be very carefully when we have this and only use it as less as possible for optimization asserting ;)
+
+[18:12:56.000] <h4writer>
+nbp, having icspew working offthread is awesome
+
+[18:12:56.000] <nbp>
+h4writer: I am not sure to see your concern, if tests are failing too often, this would lead to a better discussion on how to do these tests.
+
+[18:13:02.000] <h4writer>
+nbp, having json output could be interesting
+
+[18:14:52.000] <h4writer>
+nbp, my concern is that those optimization failures will happen more often than we have awfy regressions! And in most cases the issue won't be that we are doing something wrong, but that the testcase is too specifically crafted. As a result it will be only annoying, instead of helping us making sure some optimization is happening
+
+[18:15:44.000] <h4writer>
+nbp, and I can see us having to adjust "testcases" so they don't fail on every adjustment
+
+[18:16:46.000] <h4writer>
+nbp, also performance assert is less important than correctness assert. While this system treats them as similar...
+
+[18:17:06.000] <h4writer>
+nbp, not sure if I'm the only one thinking about this that way
+
+[18:17:35.000] <h4writer>
+nbp, maybe we should discuss this in group in the workweek and see the sentiment is there?
+
+[18:17:43.000] <h4writer>
+*what the sentiment
+
+[18:20:25.000] <h4writer>
+nbp, but this doesn't block the platform you are crafting here...
+
+[18:41:41.000] <decoder>
+who's maintaining Debugger nowadays?
+
+[18:42:57.000] <decoder>
+h4writer: nbp: ^^
+
+[18:43:12.000] <nbp>
+decoder: jimb & shu
+
+[18:43:19.000] <decoder>
+thx
+
+[19:01:44.000] <shu>
+decoder: me if it's JIT-related
+
+
+2015-04-17
+[14:42:29.000] <nbp>
+Do we have compilation options which are per-compartment?
+
+[14:42:29.000] <nbp>
+I would think so as we had SPS.
+
+
+2015-04-20
+[09:06:13.000] <h4writer>
+nbp, ping
+
+[09:51:55.000] <nbp>
+h4writer: pong
+
+[09:52:09.000] <h4writer>
+nbp, hey. Did you find time to update the submitter?
+
+[09:52:27.000] <nbp>
+h4writer: I have some merge issue, I will investigate this afternoon.
+
+[09:52:36.000] <h4writer>
+nbp, cool, thanks
+
+[13:05:46.000] <nbp>
+h4writer: I updated it locally, it will take ~1h before all devices run the new code.
+
+[13:05:59.000] <h4writer>
+nbp, thanks!
+
+
+2015-04-21
+[09:44:01.000] <nbp>
+h4writer: I got a message that the phones are not reporting, but the benchmarks are still running :/
+
+[09:44:12.000] <nbp>
+h4writer: I do not see any python error in my logs.
+
+[09:44:31.000] <h4writer>
+nbp, gonna look at the php error log
+
+[09:46:42.000] <h4writer>
+nbp, nothing obvious there
+
+[09:46:46.000] <h4writer>
+nbp, looking at db
+
+[09:50:17.000] <h4writer>
+nbp, ok, I see start messages. But no scores reported
+
+[09:50:50.000] <h4writer>
+nbp, sure you don't see any python error?
+
+[09:50:53.000] <nbp>
+h4writer: ok, so there is probably something which changes which no longer call the url.
+
+[09:51:03.000] <nbp>
+h4writer: I am running it locally atm.
+
+[09:51:11.000] <nbp>
+h4writer: and manually
+
+[09:51:49.000] <h4writer>
+nbp, you updated to the newest submitter.py right?
+
+[09:51:52.000] <h4writer>
+https://github.com/h4writer/arewefastyet/blob/master/driver/submitter.py
+
+[09:52:04.000] <nbp>
+h4writer: I cherry-picked the latest commit
+
+[09:53:07.000] <h4writer>
+nbp, there should be 3 commits you should cherry-pick in that case
+
+[09:53:15.000] <h4writer>
+https://github.com/h4writer/arewefastyet/commits/master/driver/submitter.py
+
+[09:53:18.000] <h4writer>
+nbp,  the last three
+
+[09:53:34.000] <h4writer>
+nbp, since the earliest had indeed an issue
+
+[09:54:27.000] <h4writer>
+nbp, esp. the newest one is important (since it fixes some issues)
+
+[09:57:51.000] <nbp>
+h4writer: if I cannot fix it today, I will fix it on thursday.
+
+[09:58:12.000] <nbp>
+h4writer: and revert to the previous submitter
+
+[09:58:20.000] <h4writer>
+nbp, ok
+
+[10:08:20.000] <nbp>
+h4writer: I do not understand how you find the config file.
+
+[10:08:37.000] <h4writer>
+nbp, config file?
+
+[10:08:49.000] <h4writer>
+nbp, by default "awfy.config"
+
+[10:09:03.000] <h4writer>
+nbp, except if adjusted using the arguments
+
+[10:09:07.000] <nbp>
+h4writer: I am looking at utils.config, in RemoteController
+
+[10:09:28.000] <nbp>
+h4writer: which is looking for the updateURL
+
+[10:10:48.000] <h4writer>
+nbp, in dostuff.py: "utils.config.init(options.config_name)"
+
+[10:11:01.000] <nbp>
+h4writer: ok, so instead of using the ConfigParser, I should use utils.config.init()
+
+[10:11:04.000] <nbp>
+ok .
+
+[10:11:55.000] <nbp>
+h4writer: I am trying to merge the latest changes, and crossing fingers.
+
+[10:25:28.000] <nbp>
+h4writer: ok, I had a typo.
+
+[10:25:52.000] <nbp>
+h4writer: currently the system should be running with the cherry-pick only.
+
+[10:26:09.000] <h4writer>
+nbp, ok
+
+[10:26:13.000] <nbp>
+h4writer: I do a full merge on thursday
+
+[10:26:18.000] <h4writer>
+nbp, cool
+
+[11:31:31.000] <h4writer>
+jandem, ping
+
+[11:39:29.000] <jandem>
+h4writer: pong
+
+[11:59:49.000] <nbp>
+h4writer: where can I read more about MBaselineCache?
+
+[12:00:22.000] <nbp>
+h4writer: is that the idea that we want to link baseline IC in Ion generated code?
+
+[12:00:57.000] <h4writer>
+nbp, nowhere atm. Still prototyping. Gonna open a bug for it soonish
+
+[12:01:00.000] <h4writer>
+nbp, hopefully
+
+[12:01:06.000] <nbp>
+h4writer: ok.
+
+[12:01:12.000] <h4writer>
+nbp, it is to reuse the baseline caches in ionmonkey
+
+[12:02:18.000] <nbp>
+h4writer: this sounds like they are a few hard issues in terms of marking the stack.
+
+[12:04:05.000] <h4writer>
+nbp, issues are there to be solved ;) :P
+
+[12:04:41.000] <nbp>
+h4writer: I feel like I might get a few reviews to do in the next months.
+
+[12:09:37.000] <nbp>
+/me offline -> working in train mode
+
+[21:34:40.000] <shu>
+nbp: ping?
+
+
+2015-04-22
+[20:55:16.000] <bbouvier>
+sunfish: gentle review ping about bug 1142668, please let me know if there's anything i can do to help reviewing, or if you want to bounce the review to somebody else
+
+[23:13:26.000] <sunfish>
+bbouvier: pong; sorry for the delay
+
+
+2015-04-23
+[07:36:51.000] <jandem>
+sstangl: are you taking over the arm64 bug?
+
+[13:43:02.000] <sstangl>
+jandem: yep
+
+[13:44:39.000] <jandem>
+sstangl: cool
+
+[18:01:12.000] <decoder>
+Unrecognized option for ion-regalloc: lsra
+
+[18:01:16.000] <decoder>
+did we remove that recently?
+
+[18:05:09.000] <h4writer>
+decoder, yes
+
+[18:05:36.000] <h4writer>
+decoder, bug 1136898
+
+[18:05:54.000] <h4writer>
+decoder, less places to be buggy ;)
+
+[18:06:06.000] <decoder>
+h4writer: it would be nice to tell us
+
+[18:06:11.000] <decoder>
+im not cced and this broke all my fuzzing
+
+[18:06:38.000] <h4writer>
+decoder, oh :(
+
+[18:07:08.000] <h4writer>
+decoder, do you fuzz explicit with ---ion-regalloc=lsra ?
+
+[18:07:25.000] <decoder>
+yes
+
+[18:07:32.000] <decoder>
+in some cases (randomized)
+
+[18:08:12.000] <h4writer>
+decoder, hmm I had no idea. Since that is the default option. I assumed it wasn't hardcoded in the fuzzers
+
+[18:08:24.000] <h4writer>
+gkw, ping
+
+[18:08:57.000] <h4writer>
+gkw, ^^ in case you also have fuzzing problems because of that. But --ion-regalloc=lsra is now deprecated and will not work anymore!
+
+[19:21:34.000] <gkw>
+yep
+
+
+2015-04-24
+[11:36:52.000] <h4writer>
+/me wonders if intermediate failures are a feature? In order to know if he can just leave it.
+
+[11:37:45.000] <h4writer>
+jandem, ping
+
+[11:38:11.000] <h4writer>
+jandem, ok, unping.
+
+[11:39:48.000] <jandem>
+h4writer: ok :)
+
+[11:40:16.000] <h4writer>
+jandem, was going to ask if baseline did something offthread. Since the intermediate failure went away with --no-threads
+
+[11:40:28.000] <h4writer>
+jandem, I just noticed it only decreased how fast it occurs :P
+
+[11:44:16.000] <jandem>
+h4writer: ah
+
+[14:26:16.000] <nbp>
+gkw: I think I found a simple way to minimize intermittent crashes with lithium.
+
+[14:26:55.000] <nbp>
+gkw: basically I took the crashes.py and moved it into a loop, which I give the number of ireation as a command-line argument.
+
+[14:27:31.000] <nbp>
+gkw: except for the first run, this seems to minimize it to a more frequent intermittent ;)
+
+[15:35:42.000] <h4writer>
+jandem, ping
+
+[15:42:23.000] <h4writer>
+or djvj ping
+
+[15:43:38.000] <jandem>
+h4writer: pong
+
+[15:45:42.000] <h4writer>
+jandem, so IIUC BaselineTailCallReg contains the location where we will go after a tailCallVM, right?
+
+[15:46:55.000] <jandem>
+h4writer: right, it's the return address
+
+[15:47:05.000] <h4writer>
+jandem, now where do we fill in the register?
+
+[15:47:23.000] <h4writer>
+*that
+
+[15:47:47.000] <jandem>
+h4writer: EmitRestoreTailCallReg
+
+[15:48:39.000] <h4writer>
+jandem, aha
+
+[18:41:40.000] <gkw>
+nbp: we have range.py to help deal with intermittents
+
+[18:42:01.000] <gkw>
+range 1 20 crashes --timeout=3 will try using crashes, with 20 times per iteration
+
+[19:42:42.000] <nbp>
+gkw: ok, I wonder when we would release a newer version of lithium then …
+
+[20:08:56.000] <sstangl>
+nbp: where did the "V" in instruction names like VMULSD come from in our assembler?
+
+[20:08:59.000] <sstangl>
+I've never seen that before
+
+[20:09:08.000] <sstangl>
+VCVTSI2SD
+
+[20:09:20.000] <sstangl>
+it seems to have been recently added
+
+[20:09:56.000] <nbp>
+sstangl: V is a common prefix for ARM assembly instruction, I am surprized that this is a recent addition.
+
+[20:10:20.000] <sstangl>
+this is on x86
+
+[20:20:51.000] <gkw>
+nbp: I can send you the interestingness tests
+
+[20:25:29.000] <nbp>
+sstangl: hum … I guess I will have to update my Intel documentation as I cannot even find it inside.
+
+[20:27:20.000] <nbp>
+sstangl: you might ask sunfish and bbouvier, they have been adding many instructions for SIMD lately, I would not be surprized if this is for SIMD.
+
+[20:27:21.000] <sstangl>
+that's because it's called MULSD and CVTSI2SD
+
+[20:27:35.000] <sstangl>
+we just decided to prepend a V for some reason
+
+[20:27:52.000] <nbp>
+correction, I am surprized.
+
+[20:28:01.000] <sstangl>
+it's not for SIMD, since it operates on FloatRegisters
+
+[20:29:42.000] <nbp>
+sstangl: Bug 1065339 - IonMonkey: x86 VEX encoding support for several operators r=jandem
+
+[20:30:12.000] <sstangl>
+ah, VEX.
+
+[20:35:03.000] <sunfish>
+yeah, vex, and one of these days, we'll actually enable it
+
+[20:35:16.000] <sunfish>
+if I ever conquer the windows build failures
+
+[20:35:41.000] <sunfish>
+or cajole someone else into doing it
+
+[20:36:28.000] <nbp>
+sstangl: by the way SIMD do operate on FloatRegisters :(
+
+[20:36:59.000] <nbp>
+sstangl: we do not have any extra type (as of C++) to express the differences.
+
+[20:37:12.000] <sstangl>
+I thought we had Float32x4 and friends?
+
+[20:37:26.000] <nbp>
+sstangl: the differences are carried by the kind_ bits in the FloatRegister structure.
+
+[20:39:46.000] <nbp>
+sstangl: the problem of having multiple structures is to let the register allocator know that they might alias each others.
+
+[20:40:07.000] <nbp>
+sstangl: as a currently use one register set for FPU and one register set for GPR.
+
+
+2015-04-25
+[00:55:41.000] <shu>
+can you have multiple oolCallVMs for 1 MIR?
+
+[00:55:44.000] <shu>
+or is that going to mess something up
+
+[00:55:49.000] <shu>
+i feel like it's going to mess something up
+
+[16:08:48.000] <arai>
+what's the maximum number of Temps in LInstructionHelper?
+
+[16:09:01.000] <arai>
+could it be 6?
+
+[16:09:09.000] <arai>
+on x86_64
+
+[19:18:59.000] <arai>
+how do I keep ReturnDoubleReg value through saveVolatile+restoreVolatile ?
+
+[19:19:43.000] <arai>
+saveVolatile(ReturnDoubleReg) pushes xmm0 and restoreVolatile(ReturnDoubleReg) pops xmm0
+
+[19:24:46.000] <arai>
+hm, adding {ReturnFloat32Reg,ReturnDoubleReg,ReturnInt32x4Reg,ReturnFloat32x4Reg} to LiveRegisterSet and passing it seems to be able to keep xmm0, is this correct way?
+
+[19:37:25.000] <arai>
+anyway, iiuc, `void saveVolatile(FloatRegister output)` will save all volatile registers, regardless of `output` argument, right?
+
+
+2015-04-27
+[19:45:13.000] <bhackett>
+jandem: ping
+
+
+2015-04-28
+[15:00:58.000] <bhackett>
+jandem: ping
+
+[15:02:40.000] <jandem>
+bhackett: pong
+
+[15:02:59.000] <bhackett>
+jandem: do you know when you’ll be able to finish reviewing bug 1146597?
+
+[15:03:12.000] <jandem>
+bhackett: today or tomorrow
+
+[15:03:20.000] <bhackett>
+ok, thanks
+
+[15:03:38.000] <jandem>
+bhackett: sorry for the delay, have been fighting my queue for a few weeks; pto and holidays don't help
+
+[15:03:52.000] <bhackett>
+ok
+
+[15:04:00.000] <bhackett>
+I’ve had other stuff to do but am running low on tasks now
+
+[15:04:13.000] <bhackett>
+I have some other unboxed array patches in the pipe but don’t want to post those until the initial stuff is in at least
+
+[15:21:42.000] <jandem>
+bhackett: ok
+
+
+2015-04-29
+[16:05:25.000] <nbp>
+h4writer: why don't we always use the LazyLink?
+
+[16:05:44.000] <h4writer>
+nbp, need some more work to allow that
+
+[16:07:48.000] <nbp>
+h4writer: isn't that just removing the code which check for frames on the stack, or is that we might be keeping too much live memory to hold the builder that it is just better to link them?
+
+[16:08:23.000] <h4writer>
+nbp, Not really. We need to have a place to save the IonBuilder.
+
+[16:08:41.000] <h4writer>
+nbp, currently this is saved in script->Ionscript->pendingIonBuilder
+
+[16:08:59.000] <h4writer>
+nbp, so we need a place to save the pendingIonBuilder in Script ;)
+
+[16:09:33.000] <h4writer>
+nbp, I think we can reuse the script->ionscript variable for that, with a mask making the difference with IonBuilder/IonScript
+
+[16:10:04.000] <h4writer>
+nbp, that is the only thing needed. After that is done, we can remove the check for "frame on the stack"
+
+[16:10:15.000] <h4writer>
+nbp, and we can always lazy link
+
+[16:10:18.000] <nbp>
+ok
+
+[19:20:30.000] <jandem>
+shu: these HandleException* + for-in + stack depth issues are fun :(
+
+[19:42:50.000] <shu>
+jandem: :(
+
+[20:04:02.000] <jandem>
+shu: there's another :shu* in bugzilla, so entering ":shu" in the reviewer field doesn't work
+
+[20:05:35.000] <jandem>
+i wonder if that's something recent
+
+[20:05:38.000] <jandem>
+never noticed it before
+
+[20:07:25.000] <jandem>
+looks like it; Created 2014-12-05
+
+[20:39:03.000] <shu>
+jandem: this happened once before
+
+[20:39:09.000] <shu>
+jandem: i asked the other person to change it and he actually did
+
+[20:39:12.000] <shu>
+jandem: let's see who this person is...
+
+[20:43:08.000] <jandem>
+shu: last activity was early march iirc, but this person made at least 100 comments in the 3-4 months before that...
+
+[20:44:24.000] <jandem>
+shu: about the bug; i think i'll change TryNoteIterIon to get the stack depth from the SnapshotIterator
+
+[20:44:35.000] <jandem>
+shu: please ignore the review requests
+
+[20:44:49.000] <shu>
+jandem: that sounds right to me, i think it's always been broken
+
+[20:45:00.000] <shu>
+jandem: but legacy iterators throwing from finally is just... ugh
+
+[20:45:08.000] <jandem>
+shu: cool
+
+[20:45:10.000] <jandem>
+shu: yeah :(
+
+[20:45:49.000] <jandem>
+shu: i agree it's probably an old bug; not sure why we're seeing it now
+
+
+2015-04-30
+[12:00:16.000] <h4writer>
+sigh. 6 failures because of introspection instead of correctness :S. 
+
+[12:27:42.000] <arai>
+perhaps windows 8 x64 spidermonkey shell build uses jit for x86 instead of x64?
+
+[12:28:54.000] <arai>
+My try run for Math.random() inlining fails after applied the patch for x86 https://treeherder.mozilla.org/#/jobs?repo=try&revision=87f7919da0f1&exclusion_profile=false
+
+[12:29:20.000] <arai>
+there was no failure for the patch for x86_64, but now windows 8 x64 also fails
+
+[12:53:21.000] <jandem>
+arai: that's weird, autospider seems to check "$OSTYPE" = "msys" and then "$platform" = "win64"
+
+[12:54:13.000] <jandem>
+arai: in the log i see USE_64BIT=false twice...
+
+[12:55:03.000] <arai>
+that should be USE_64BIT=true, right?
+
+[12:56:17.000] <arai>
+in linux x64 debug cgc build log, first one is false, and second one is true
+
+[12:56:20.000] <arai>
+http://ftp.mozilla.org/pub/mozilla.org/spidermonkey/try-builds/arai_a⊙mc/try-linux64-debug/try_linux64-debug_spidermonkey-compacting-bm75-try1-build287.txt.gz
+
+[12:58:43.000] <arai>
+ah, so there should be one more USE_64BIT in the log, with =true
+
+[12:58:46.000] <arai>
+https://dxr.mozilla.org/mozilla-central/source/js/src/devtools/automation/autospider.sh#107
+
+[12:59:20.000] <arai>
+oh, "+ platform=win64-debug" in the log
+
+[12:59:54.000] <arai>
+so `if [ "$platform" = "win64" ]` doesn't match
+
+[13:04:17.000] <jandem>
+arai: the opt build has =true
+
+[13:05:18.000] <arai>
+something like this will solve https://pastebin.mozilla.org/8831914
+
+[13:05:47.000] <arai>
+ah, I forgot ";;"
+
+[13:07:07.000] <arai>
+or simply comparing with "win64" and "win64-debug"
+
+[13:34:54.000] <arai>
+filed as bug 1160137
+
+[13:55:41.000] <arai>
+and then, it hits "configure(6317) : error C2118: negative subscript" https://treeherder.mozilla.org/#/jobs?repo=try&revision=5021b3857357&exclusion_profile=false
+
+[13:55:55.000] <arai>
+as same as x64 opt
+
+[20:03:36.000] <nbp>
+sstangl: I am going home, feel free to use this patch and even to land it if you need to ;)
+
+[20:04:33.000] <sstangl>
+I just fix the build but leave master alone >_>
+
+[20:04:55.000] <sstangl>
+seems less personally annoying
+
