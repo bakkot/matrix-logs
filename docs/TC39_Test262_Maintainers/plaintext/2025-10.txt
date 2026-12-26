@@ -1,0 +1,246 @@
+2025-10-01
+[15:55:42.584] <ptomato (intermittent availability)>
+1000 distinct cases, but are they all _meaningfully_ distinct?
+
+[15:57:01.620] <ptomato (intermittent availability)>
+I do quite like exhaustively testing large numbers of cases though! (I've been using that exact technique to search for bugs in Temporal implementations.)
+
+[15:57:56.925] <ptomato (intermittent availability)>
+I think snapshot testing (like Jest has) is a good tool for that. if I had time, I'd build a snapshot testing facility for test262
+
+[15:59:24.904] <ptomato (intermittent availability)>
+at least that way, IMO it'd be clearer that the intention isn't for implementations to conform to the results of the snapshots, but instead to investigate when a snapshot fails
+
+[16:00:22.839] <ptomato (intermittent availability)>
+I think that's the risk with a mini-polyfill in test262 - it basically blesses the mini-polyfill as the reference implementation and says to all other implementations, "you must match this implementation bug-for-bug"
+
+[16:01:56.950] <ptomato (intermittent availability)>
+anyway, I'll take another look at that PR and see if I have some suggestions to make it work more like "checking invariant properties of outputs that must hold across multiple inputs"
+
+[16:03:00.388] <bakkot>
+> says to all other implementations, "you must match this implementation bug-for-bug"
+
+I'd argue that snapshot tests do the same thing except that you don't get to see the implementation which generated those snapshots, so it's harder to tell where the mismatch comes from.
+
+[16:03:55.053] <ptomato (intermittent availability)>
+yes, I agree that's a risk as well. I think snapshots could better communicate the intention, though
+
+[16:04:18.176] <bakkot>
+In my experience using both kinds of tests, the reference implementation has been a lot more useful for this kind of thing.
+
+[16:04:44.020] <bakkot>
+In particular, sometimes there is a mismatch, and being able to track down why the implementations diverge is incredibly useful both in the case that my implementation is wrong and in the case that the one in the tests is wrong
+
+[16:05:26.904] <ptomato (intermittent availability)>
+I agree! I have a reference implementation of Temporal and I've found it very useful for writing test262 tests. but I'm not putting that reference implementation into test262
+
+[16:07:17.226] <bakkot>
+I mean, why not?
+
+[16:07:58.116] <bakkot>
+For Temporal I suppose it's just very large but when it's small enough to be practical to check for correctness I don't see a strong reason not to.
+
+[16:09:15.592] <bakkot>
+Obviously it doesn't substitute for having other tests as well, but having some tests of the form "compare a wide variety of cases vs a known-good implementation" is great.
+
+[16:21:29.817] <ljharb>
+there was a ton of pushback about creating test262 in the first place because of the concern it would have reference implementations and be a "blessed" implementation; i think pragmatism has to lose out here (if the alternative is an implementation)
+
+[16:28:56.928] <ptomato (intermittent availability)>
+oh, I'm absolutely not for pragmatism losing out in any way shape or form
+
+[16:33:42.325] <ptomato (intermittent availability)>
+I think it should be possible to restructure that test like I suggested ^ above. maybe testing one invariant property at a time and making it clear what each of those tests is for.
+
+[16:34:08.930] <ptomato (intermittent availability)>
+Richard may also have some suggestions, we discussed this PR at the last maintainers meeting
+
+[16:36:43.493] <bakkot>
+So, the test is currently of the form "for each of these wide variety of cases, all of the following properties should always hold"
+
+[16:37:13.683] <bakkot>
+you would want it to be a bunch of different tests which each repeat all of the setup for the wide variety of cases, and then test one property?
+
+[16:37:28.233] <bakkot>
+that seems worse
+
+[17:16:58.294] <bakkot>
+also it turns out to be somewhat difficult to cleanly separate: e.g. the `strict` option throws when you exhaust the shortest iterator if the iterators are not the same length, so you either need to not pass that option when testing other properties or you need to compute the expected length and catch that error anyway
+
+[17:29:23.704] <bakkot>
+I dunno. I guess, what is the goal of splitting this? As an implementer, the test is fine in its current form (except that it would benefit from having descriptive messages for all the asserts so you know which case failed). When maintaining the tests I personally would find this much easier to maintain than a bunch of duplication across tests, but I'm not a test262 owner. When reviewing, you need to confirm that a.) each of the properties being verified is actually required to hold per spec and b.) the properties are are being verified correctly, which seems like it would be just the same if split up.
+
+[17:31:20.947] <ptomato (intermittent availability)>
+I haven't looked at it since a couple of weeks ago so I'm not sure I have anything more specific to say right now until I have a chance to look at it again
+
+[17:31:21.739] <Richard Gibson>
+I haven't looked at the PR, but am pretty firmly against including a reference implementation. I'm also against duplication, but that can be handled by common setup or a helper for that (given the stateful nature of iterators).
+
+[17:32:34.162] <ptomato (intermittent availability)>
+at a minimum I'd want to make very clear in the assertion messages what the expectation is for implementations, i.e. do not blindly conform to this test
+
+[17:32:35.775] <Richard Gibson>
+testing the *properties* with foreknowledge of what each iterator will produce should not require even a toy implementation, just a mapping of configuration inputs to expected properties
+
+[17:32:40.581] <bakkot>
+I disagree on the reference implementation question but in this case that's not really what's happening. A representative example is, it's computing the expected length of the result iterator based on the lengths of the inputs and the mode:
+
+```
+  var lengths = iterables.map(function(array) {
+    return array.length;
+  });
+
+  var min = Math.min.apply(null, lengths);
+  var max = Math.max.apply(null, lengths);
+
+  // Expected number of iterations.
+  var count;
+  switch (mode) {
+    case "shortest":
+      count = min;
+      break;
+    case "longest":
+      count = max;
+      break;
+    case "strict":
+      count = max;
+      break;
+  }
+```
+
+[17:33:34.814] <bakkot>
+Now, it _could_ hardcode these values for each of the 1000 cases it is testing, but... why? This is both clearer and easier to check.
+
+[17:33:47.507] <Richard Gibson>
+that code looks good to me
+
+[17:34:48.916] <Richard Gibson>
+and given that there probably are multiple files that need it, it should manifest as a helper function
+
+[17:35:29.132] <bakkot>
+As is there is only one file which needs this.
+
+[17:35:55.431] <Richard Gibson>
+then the file is probably covering too much
+
+[17:35:59.431] <bakkot>
+The other tests are mostly asserting on one precise output
+
+[17:36:30.575] <bakkot>
+(or errors)
+
+[17:37:34.569] <bakkot>
+so, again, why do we care about "covering too much" for these kinds of many-inputs many-properties tests? Why is that important?
+
+[17:38:54.124] <bakkot>
+sidebar: what does "helper" mean in this context? a new file in the harness? if we factor out all code which is shared across files into a file in the harness the harness is going to get very big very quickly
+
+[17:38:58.193] <Richard Gibson>
+because test262 can only report one failure per file
+
+[17:40:02.686] <Richard Gibson>
+a file in https://github.com/tc39/test262/tree/main/harness
+
+[17:42:18.408] <bakkot>
+yeah, but we still verify multiple properties at a time all over the place - there's lots of `verifyProperty` calls, rather than one test for enumerability, one test for writability, etc
+
+[17:42:32.800] <bakkot>
+when I'm doing an implementation I don't really care - I will fix the one failure and re-run until the errors go away
+
+[17:43:47.831] <Richard Gibson>
+`verifyProperty` encompasses multiple assertions, but it's testing one logical thing (a property of an object)
+
+[17:44:18.729] <Richard Gibson>
+at minimum, complete testing of `Iterator.zip` and `Iterator.zipKeyed` do not belong in a single file
+
+[17:45:14.273] <bakkot>
+Those are not in the same file, no
+
+[17:45:35.745] <bakkot>
+(but they can't share the `count` code above because the input shapes are different)
+
+[18:14:57.446] <bakkot>
+splitting the one test into two: https://github.com/anba/test262/pull/1
+
+[18:15:13.189] <bakkot>
+I don't think it makes to split it further and frankly I don't think this is really an improvement, but is this what you're looking for?
+
+[22:26:25.957] <Richard Gibson>
+I agree that it's not an improvement, but because it split the wrong way: https://github.com/anba/test262/pull/1#pullrequestreview-3290747626
+
+[22:27:48.504] <bakkot>
+I don't understand how your proposed split would be an improvement in any way over what I have there.
+
+[22:27:50.163] <bakkot>
+Please explain?
+
+[22:38:47.121] <bakkot>
+The reason I did this split is because the request was to have it be "testing one invariant property at a time"
+
+[22:39:01.752] <bakkot>
+whereas it seems like you don't actually want that and instead want to split by mode, even though it means testing many properties within a single test
+
+[22:39:28.141] <bakkot>
+which is fine? but I don't understand how it's better or consistent with the request above
+
+
+2025-10-02
+[00:28:52.479] <Richard Gibson>
+I don't want "one invariant at a time" as an end in itself, I want test file **maintainability** (which has **comprehensibility** as a necessary but not sufficient condition) and **failure clarity**. test/built-ins/Iterator/zip/basic.js is weak on both, while test/built-ins/Iterator/zip/basic-iterator-*.js are good on the former but weak on the latter.
+
+[00:45:40.490] <bakkot>
+I agree that having better messages for the assertions would be valuable, but that's unrelated to how the tests are split and I don't think changing the split changes much about failure clarity
+
+[01:07:27.901] <Richard Gibson>
+it's not unrelated, because as noted there's a limit of one failed assertion per file. So which files fail is itself a relevant signal.
+
+[01:48:56.792] <bakkot>
+I think with an appropriate message there's basically no marginal value in also having high granularity with the file names.
+
+[02:49:45.263] <Richard Gibson>
+I've been told otherwise numerous times
+
+[05:09:46.869] <bakkot>
+Fair enough; I can only speak to my own experience as a consumer
+
+[10:17:42.765] <nicolo-ribaudo>
+I just noticed that test262-harness runs tests with `flags: [module]` both in "default" and "strict" modes
+
+[10:17:49.176] <nicolo-ribaudo>
+Which does not hurt, but also is not very useful
+
+[23:20:41.183] <bakkot>
+updated https://github.com/anba/test262/pull/1 per discussion
+
+[23:22:33.106] <bakkot>
+I'm not sure how best to handle reviews there - if anba doesn't come and merge it to his branch, possibly a maintainer can push it to said branch (if that permission is enabled), or I can open a new PR with both sets of commits
+
+
+2025-10-08
+[07:26:16.888] <ljharb>
+I’ll be about 20ish minutes late to the meeting 
+
+
+2025-10-27
+[16:18:17.333] <nicolo-ribaudo>
+Hey I noticed that I have a PR (https://github.com/tc39/test262/pull/4465) that was approved by ptomato, but it sounded like Richard Gibson also wanted to review it.
+
+Richard Gibson, do you still want to review it? :)
+
+[16:34:46.937] <Richard Gibson>
+yes, I'll take a look
+
+
+2025-10-29
+[15:03:17.704] <ptomato>
+anyone else joining today?
+
+[15:03:56.121] <ptomato>
+Richard Gibson: Ms2ger ljharb 
+
+[15:51:34.407] <ljharb>
+no sorry, at GitHub universe
+
+[19:20:37.068] <ptomato>
+forgot to mention that we are intending to have tests for Intl Era Monthcode (and that work is funded.) I'll add it to the bullet points for the update
+

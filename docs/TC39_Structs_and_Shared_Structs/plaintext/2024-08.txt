@@ -1,0 +1,987 @@
+2024-08-28
+[17:08:41.996] <Mathieu Hofman>
+shu: could you update the TC39 calendar invite for the meeting? Looks like it never got updated when we switched to biweekly
+
+[17:12:28.979] <shu>
+Mathieu Hofman: ah i only switched my personal one? my bad, let me fix it now
+
+
+2024-08-29
+[18:55:28.663] <kriskowal>
+I seem to have bludgeoned the Join button enough times for Matrix to acknowledge my presence.
+
+[18:57:06.457] <nicolo-ribaudo>
+Welcome
+
+[18:58:29.501] <rbuckton>
+kriskowal: I tried to DM you the link I mentioned, but there are two matrix identities for you in the delegates chat and I may have sent them to the wrong one. Here's what I sent, in any case:
+
+For reference, this Gist contains a brief analysis of an earlier proposed handshaking mechanism: https://gist.github.com/rbuckton/08d020fc80da308ad3a1991384d4ff62 
+Alternatively, this other gist details possible mechanisms to grant/deny correlation as well as to support bundlers when correlating by source location: https://gist.github.com/rbuckton/b00ca9660fb888486da07b22e38dd1e9
+
+[18:59:53.523] <kriskowal>
+> <@rbuckton:matrix.org> kriskowal: I tried to DM you the link I mentioned, but there are two matrix identities for you in the delegates chat and I may have sent them to the wrong one. Here's what I sent, in any case:
+> 
+> For reference, this Gist contains a brief analysis of an earlier proposed handshaking mechanism: https://gist.github.com/rbuckton/08d020fc80da308ad3a1991384d4ff62 
+> Alternatively, this other gist details possible mechanisms to grant/deny correlation as well as to support bundlers when correlating by source location: https://gist.github.com/rbuckton/b00ca9660fb888486da07b22e38dd1e9
+
+Yeah, Matrix isn’t good at chat. One cannot simply start up a new Matrix instance with friends and migrate their identity, much less convince Matrix the old one is gone, especially when matrix.org has forgotten its side of the credentials for it.
+
+[19:04:53.579] <kriskowal>
+By a glance, it looks like this design direction hasn’t been considered or was dismissed out-of-hand:
+```
+struct Foo {}
+addEventListener('message', event => {
+  const foo = new Foo(event.data.foo);
+});
+```
+Wherein, `Foo` is an opaque struct definition closing over the vm-specific vagaries of padding, alignment, embedding, dereferencing, &c, `event.data.foo` is an opaque handle on shared memory without behavior, and `new Foo(event.data.foo)` unites the data and behavior.
+
+[19:05:50.783] <kriskowal>
+And, of course `Foo.prototype` captures the behavior side.
+
+[19:09:11.957] <shu>
+what would this union do
+
+[19:09:33.669] <shu>
+one of the primary goal here is to actually share the objects, not just share the payload
+
+[19:10:10.432] <shu>
+this is because application state, by volume, is a lot of pointers. recreating your object graph from payloads per thread means you are not scaling with the number of threads
+
+[19:10:22.050] <shu>
+so any solution that requires creating wrapper objects per-thread is a nonstarter
+
+[19:10:25.905] <kriskowal>
+i’m assuming you mean sharing the backing memory, since the objects are necessarily in different realms
+
+[19:10:50.009] <shu>
+yes, payload and backing memory are interchangeable for what i said
+
+[19:11:06.354] <shu>
+a related question is "why not create object overlays on top of SABs"
+
+[19:11:11.362] <nicolo-ribaudo>
+> <@kriskowal:aelf.land> i’m assuming you mean sharing the backing memory, since the objects are necessarily in different realms
+
+If objects don't capture any realm-specific state, you can actually share the objects 
+
+[19:11:55.117] <kriskowal>
+oh, right, we’re talking about a new primitive.
+
+[19:12:32.722] <nicolo-ribaudo>
+This would be different from SharedArrayBuffer, where there is a per-thread wrapper pointing to the same memory
+
+[19:13:14.543] <shu>
+> <@kriskowal:aelf.land> oh, right, we’re talking about a new primitive.
+
+well, they're objects
+
+[19:13:29.562] <shu>
+but yes, internally you can think of them as new primitives
+
+[19:13:34.464] <shu>
+they're objects with special behavior
+
+[19:13:45.831] <kriskowal>
+alright, so the crux of this is that the _value_ capturing the union of the shared memory and behavior must also be a primitive.
+
+[19:14:11.842] <shu>
+sorry, having trouble parsing that sentence
+
+[19:14:21.525] <kriskowal>
+i now better understand how we arrive at the prototype walk algorithm
+
+[19:15:00.147] <shu>
+there's another alternative that was dismissed, which is actually thread-safe functions
+
+[19:15:04.960] <kriskowal>
+there’s no per-worker object that points to the local prototype and shared data
+
+[19:15:08.604] <shu>
+that is just too much a can of worms, and nobody wants a new callable type
+
+[19:15:16.204] <shu>
+> <@kriskowal:aelf.land> there’s no per-worker object that points to the local prototype and shared data
+
+yeah
+
+[19:15:38.368] <kriskowal>
+this seems cursed
+
+[19:15:54.723] <shu>
+heh, in what way?
+
+[19:16:39.527] <kriskowal>
+i can see why this design direction forces today’s debate about where to put the global state
+
+[19:16:51.946] <shu>
+ah, yeah
+
+[19:17:46.350] <iain>
+For the record, I think it would be good to explore the thread-safe functions option at least a little bit. 
+
+[19:18:02.220] <shu>
+i agree, as long as in parallel
+
+[19:18:24.084] <shu>
+but identity discontinuity makes it _really_ difficult
+
+[19:18:24.604] <kriskowal>
+the Moddable folks would be good to involve in a conversation about thread-safe functions.
+
+[19:19:31.704] <kriskowal>
+XS is a bit unique in its design constraints, but does have thread-safe functions and can sense when a subgraph can be safely captured in ROM.
+
+[19:19:45.410] <iain>
+There are many parts of this proposal that make big changes; I'm not convinced that new callables would be worse than some of the other proposed changes
+
+[19:19:53.941] <iain>
+What do you mean by identity discontinuity?
+
+[19:20:10.026] <shu>
+> <@iain:mozilla.org> There are many parts of this proposal that make big changes; I'm not convinced that new callables would be worse than some of the other proposed changes
+
+i am
+
+[19:20:33.315] <shu>
+i'm gonna need something more specific than "this is already large, therefore it has room for other large changes"
+
+[19:20:40.140] <kriskowal>
+Identity discontinuity is `const source = '{}', eval(source) !== eval(source)`.
+
+[19:21:16.799] <kriskowal>
+Which is not an interesting example, but `const source = 'class Foo { #p }'` is more interesting.
+
+[19:21:45.190] <shu>
+> <@iain:mozilla.org> What do you mean by identity discontinuity?
+
+specifically, i'm talking about how each global has its own set of Math, Object, Function, etc, that have distinct identity
+
+[19:22:19.987] <shu>
+JS functions are closures very deep down, not just the JS user code closed-over stuff
+
+[19:22:32.249] <shu>
+so we'd have to answer the question of what does that mean for thread-safe functions
+
+[19:22:35.632] <shu>
+do they become more dynamically scoped?
+
+[19:24:07.288] <iain>
+Without having thought it through much, I would want to say that they can't capture anything other than global variables, and global variables are always looked up in the local global.
+
+[19:24:57.200] <shu>
+okay, so dynamically scoped to the caller global
+
+[19:25:29.676] <iain>
+Yes. If there were a clean way to distinguish between `shared function foo() { return Math; }` and `var x; shared function foo() { return x; }`, I would also like to prohibit the latter.
+
+[19:26:59.634] <shu>
+is it basically this thing i wrote up a while ago
+
+[19:27:00.158] <shu>
+https://github.com/tc39/proposal-structs/blob/main/CODE-SHARING-IDEAS.md
+
+[19:27:36.042] <iain>
+So that modulo monkey-patching, all the "dynamically scoped" stuff you're closing over is basically the same between realms
+
+[19:27:54.960] <iain>
+That looks like a better thought out version of my vague notion, yes
+
+[19:29:07.184] <shu>
+my conclusion is that i think it's a lot of work and a lot of complexity for the language for not as much gain as you might think
+
+[19:29:29.440] <shu>
+like, people are gonna want to close over state in a thread-local way during computation
+
+[19:29:32.070] <shu>
+and i think that's fine
+
+[19:30:23.964] <kriskowal>
+It it imagined that every get/set of an individual property on a shared struct is implicitly an atomic on that individual field?
+
+[19:30:28.247] <shu>
+and i believe more and more that we actually get more mileage out of letting people use the functions we have today on shared data, but make that ergonomic
+
+[19:30:56.669] <iain>
+My hope is that doing something like this would let us significantly simplify the prototype problem
+
+[19:31:18.874] <shu>
+> <@kriskowal:aelf.land> It it imagined that every get/set of an individual property on a shared struct is implicitly an atomic on that individual field?
+
+yes, Unordered by default. Atomics.load/store and friends are extended to be able to operate on struct fields should you want sequentially consistent atomic access
+
+[19:31:48.421] <shu>
+the guarantee is the same as bare reads/writes on SABs via TypedArrays: if you have races, you can observe any of the written values, but they shall never tear
+
+[19:32:02.773] <shu>
+i.e. you can't observe half of one write composed with half of another write
+
+[19:33:01.239] <kriskowal>
+I gather from the requirements, that it’s imagined that incrementally replacing a `class` with a `shared struct` is a delicate-but-possible performance improving refactor that doesn’t require changes from the consuming code
+
+[19:34:04.200] <kriskowal>
+I’m much more familiar with these shenanigans in other languages. I see that CAS is `Atomics.compareExchange`. Alright.
+
+[19:34:05.793] <shu>
+that's not a hard requirement for me, but is certainly a goal. i believe that's harder requirement for Ron perhaps
+
+[19:34:41.580] <shu>
+i said in the beginning of the call, before you joined, that i can live in a world where we don't solve the correlation problem because on net there's still enough value here for the power apps
+
+[19:35:04.391] <shu>
+but if we can solve the correlation problem, we unlock things like incremental adoption that helps a larger amount of apps
+
+[19:35:09.352] <kriskowal>
+So, you’d personally be satisfied with the data-only subset?
+
+[19:35:22.683] <shu>
+i wouldn't equate "satisfied" with "can live with"
+
+[19:35:27.677] <kriskowal>
+Or rather, on behalf of the economic interests your represent.
+
+[19:35:43.008] <shu>
+by "can live with" as, if it was the only thing holding the rest of the proposal up, i'd drop it
+
+[19:35:59.140] <shu>
+and iterate on it after the initial proposal
+
+[19:37:28.929] <shu>
+speaking only for myself, yes. i still think we'd be doing a disservice to the language for many of the reasons we've gone into with Mark in the past. the most salient of which, i think, is that without ergonomically correlated methods, we're inviting people to use free functions, and it becomes _harder_ to encapsulate
+
+[19:37:46.898] <shu>
+which ron and i think will result in higher likelihood of thread unsafe code being written
+
+[19:42:34.587] <kriskowal>
+So, the cursed fork has tines:
+1. manual union of data and behavior (untenable because it obviates shared memory and reduces to a shared array buffer proxy membrane we can already do)
+2. per-realm registry of prototypes (which requires some mitigation so such prototypes can be safely shared between compartments, maybe pure functions, freezing isn’t enough, but pure could be shared by threads)
+3. dynamic scope and a per-module/evaluator hook to virtualize get-prototype-of (toward addressing compartment isolation—i think it unlikely that it does)
+4. deniable global registry of token->prototype mappings (i can’t speak for Mathieu Hofman’s proposal, which might preserve sub-realm sandboxing, but i’m not convinced)
+
+[19:43:41.908] <shu>
+what's difference between 3 and 4?
+
+[19:44:21.504] <kriskowal>
+An outcome to avoid is order-dependence of evaluations of the same source, or a composition hazard where a system explodes if you evaluate a struct definition twice.
+
+[19:46:27.324] <kriskowal>
+3. Hooking get-prototype-of looks like `new Module(source, {getStructPrototype(source, identifier) {maybeReturnPrototype()}})`
+4. Looks like `new Evaluators({ globalThis: { structRegistry: new StructRegistry() }})` and `struct Foo with structRegistry.something() {}`
+
+[19:47:55.203] <kriskowal>
+In the prototype hook, the “identifier” would necessarily come from the text of the module source.
+
+[19:48:20.918] <shu>
+given that neither of those things exist today i don't really know the proposals well enough to understand
+
+[19:49:50.827] <shu>
+i just wanna do something naive and simple man
+
+[19:49:56.613] <kriskowal>
+I think we’re unlikely to converge on either 3 or 4.
+
+[19:51:06.700] <shu>
+can we pass a nonce to Realm (Worker?) construction that determines which registry they'll use?
+
+[19:51:09.048] <kriskowal>
+shared memory parallelism
+
+[19:51:26.508] <shu>
+like script nonces, these are supposed to be generated afresh per load
+
+[19:51:35.936] <shu>
+but you'd express constraints like, these workers are conceptually in the same package and should share the nonce
+
+[19:51:40.474] <shu>
+and these other workers aren't
+
+[19:52:01.745] <shu>
+and those with the same nonce have the same implicit, ambiently available registry
+
+[19:52:11.090] <shu>
+so by default you don't get any correlation at all
+
+[19:52:40.676] <shu>
+> <@kriskowal:aelf.land> shared memory parallelism
+
+you telling me stores and loads are complicated? :)
+
+[19:52:56.394] <iain>
+Yes
+
+[19:53:15.541] <kriskowal>
+i think it goes without saying that shared structs have very narrow field of applicability. not even “all notions of worker” and certainly “not every postMessage”
+
+[19:55:32.177] <kriskowal>
+clarifying question: is `new Worker()` consistently an OS thread or sometimes an OS process across all browsers? Do we currently have a place to stand to say “this worker must be in another process to mitigate pipeline sidechannels”?
+
+[19:55:36.805] <shu>
+are you inviting me to defend the motivation or...?
+
+[19:56:20.119] <kriskowal>
+No, just clarification, I’m wondering whether this proposal implies other web changes like distinguished Worker constructor signatures.
+
+[19:57:07.980] <kriskowal>
+Did all browsers follow V8’s lead with isolates?
+
+[19:58:49.406] <kriskowal>
+I like that pure functions obviate the correlation and identity discontinuity problems.
+
+[19:58:53.026] <shu>
+so while the HTML spec doesn't define threads vs processes, it follows 262's lead in "agent" and "agent cluster", with the understanding that an agent is a thread, and an agent cluster constitutes an abstract process boundary
+
+[19:59:03.728] <kriskowal>
+And that’s a design direction you can follow from the just-data subset.
+
+[19:59:18.904] <shu>
+i'd rather just not have it for the initial proposal then
+
+[20:00:30.611] <shu>
+> <@kriskowal:aelf.land> No, just clarification, I’m wondering whether this proposal implies other web changes like distinguished Worker constructor signatures.
+
+it doesn't
+
+[20:00:41.448] <iain>
+Doing shared memory GC between threads is already scary enough; I don't think anybody would be especially interested in implementing cross-process GC between different-process worker threads.
+
+[20:01:02.294] <shu>
+there is already the notion of "agent cluster" being the set of agents that can access the same shared memory, which is currently SABs
+
+[20:01:17.341] <kriskowal>
+So, I gather it’s the case that Worker is always agent and there isn’t a mechanism for a process boundary.
+
+[20:01:30.459] <shu>
+there is the notion of an agent cluster, but it is not reified
+
+[20:01:43.599] <shu>
+no, a Worker is an agent
+
+[20:01:51.135] <shu>
+a set of workers + the main page constitutes an agent cluster
+
+[20:01:58.556] <shu>
+because they are in the same cluster, they can pass SABs to each other
+
+[20:02:20.942] <kriskowal>
+alright, so there isn’t a web API for a process boundary.
+
+[20:02:26.968] <shu>
+correct
+
+[20:02:37.994] <kriskowal>
+thanks, that helps my grokery
+
+[20:02:49.840] <shu>
+the decision Chrome took was, roughly, to put each tab into its own individual process
+
+[20:04:05.801] <shu>
+the more important process boundary is between "content" or "renderer" processes that run JS and display web content, and the "browser" process that is much more higly privileged
+
+[20:04:26.318] <shu>
+but as far as user content goes on the web, they all run in renderer processes
+
+[20:09:08.362] <shu>
+> <@kriskowal:aelf.land> alright, so there isn’t a web API for a process boundary.
+
+there is no API access, but you can basically request process boundaries via https://web.dev/articles/why-coop-coep
+
+[20:09:17.484] <kriskowal>
+there’s a very old cartoon about a company that relocates to the north pole so they can hire penguins for cheap labor. my mental model for plugin systems on the web was until this moment that you get to choose whether to endow your plugins with either timers or confine them in a worker so you get a process boundary.
+
+[20:09:38.198] <shu>
+i think you're still misunderstanding. Workers are not a process boundary
+
+[20:09:41.915] <shu>
+Workers are threads
+
+[20:09:50.738] <kriskowal>
+no, i’m following you.
+
+[20:10:09.128] <shu>
+was responding to "confine them in a worker so you get a process boundary"
+
+[20:10:19.361] <kriskowal>
+thank you for correcting my mental landscape :-)
+
+[20:10:39.612] <shu>
+so, since the web security model is built on same-origin
+
+[20:10:41.391] <kriskowal>
+yeah, i’m the MBA who thought there are penguins at the north pole in this metaphor.
+
+[20:11:25.810] <shu>
+there are these headers that let the page say "i want different origins to be isolated (read: process boundary)"
+
+[20:11:38.310] <kriskowal>
+oh, alright, i see i was not wrong, just `new Worker` isn’t sufficient. You need a separate origin and maybe COOP COEP, which I ought to learn more about before I make a web platform.
+
+[20:11:43.314] <shu>
+and if you serve your page with these headers, _then_ we enable shared memory
+
+[20:12:08.908] <kriskowal>
+kk, same page.
+
+[20:12:56.744] <shu>
+this proposal of course follows that policy, not that we have a choice :)
+
+[20:13:07.282] <kriskowal>
+this is coherent.
+
+[20:14:02.553] <kriskowal>
+I assume postMessage that crosses a process boundary would be in a position to throw if you attempted to share a struct.
+
+[20:14:16.459] <shu>
+exactly right, same as for SABs
+
+[20:14:42.494] <rbuckton>
+> <@kriskowal:aelf.land> By a glance, it looks like this design direction hasn’t been considered or was dismissed out-of-hand:
+> ```
+> struct Foo {}
+> addEventListener('message', event => {
+>   const foo = new Foo(event.data.foo);
+> });
+> ```
+> Wherein, `Foo` is an opaque struct definition closing over the vm-specific vagaries of padding, alignment, embedding, dereferencing, &c, `event.data.foo` is an opaque handle on shared memory without behavior, and `new Foo(event.data.foo)` unites the data and behavior.
+
+This is similar to what I do for `@esfx/struct-type`, which is more like the old "typed objects" proposal and uses objects backed by `SharedArrayBuffer`. In the end, this doesn't work unless the objects are typed as you must know the type of everything in the object graph. `new Foo(event.data.foo)` just isn't sufficient on its own.
+
+[20:15:29.101] <kriskowal>
+Right, I assumed `new Foo` would entrain its transitive reachable struct definitions.
+
+[20:15:57.892] <kriskowal>
+In any case, it’s moot because you have a stated position that you don’t want per-agent wrapper objects.
+
+[20:16:21.119] <kriskowal>
+And my proposal was specifically to enable >1 wrapper object per agent.
+
+[20:16:34.359] <kriskowal>
+Such that different compartments might have different prototypes for the same struct.
+
+[20:17:26.551] <kriskowal>
+With that off the table, I can see the appeal of not having to solve sub-realm isolation.
+
+[20:18:07.096] <snek>
+this is what I suggested before but it was dismissed because shared structs may be nested, so it's hard to wrap each layer
+
+[20:18:12.584] <shu>
+let me expand on the stated position: the goal is that the order of the number of wrapper objects should either not grow with the number of threads, or grow very slowly with the number of threads
+
+[20:18:44.971] <shu>
+per-realm prototypes of course already violates "not grow with the number of threads", but it seems okay because O(number of struct types) should be << O(number of struct instances)
+
+[20:18:57.008] <shu>
+sub-realm prototypes is probably also fine, so long as that inequality roughly holds
+
+[20:19:26.202] <kriskowal>
+> <@shuyuguo:matrix.org> sub-realm prototypes is probably also fine, so long as that inequality roughly holds
+
+That’s likely.
+
+[20:19:35.607] <rbuckton>
+> <@kriskowal:aelf.land> I gather from the requirements, that it’s imagined that incrementally replacing a `class` with a `shared struct` is a delicate-but-possible performance improving refactor that doesn’t require changes from the consuming code
+
+delicate-but-possible sounds like an apt description. For something like TypeScript, our AST nodes are *essentially* immutable (though only enforced via design-time checking, not at runtime), so it is very feasible that we could convert our AST nodes to be shared structs, so long as we can attach behavior. That would allow us to efficiently parallelize parse and emit without the need to duplicate the entire AST in memory for each thread, while still enabling our customers to use our language service API to produce and consume these nodes.
+
+[20:20:26.470] <shu>
+cause you buy into the pain of shared memory for two reasons, right: one is CPU time, one is to actually share memory and save memory than duplicating per-thread. so our solution can't preclude the second reason
+
+[20:20:43.818] <rbuckton>
+In the long term, it would be better to have the nodes be *actually* immutable, but that would require either shared private fields or some operation to atomically freeze a shared struct instance.
+
+[20:21:10.367] <shu>
+yeah, if we think of structs as "declarative sealing", we should also have "declarative freezing"
+
+[20:21:15.678] <shu>
+though i don't want to bite off that now
+
+[20:22:21.426] <kriskowal>
+I really like the design direction where you start with data and work your way out to thread-safe shared behavior too.
+
+[20:22:37.848] <kriskowal>
+It would be limiting, but also enabling.
+
+[20:22:52.916] <kriskowal>
+You wouldn’t even need to replicate the prototypes.
+
+[20:23:02.070] <shu>
+in a different life, without this being demand-driven, i would love to agree
+
+[20:23:45.509] <shu>
+demand-driven meaning we started from actual partners wanting more performance and expressivity out of the web platform
+
+[20:25:32.589] <shu>
+> <@kriskowal:aelf.land> I really like the design direction where you start with data and work your way out to thread-safe shared behavior too.
+
+i want to reiterate we _started that way_
+
+[20:25:38.246] <shu>
+we all wanted to go that way, for the same reasons
+
+[20:25:55.550] <shu>
+but we're here now because of experience
+
+[20:26:17.371] <rbuckton>
+One direction I'd suggested for shared functions was to entertain the notion of a single frozen shared realm that all shared things live in, but then shared structs cannot close over or use anything in the current realm, only other shared things, but that's a lot to bite off and wasn't well received.
+
+[20:26:18.752] <kriskowal>
+Yeah, please pardon me for replaying a great deal of history to catch up. It was my hope not to get drawn in :-)
+
+[20:28:22.062] <shu>
+bbl, will catch up after labor day
+
+[20:28:31.773] <kriskowal>
+Down the pure behavior road is also the possibility of JIT to shader.
+
+[20:28:51.476] <rbuckton>
+Data-only shared structs would be fine for green field projects, but for something like TypeScript we'd essentially need to create a wrapper/proxy layer over a shared AST that we would have to rehydrate in every thread, which eats up all of the memory/performance gains you would hope to gain.
+
+[20:29:19.044] <iain>
+Without making the claim that this is actually taking place: in the abstract, I think it would be unfortunate if we locked in a suboptimal design for shared behaviour out of an urge to have something that we can ship sooner. Specifically: if we think we could eventually work out a design for thread-safe shared behaviour, and it would be more performant than the current thread-local prototype approach, then it would be better not to lock ourselves into a local maximum.
+
+[20:29:21.308] <kriskowal>
+But I digress, it seems that the remaining options both involve more elaborate mitigations for sub-realm confinement and I’ll have to be here to help evaluate those options.
+
+[20:30:49.999] <shu>
+> <@iain:mozilla.org> Without making the claim that this is actually taking place: in the abstract, I think it would be unfortunate if we locked in a suboptimal design for shared behaviour out of an urge to have something that we can ship sooner. Specifically: if we think we could eventually work out a design for thread-safe shared behaviour, and it would be more performant than the current thread-local prototype approach, then it would be better not to lock ourselves into a local maximum.
+
+"sooner" here means like in the next N years
+
+[20:31:05.159] <shu>
+i think it's the right choice to have something that can ship in fewer years than a decade...?
+
+[20:31:20.544] <shu>
+like we're not talking about rushing out something next week vs next quarter
+
+[20:32:02.447] <rbuckton>
+I have considered approaches to eventually layer on actual shared functions in the future, at least from the syntax/DX side of things.
+
+[20:34:20.678] <iain>
+I mean, I think we could ship data-only in N-K years for some positive K
+
+[20:35:23.028] <kriskowal>
+> <@shuyuguo:matrix.org> i think it's the right choice to have something that can ship in fewer years than a decade...?
+
+ESM enters the chat
+
+[20:36:05.912] <iain>
+But my point is not that we should ship data-only, it's that in the time it takes to actually implement that part, I hope that we have thoroughly examined the design tradeoffs of thread-safe functions
+
+[20:36:27.533] <kriskowal>
+(I remain salty about proposing a `Module` constructor 14 years ago)
+
+[20:36:40.010] <rbuckton>
+The biggest problem I see with that is that the big applications that are requesting this feature are also requesting behavior, so they're going to have to wait K. If we can find a solution that lets us gradually get to actual shared functions later while still having behavior now, that's preferrable.
+
+[20:36:40.462] <iain>
+The ability to avoid shared prototypes and thread-local hashtables seems like a win
+
+[20:38:29.790] <iain>
+Shu said above that it's less of a win than you might think
+
+[20:38:35.204] <rbuckton>
+> <@iain:mozilla.org> The ability to avoid shared prototypes and thread-local hashtables seems like a win
+
+We can't avoid thread-local hashtables if we want to put shared structs in weak maps, which we *would* need to do if we need to create proxies to emulate the ability to attach behavior. That doesn't go away.
+
+[20:39:11.220] <shu>
+> <@kriskowal:aelf.land> ESM enters the chat
+
+now you also know what i think about ESMs, at least natively
+
+[20:39:51.647] <kriskowal>
+> <@shuyuguo:matrix.org> now you also know what i think about ESMs, at least natively
+
+it didn’t have to be this way
+
+[20:41:34.664] <iain>
+> <@rbuckton:matrix.org> We can't avoid thread-local hashtables if we want to put shared structs in weak maps, which we *would* need to do if we need to create proxies to emulate the ability to attach behavior. That doesn't go away.
+
+Shared structs in weakmaps effectively requires full stop-the-world cross-worker GC. If you want to include that in the MVP, you are adding an extra K to the N years.
+
+[20:43:16.738] <iain>
+The proposal very nearly avoids the need to support shared->local edges. The incremental cost of having to overhaul GC is significantly larger than the incremental benefits for the few use cases.
+
+[20:43:49.758] <iain>
+Roughly speaking, I think you can either have shared structs without weakmaps in N years and then weakmap support K years later, or you can wait N+K years for the whole thing.
+
+[20:44:50.639] <iain>
+I would like to find a point in design space that maximizes the value to users while minimizing the implementation time necessary to ship it to them
+
+[20:45:31.603] <shu>
+have you had time to noodle on "collect main thread cycles only, let the rest leak"?
+
+[20:45:35.720] <shu>
+v8 is banking on that basically
+
+[20:45:39.136] <rbuckton>
+> <@iain:mozilla.org> Shared structs in weakmaps effectively requires full stop-the-world cross-worker GC. If you want to include that in the MVP, you are adding an extra K to the N years.
+
+I don't think its avoidable, although it was the line that the V8 dev trial stopped at. If we don't have the ability to put shared struct instances in weak maps, then they will just end up in maps and leaking.
+
+[20:46:17.704] <shu>
+yeah iain, the counterfactual is literally that _more things will leak_
+
+[20:47:14.500] <shu>
+i don't really see what the benefit of it is. sure, you and i can say "well, technically, the engine is doing exactly the right thing here" but... why would the users care about who's the blame for the leaks?
+
+[20:47:57.333] <iain>
+If the code is guaranteed to leak, then they will hopefully not write that code
+
+[20:48:06.540] <shu>
+no that is literally not true
+
+[20:48:18.843] <iain>
+And yeah, there will be some cases where that is difficult and there will be pressure on us to do something better
+
+[20:48:24.258] <shu>
+i have explicitly asked, what are you (tools, apps) going to do if there's no weakmap support
+
+[20:48:27.802] <shu>
+the answer is always "we will use maps"
+
+[20:48:40.341] <iain>
+I'm not saying that collecting cross-thread cycles is objectively bad
+
+[20:48:42.682] <shu>
+this is not going off a hunch here
+
+[20:49:15.851] <shu>
+no, you're saying it'll take too long and difficult to build
+
+[20:50:18.992] <shu>
+> <@iain:mozilla.org> And yeah, there will be some cases where that is difficult and there will be pressure on us to do something better
+
+you know what the "better" thing is other than always leaking? it's manual memory management
+
+[20:50:20.378] <iain>
+I'm saying that I think there is value in shipping the easy part first, and warning people using the power-user feature that they have to be careful about memory leaks
+
+[20:50:52.041] <shu>
+man i don't know why i'm not getting across
+
+[20:50:56.446] <shu>
+this isn't about "you have to be more careful"
+
+[20:51:06.308] <iain>
+I understand what you're saying
+
+[20:51:08.964] <shu>
+this is about making the choice "leak forever or use free()"
+
+[20:51:14.230] <shu>
+what is "more careful"?
+
+[20:52:29.963] <iain>
+What are the cases in which you have to be putting these in a map?
+
+[20:52:52.813] <iain>
+Like, it is clearly not the case that every possible usage of shared structs relies on local weakmaps
+
+[20:53:12.710] <shu>
+no, it isn't, but to associate thread local data you need it
+
+[20:53:19.118] <shu>
+and that's a pretty common thing to do
+
+[20:55:27.003] <shu>
+spreadsheet model, suppose naively that each cell is a struct. the model is shared. there's some main-thread local stuff that's associated with the cell (event handlers, dom nodes, whatever)
+
+[20:55:39.450] <rbuckton>
+> <@iain:mozilla.org> What are the cases in which you have to be putting these in a map?
+
+If we go with the "ship the easy part" and only do data only, then to use them in TypeScript I need to wrap every shared struct based AST node with a regular JS object. I don't want two different JS objects in one thread to point to the same backing struct, so I need to disambiguate them. We also create and throw away and reuse nodes frequently during transformation, and heavily rely on reference identity during tree transformations. So we will use `WeakMap` if we can, or `Map` if we can't. there's no way around it if we want to incrementally adopt, and a full rewrite just isn't plausible.
+
+[20:57:36.967] <iain>
+I'm looking at [this V8 design doc](https://docs.google.com/document/d/1GoIWdfsKuKb0PS3gSF8b1U0RoHs5ALPzXAMx-QPHHNg/edit#heading=h.g227de93gbi) discussing shared-to-unshared references
+
+[20:58:30.265] <rbuckton>
+Also, while our AST nodes are essentially immutable, we do need to conditionally attach additional information to them, such as symbol and type information, source map information, etc. Generally these mappings only live as long as a given `TypeChecker` does, but we also incrementally parse and reuse entire subtrees of an AST if possible, so some information may need to live longer.
+
+[20:59:14.551] <iain>
+And the options appear to be "leak some stuff" and "here's a speculative idea with 'non-negligible complexity' that we think should probably work"
+
+[21:01:16.584] <iain>
+Er, and "make the entire heap global"
+
+[21:03:34.644] <iain>
+The distributed global heap idea seems like the most promising idea in the long run
+
+[21:04:29.035] <iain>
+But that's the one with non-negligible complexity
+
+[21:05:00.958] <shu>
+we're going to prototype this and try it with our partners
+
+[21:05:15.278] <shu>
+there's no request for you to agree and commit to something right now for either the JS proposal nor the Wasm proposal
+
+[21:05:42.375] <shu>
+the skepticism is warranted, that's why we're actually going to build something...
+
+[21:06:17.457] <shu>
+what i disagree with is all the arguing against having V8 try it, and for "have userspace leak everything"
+
+[21:08:57.821] <iain>
+I think that there are significant webcompat concerns in cases where engines systematically disagree on whether particular operations leak
+
+[21:09:29.127] <shu>
+i... did not say we're going to build it and ship it
+
+[21:09:41.475] <shu>
+i said we are going to prototype this and try it out with our partners
+
+[21:10:04.591] <shu>
+like, OTs, or dev trials
+
+[21:10:22.234] <shu>
+> <@iain:mozilla.org> I think that there are significant webcompat concerns in cases where engines systematically disagree on whether particular operations leak
+
+but also i mean, you don't think that's true today?
+
+[21:11:00.629] <iain>
+It would be if such disagreements existed
+
+[21:11:07.563] <shu>
+they... do?
+
+[21:11:14.398] <iain>
+On this scale?
+
+[21:11:16.906] <shu>
+like webkit does not have a cycle collector afaiu
+
+[21:11:26.173] <shu>
+they have some insane 'object group' thing afaiu
+
+[21:11:29.955] <iain>
+Wat
+
+[21:11:50.749] <shu>
+well, i'd love to be corrected. you all have a cycle collector for DOM nodes, blink has Oilpan
+
+[21:11:54.008] <shu>
+WK has... ad-hoc stuff
+
+[21:12:00.615] <iain>
+Huh. TIL
+
+[21:12:05.061] <shu>
+but the common cases are handled
+
+[21:12:12.077] <shu>
+that seems pretty analogous to me
+
+[21:13:07.793] <shu>
+the thesis is: main thread cycles are the common ones, and those are handleable. so if that's what the OT shows on both counts, then great. if it isn't, then our thesis was wrong and we need to start over
+
+[21:14:56.559] <iain>
+Basically: I think SM would be willing to ship a version of shared structs with no shared-to-local edges if they were left out of the proposal, and then add them in later. If shared-to-local edges are part of the MVP, then we are unlikely to ship until we have reached rough memory-leak-parity with V8.
+
+[21:15:27.683] <iain>
+I think that the former scenario provides value for users sooner.
+
+[21:16:37.276] <shu>
+the decision here must be made in unison with shared wasmgc
+
+[21:16:54.198] <shu>
+either js shared structs and wasmgc shared structs are both usable as weakmap keys or neither are, in the MVP
+
+[21:17:15.819] <shu>
+given where staffing is right now i imagine shared wasmgc to be the proposal that makes the decision first
+
+[21:18:12.149] <shu>
+who's the gc lead? jonco?
+
+[21:18:50.214] <iain>
+jonco is the GC lead. Ryan Hunt is the wasm lead. The position I'm taking here is based on talking it over with Ryan. jonco would prefer if we didn't have to do any of this.
+
+[22:54:34.579] <shu>
+iain: it may be helpful for us to chat, both the JS and the Wasm side together
+
+[22:54:40.247] <shu>
+parallel convos have been happening
+
+[22:55:47.180] <iain>
+Awkwardly Ryan just went on parental leave this week, and I will be going on leave myself any day now.
+
+[22:56:12.709] <shu>
+ah, well, in no world is computers more important than children
+
+[22:57:49.893] <iain>
+I think we should both be back by early November
+
+[22:58:29.339] <iain>
+So if you ping us then, we will *probably* still remember some of this
+
+[23:00:35.046] <shu>
+well, others on the team are still around, i assume
+
+[23:01:26.188] <shu>
+anyway, process-wise, do you agree that this is a decision to be made during stage 2 (i.e. entry into stage 3)? which certainly won't come before November
+
+[23:01:51.661] <shu>
+i doubt it'll even be baked enough for stage 3 november next year but we'll see...
+
+[23:19:18.461] <iain>
+I agree that the decision that we are going to do shared structs at all (eg stage 1 to stage 2) comes before pinning down the details of exactly which parts we think belong in the MVP (stage 2 to stage 3).
+
+
+2024-08-30
+[06:51:33.961] <Mathieu Hofman>
+> <@iain:mozilla.org> The proposal very nearly avoids the need to support shared->local edges. The incremental cost of having to overhaul GC is significantly larger than the incremental benefits for the few use cases.
+
+Well there is the other problem that currently all JS objects are usable as WeakMap keys, and that some libraries rely on that to hold true, possibly some that never attempt to access the fields of the object. If we're talking about shared structs being a drop-in replacement for class instances in some cases, I'd argue we need to uphold that current property of the language.
+
+[15:55:19.768] <iain>
+I think everybody agrees that in the long run it would be good to have shared structs that can be used as weakmap keys. My argument is that in terms of the actual implementation effort, supporting shared-to-local edges (which is required to implement weakmaps that don't leak) is a major implementation challenge (like, 1/3 to 1/2 of the overall proposal?). The new capabilities that it unlocks are relatively small (compared to the overall proposal). So the question is whether it is better to ship a complete version of shared structs in N years, or a more restricted version in N/2 years followed by a complete version N/2 years later.
+
+[15:59:05.195] <iain>
+I also expect that getting implementation feedback from more than one engine before locking in the final proposal will lead to a better end result.
+
+[16:22:43.555] <littledan>
+Didn't V8 also initially consider banning shared to local edges? Do we know more about what led V8 to change their minds?
+
+[16:28:03.086] <iain>
+Sometimes you want to associate some necessarily local data (eg an event handler, a DOM node) with a shared struct.
+
+[16:29:10.069] <littledan>
+are you saying, we could support those edges, just not for WeakMaps?
+
+[16:33:55.588] <iain>
+V8 isn't proposing unrestricted shared to local edges. But putting shared structs in weak maps ends up in a similar situation with respect to cycles through the shared space.
+
+[16:35:26.950] <iain>
+Eg if you have two shared structs and two workers, and each worker has a weakmap with one shared struct as a key and the other as the corresponding value, then how do you collect that?
+
+[16:38:58.442] <iain>
+The "no shared to local edges" principle, if robustly enforced, means that you can do local collections without having to coordinate with anybody else. Once you break it, then you can have cycles that (as far as anybody can tell) require you to stop the world occasionally to avoid leaking memory.
+
+[16:40:01.941] <littledan>
+oh I see. Yeah, if we want to restrict those edges, then restricting weakmap keys is part of it. Seems reasonable
+
+[18:16:30.404] <ljharb>
+having an object that you can't store in a weakmap seems like a nonstarter tho
+
+[18:20:07.939] <iain>
+Shared structs are going to be weird in all sorts of ways. Why is this specific restriction a non-starter (compared to, say, not being able to store references to local objects)?
+
+[18:24:02.085] <iain>
+I reiterate that from an implementation perspective this is genuinely a major additional effort to implement well, on the rough order of magnitude as the rest of the proposal put together.
+
+[18:25:39.151] <iain>
+(It can be implemented badly with less effort, but there are significant web-compat concerns there.)
+
+[18:28:04.046] <Mathieu Hofman>
+I there a middle ground where collecting non cyclic shared->local edges created by weakmaps would not cause significantly more implementation work? I think it's totally acceptable for some non common cases to leak at first
+
+[18:29:37.707] <Mathieu Hofman>
+The concern with not being able to blindly put a `typeof foo === 'object' && foo !== null` in a WeakMap is a compat concern when an app gradually adopts shared structs
+
+[18:32:54.612] <iain>
+I think that roughly works out to be "WeakMap as a way to implement main-thread TBS" in the V8 design doc [here](https://docs.google.com/document/d/1GoIWdfsKuKb0PS3gSF8b1U0RoHs5ALPzXAMx-QPHHNg/edit#heading=h.pbq4b3s54rlj). I would have to double-check with our GC experts, but I think that's less effort. My concern there is webcompat: if one browser implements that, and another browser implements full cycle collection, then you're going to have websites that leak in one browser but not the other.
+
+[18:33:44.757] <iain>
+So in practice there's no difference between that middle ground and the full requirement.
+
+[18:34:54.513] <iain>
+I acknowledge that this makes incremental adoption harder.
+
+[18:35:41.796] <iain>
+I am not convinced that it makes incremental adoption so much harder that it outweighs the benefit of being able to ship something sooner.
+
+[18:36:43.050] <iain>
+To be clear, I'm also not convinced of the converse! I just want to make sure that we're all clear on the decision we're making.
+
+[19:04:10.964] <ljharb>
+> <@iain:mozilla.org> Shared structs are going to be weird in all sorts of ways. Why is this specific restriction a non-starter (compared to, say, not being able to store references to local objects)?
+
+a new thing accepting a subset of values is fine. an existing thing suddenly changing its current invariants (all objects can be weakly held) is not. this would apply to weakmap, weakset, weakref, and finalizationregistry - that's a lot of things to have changed invariants.
+
+if browsers were OK with a `isWeakable` predicate - proposed for precisely this problem when non-global symbols became allowed - then it'd have been OK to change, but sans that predicate, it's not
+
+[19:08:54.133] <snek>
+`let isWeakable = (o) => try { new WeakMap([o, 1]); return true; } catch { return false; }`
+
+[19:12:18.615] <ljharb>
+indeed, that'd be a polyfill for it :-) but unless it's built in, the ecosystem won't use it, and there'll be tons of checks like `Object(o) === o` or `o && typeof o === 'object'` that naively check for a subset of weakable values, that will break if a non-weakable object suddenly gets passed into something
+
+[19:56:23.471] <rbuckton>
+I'm still very concerned that shipping shared structs "fast" by dropping agent/realm-local prototypes and not supporting WeakMap is going to significantly hamper adoption for the teams actually requesting this feature. If I don't have the ability to define behavior on the prototype, then I would need to create a membrane over shared data to be able to incrementally adopt. If I can't put the shared structs in a WeakMap to ensure I only ever produce a single proxy for a given shared struct, then I have to put them in a Map. If I put them in a Map, they will leak. If I don't want them to leak, I need to force all of my API consumers to perform manual memory management, which would be a brand new requirement for *all* API consumers, so we probably just end up leaking memory. That is not a great outcome.
+
+[19:58:27.630] <rbuckton>
+I would be happy with a scenario where A) we get agent-local prototypes, but B) we can't have shared structs as WeakMap keys, since for (A) those prototypes would probably never be collected anyways since they will be retained by the shared struct constructors and the module graph.
+
+[21:19:56.677] <rbuckton>
+Actually, having prototypes but not WeakMap support is still a problem. Since prototypes would give us behavior, we wouldn't need a membrane for Nodes, but we still need one for `NodeArray`. A TypeScript `NodeArray` is essentially an `Array` with extra `pos`/`end` properties attached. Unfortunately, the `SharedArray` type introduced in the shared structs dev trial doesn't allow for additional (non-indexed) properties. The only way to handle that transparently/incrementally would still be via a `Proxy`, which means we still have a potential memory leak if we don't have WeakMap.
+
+[21:24:17.160] <rbuckton>
+If we have prototypes and WeakMaps, something like `SourceFile` could have a `statements` getter that could return a `Proxy` for a struct like
+
+```js
+shared struct NodeArrayData {
+  pos; // number
+  end; // number
+  items; // SharedArray<Node>
+}
+```
+
+where the proxy emulates `NodeArray` and redirects numeric indexed access to `items`. The performance would be abysmal though.
+
+[21:26:03.619] <rbuckton>
+I experimented with just creating a shared struct with properties like `{ length; "0"; "1"; }`, but the dev trial had major perf issues with struct fields whose names were integer indexes.
+
+[21:40:05.663] <rbuckton>
+If a `SharedArray` were essentially like a `shared struct`, maybe we could leverage subclassing somehow?
+
+```js
+shared struct NodeArray extends SharedArray {
+  pos = -1;
+  end = -1;
+  constructor(length) {
+    super(length);
+  }
+}
+```
+
+
+[21:41:30.668] <rbuckton>
+If we can get that to work, then my need for WeakMap support drops significantly so long as we have prototypes.
+
+[21:56:38.074] <rbuckton>
+Assuming shared structs act like primitives, such that their protoypes are looked up, then those prototypes would need to be retained indefinitely even if the shared struct never leaves the agent since it won't, itself, retain a reference to the prototype.
+
+[22:03:03.351] <rbuckton>
+Which means whatever correlation scheme we use doesn't necessarily need to maintain a shared to local edge anyways. If shared structs are top-level only, their prototypes would be retained by their constructors, which would be retained by the module, which is in turn retained for the lifetime of the program.
+
+
+2024-08-31
+[00:26:25.864] <Mathieu Hofman>
+You can't refactor to use the following shape?
+```
+shared struct NodeArray {
+  pos = -1;
+  end = -1;
+  array;
+  constructor(length) { this.array = new SharedArray(length); }
+}
+```
+
+[01:16:01.944] <rbuckton>
+Preferably, no. That would be a _major_ breaking API change so it is certainly not "incremental"
+
+[01:18:39.531] <rbuckton>
+There is just far too much tooling that utilizes the TS language service API that would be broken by that change and need to be updated. That's a lot of churn we'd like to avoid and would be a major adoption blocker for us.
+
+[01:21:39.763] <Mathieu Hofman>
+Ah yeah that makes sense. Making `SharedArray` extensible makes sense. At the end of the day, it seems like a "normal" shared struct, just with integer properties defined at construction, and a currently inexplicable non-writable length property
+
+[01:22:05.190] <rbuckton>
+`Proxy+WeakMap` isn't a great solution, but it would allow us to incrementally adopt. LS API features would go through the proxy and be slower.
+
+[01:28:34.331] <rbuckton>
+> just with integer properties defined at construction
+
+I've often wished JS had actual numeric indexers rather than exotic array objects.
+

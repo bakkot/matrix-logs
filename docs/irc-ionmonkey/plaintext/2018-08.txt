@@ -1,0 +1,2904 @@
+2018-08-01
+[02:31:08.000] <arai>
+what's the reason why Ion supports only JSOP_IFEQ for if-then ?  https://searchfox.org/mozilla-central/rev/196560b95f191b48ff7cba7c2ba9237bba6b5b6a/js/src/jit/IonControlFlow.cpp#313-316
+
+[02:31:21.000] <arai>
+just because we don't have IFNE case?
+
+[02:32:22.000] <arai>
+in some case we emit JSOP_NOT+JSOP_IFEQ sequence
+
+[06:34:27.000] <sewardj>
+lth: around?
+
+[06:34:39.000] <lth>
+am now
+
+[06:35:24.000] <sewardj>
+lth: yesterday we were discussing a scheme, for checking data segment indices in code
+
+[06:35:55.000] <lth>
+yes
+
+[06:36:06.000] <sewardj>
+lth: in which (IIUC) we track the highest-seen-value in ModuleEnvironment and then check it in wasm::DecodeModuleTail.  Yes?
+
+[06:36:59.000] <lth>
+yes
+
+[06:37:07.000] <sewardj>
+Anyway, I implemented that.  And it works (viz, finds out-of-range data seg indices) for validation
+
+[06:37:13.000] <lth>
+ah ok!
+
+[06:37:27.000] <sewardj>
+but for compilation, it doesn't work unless I force single-threadedness (--no-threads)
+
+[06:37:56.000] <sewardj>
+It appears that the generated code can get run before DecodeModuleTail is called (and performs the check)
+
+[06:38:20.000] <sewardj>
+lth: Is that expected?  + Did I misunderstand your proposal?
+
+[06:38:54.000] <lth>
+sewardj: you did not misunderstand
+
+[06:39:23.000] <lth>
+sewardj: it is possibly true that tier-2 code can run before all of it is compiled though i frankly doubt that
+
+[06:39:47.000] <sewardj>
+lth: this happens both with --no-wasm-ion and --no-wasm-baseline
+
+[06:40:00.000] <lth>
+sewardj: do you have a test case i can look at?
+
+[06:40:24.000] <sewardj>
+lth: e-yeah, but you'd have to install the big stack of patches I have in order to make it runnable
+
+[06:40:28.000] <lth>
+uh
+
+[06:40:40.000] <lth>
+hm
+
+[06:40:52.000] <lth>
+well send it anyway
+
+[06:42:06.000] <sewardj>
+lth: https://pastebin.mozilla.org/9090847.  In particular line 197 
+
+[06:45:23.000] <lth>
+sewardj: i am pretty much 100% convinced generated code cannot run before DecodeModuleTail is run, so something else must be going on
+
+[06:45:45.000] <lth>
+sewardj: before DecodeModuleTail is run we don't even have a module, much less an instance
+
+[06:46:28.000] <lth>
+sewardj: having to force single-threadedness indicates some bug in how the max count is maintained
+
+[06:46:37.000] <lth>
+sewardj: presumably this is some CAS loop on an atomic, yes?
+
+[06:47:40.000] <sewardj>
+lth: hmm, interesting.  It is intended to be, well, at least atomic (maybe not a CAS loop).  But I didn't bother with that yet because I wanted to test whether it works with compilation first :-/
+
+[06:47:44.000] <sewardj>
+So it's a race (sorry)
+
+[06:47:45.000] <sewardj>
+Duh
+
+[06:47:48.000] <sewardj>
+/me tries to fix
+
+[06:59:31.000] <sewardj>
+lth: hmm, no.  Properly sequentialising the max-count update doesn't fix it.
+
+[06:59:34.000] <sewardj>
+/me investigates
+
+[08:19:15.000] <sewardj>
+lth: I notice that, in wasm::CompileBuffer, there is a call to DecodeModuleTail, but after that there's a call to ModuleGenerator::finishModule
+
+[08:19:36.000] <lth>
+yes
+
+[08:19:37.000] <sewardj>
+lth: and it's only via finishModule that we get to a loop that waits for all outstanding tasks to finish
+
+[08:19:42.000] <lth>
+aaaaah
+
+[08:19:58.000] <sewardj>
+finishModule -> finish -> while (outstanding_ > 0) ...
+
+[08:19:59.000] <lth>
+well
+
+[08:20:29.000] <sewardj>
+and similarly for wasm::CompileTier2
+
+[08:20:32.000] <lth>
+not having looked at DecodeModuleTail, I guess we could just consume data there and then later, in finishModule, do the checking for the minimum number
+
+[08:21:03.000] <lth>
+it's nice if we can consume data from the wire in parallel with the compilation
+
+[08:21:27.000] <sewardj>
+what do you mean by "consume data" ?
+
+[08:21:44.000] <lth>
+DecodeModuleTail may be invoked repeatedly during streaming compilation, i believe
+
+[08:21:46.000] <sewardj>
+My impression is that the check needs to be moved into ModuleGenerator::finish
+
+[08:22:03.000] <sewardj>
+after this wait-for-all-tasks loop
+
+[08:22:24.000] <lth>
+right
+
+[08:22:43.000] <sewardj>
+since ModuleGenerator has access to the ModuleEnviroment, this should be easy.
+
+[08:22:52.000] <sewardj>
+(famous last words)
+
+[08:25:11.000] <lth>
+sewardj: you have to be careful about how you report errors
+
+[08:25:23.000] <lth>
+sewardj: the Decode functions uses the fail() function on the Decoder
+
+[08:25:29.000] <lth>
+sewardj: but finishModule does not have a Decoder
+
+[08:25:46.000] <lth>
+sewardj: so you need to somehow achieve the same effect
+
+[08:40:06.000] <sewardj>
+lth: yes.  Am looking at that now.
+
+[08:40:30.000] <sewardj>
+lth: it's awkward because finishModule/finish are not set up to report errors (only OOM)
+
+[08:40:57.000] <sewardj>
+At least, putting the check there with a simple fprintf, confirms that it's the right place
+
+[08:42:04.000] <lth>
+i guess you can split finish() by factoring out the wait-for loop and call the function that contains that from each function that calls finish()
+
+[08:42:25.000] <lth>
+and then those functions might have the necessary context for checking the segment count before you call finish
+
+[08:42:33.000] <lth>
+but happy to look at any solution you come up with
+
+[08:43:03.000] <sewardj>
+lth: ok.  I think it's reduced to a plumbing problem, at least, now
+
+[08:43:12.000] <lth>
+/me nods
+
+[08:43:36.000] <sewardj>
+"klempnerei"
+
+[08:44:33.000] <lth>
+heh
+
+[08:47:31.000] <sewardj>
+/me timewastingly dentist again, l8r
+
+[10:13:53.000] <bbouvier>
+i just tried to use .unwrap() on a mozilla::Maybe, AMA
+
+[13:58:10.000] <nbp>
+JIT meeting in 2 minutes
+
+[14:33:42.000] <bbouvier>
+is there a way to ask the regalloc to use a stack slot?
+
+[14:33:47.000] <bbouvier>
+with a predefined offset?
+
+[14:41:13.000] <bbouvier>
+nbp, jandem ^
+
+[14:41:37.000] <bbouvier>
+also, what do i need to know to make sure a rooted thing stays alive during and after a JIT code compilation? (a pointer used in jit code)
+
+[14:41:46.000] <bbouvier>
+tcampbell, mgaudet too ^ :)
+
+[14:44:40.000] <tcampbell>
+bbouvier: I believe LAllocations can be pinned to a stack slot
+
+[14:45:41.000] <tcampbell>
+LStackSlot
+
+[14:45:53.000] <tcampbell>
+not sure how we best create them
+
+[14:46:28.000] <bbouvier>
+ha thanks, looking
+
+[14:46:39.000] <nbp>
+bbouvier: I think we have adhoc way of reserving slot at the beginning of the frame, not sure except for LStackSlot
+
+[14:46:46.000] <bbouvier>
+huh, it seems only the register allocator will create the LStackSlot
+
+[14:47:16.000] <nbp>
+bbouvier: look how the Lowering of a call are made.
+
+[14:47:17.000] <tcampbell>
+well, if you generate an LStackSlot in the LIR, the regalloc shouldn't try to replace it?
+
+[14:48:06.000] <nbp>
+bbouvier: https://searchfox.org/mozilla-central/source/js/src/jit/Lowering.cpp#432
+
+[14:49:20.000] <nbp>
+bbouvier: seems to be a CodeGenerator thing, and not a register allocator https://searchfox.org/mozilla-central/source/js/src/jit/CodeGenerator.cpp#3308
+
+[14:50:11.000] <bbouvier>
+huh, this seems to assume that arguments are Values, which won't apply in my case (we want unboxed things to call from the jit into wasm)
+
+[15:38:19.000] <bbouvier>
+what about the other question, ie to keep an object alive after compilation has happened?
+
+[15:38:33.000] <bbouvier>
+(one object's attribute is used in the jit cdoe)
+
+[15:47:51.000] <bbouvier>
+also, can i load a constant value into a specific register, at lowering? something like useFixedAtStart(void*, Register)
+
+[15:47:58.000] <bbouvier>
+(o/c it doesn't exist)
+
+[15:58:30.000] <nbp>
+bbouvier:about baked in pointers, you should ensure that they are properly marked.
+
+[15:59:05.000] <nbp>
+bbouvier: the MacroAssembler should already handle that for you each time you use an ImmGCPtr
+
+[15:59:34.000] <bbouvier>
+nbp, the thing is, i don't directly use the pointer, but i use one of its fields (it's a constant value, known at compile time)
+
+[16:00:15.000] <nbp>
+bbouvier: you should make sure that the JitCode traceChildren function is called.
+
+[16:00:39.000] <nbp>
+bbouvier: is the field a GC thing too?
+
+[16:00:45.000] <bbouvier>
+nbp, no it is not
+
+[16:01:29.000] <nbp>
+bbouvier: are you reading this GC thing field while being off-thread?
+
+[16:02:20.000] <bbouvier>
+nbp, it's used in the codegen, so yes
+
+[16:02:22.000] <bbouvier>
+i think
+
+[16:02:24.000] <bbouvier>
+/me afk for a few minutes
+
+[16:03:50.000] <nbp>
+bbouvier: Unless you can garantee you are the only ""mutator"" / owner of this GC thing, there is some racy risk at reading the field of a GC thing while being off-thread. I presume that your allocation life-span are blocking GCs as well, right?
+
+[16:04:39.000] <nbp>
+bbouvier: Does the GC thing own the field data? (is it a pointer which would be freed when the GC thing goes away?)
+
+[16:27:29.000] <bbouvier>
+nbp, yes to your last question
+
+[16:27:45.000] <bbouvier>
+nbp, i saw the appendRoots mechanism in MIR.h and thought it'd be sufficient to mark the GC thing?
+
+[16:28:08.000] <nbp>
+bbouvier: you need it to be marked as long as the code stays alive.
+
+[16:28:31.000] <bbouvier>
+yes, but the offthread issue only happens during compilation
+
+[16:29:01.000] <nbp>
+bbouvier: the easiest would be to make it held alive by the JitCode / WasmModule, and to add it to the trace function there.
+
+[16:29:10.000] <nbp>
+bbouvier: instead of baking it in the JitCode.
+
+[16:29:42.000] <bbouvier>
+nbp, that's the whole point: i can make a test case in which i think it's alive only in the baked code
+
+[16:29:58.000] <bbouvier>
+so if a gc happens, it might keep the code alive but not the owning pointer
+
+[16:30:09.000] <bbouvier>
+so i might need to a attach it to the JitCode then
+
+[16:30:34.000] <bbouvier>
+nbp, which is what you're suggesting too, iiuc
+
+[16:30:35.000] <nbp>
+bbouvier: What you want, IIRC, is a HeapPtr<MyType> and to have the ::trace called on it.
+
+[16:31:24.000] <nbp>
+bbouvier: yes, this is what I am suggesting too.
+
+[16:31:56.000] <nbp>
+bbouvier: ImmGCPtr would have handled it for you, but not if you bake in a owned-field.
+
+[18:13:00.000] <decoder>
+mgaudet: testing your patch now, sorry for the delay
+
+[18:13:22.000] <mgaudet>
+decoder: no worries. Just reviewing now. 
+
+[20:28:49.000] <narispo>
+Hello, I would like to provide ppc64 hardware to help in porting IonMonkey to ppc64, anyone who has responsibility here?
+
+
+2018-08-02
+[07:20:20.000] <sewardj>
+lth: per our discussion on module-end validation yesterday .. can I send you a patch sometime today for an opinion?  It's not complex, but I want to check it's an approach you're more or less happy with, before baking it into my current stack
+
+[07:20:39.000] <lth>
+sewardj: sure
+
+[07:20:45.000] <sewardj>
+k thx
+
+[07:20:50.000] <lth>
+sewardj: i'm probably out somewhat early today
+
+[07:21:05.000] <lth>
+sewardj: by 1600 for sure
+
+[07:21:10.000] <sewardj>
+lth: I'll try and get it to you in the next couple of hours
+
+[07:21:32.000] <lth>
+/me is in broken-ubuntu-install hell anyway
+
+[07:21:55.000] <sewardj>
+bummer!
+
+[07:23:05.000] <lth>
+yay, it booted!
+
+[07:23:24.000] <sewardj>
+Wow.  That close to the ground!
+
+[07:23:34.000] <sewardj>
+/me does Fedora nowadays
+
+[07:24:05.000] <lth>
+i must admit the ubuntu experience is wearing a bit thin
+
+[07:34:18.000] <lth>
+sewardj: btw don't know if you saw this: "If you or your team rely on pastebin.mozilla.org to share chunks of text, it's time to start considering an alternative workflow, and if you rely on data therein, an exit strategy"
+
+[07:39:05.000] <arai_>
+does it apply to all pastebin usage?
+
+[07:39:24.000] <lth>
+arai_: looks that way, looks like the service is going down
+
+[07:39:28.000] <lth>
+(this via mhoye on slack)
+
+[07:39:40.000] <lth>
+people generally say "use gist.github.com"
+
+[07:40:01.000] <arai_>
+ah
+
+[07:41:26.000] <sewardj>
+lth: I did not see that
+
+[07:41:35.000] <arai_>
+I think we should find alternative for user support purpose
+
+[07:41:56.000] <lth>
+hastebin.com was suggested
+
+[07:42:18.000] <lth>
+plus people have a bunch of other workarounds of more or less technical nature...
+
+[07:43:38.000] <arai_>
+I use it mostly while supporting newcomer in #introduction, to see the output of some commands (hg, mach, etc)
+
+[07:48:22.000] <narispo>
+(resent) Hello, I would like to provide ppc64 hardware to help in porting IonMonkey to ppc64, anyone who has responsibility here?
+
+[07:56:24.000] <arai_>
+is there any such plan?
+
+[07:58:29.000] <arai_>
+I only found bug 731110 which is from JaegerMonkey days
+
+[07:58:30.000] <firebot>
+https://bugzil.la/731110 — NEW, spectre⊙fc — IonMonkey and type inference for PowerPC (OS X ABI)
+
+[07:59:38.000] <lth>
+narispo: you could try to write to Steven Singer, steven+mozilla⊙fdcu
+
+[07:59:56.000] <lth>
+narispo: he's been the person most interested in ppc64 in the past, if i remember correctly
+
+[08:00:23.000] <narispo>
+okay, is he still active?
+
+[08:00:29.000] <narispo>
+thank you for the address
+
+[08:00:33.000] <lth>
+narispo: haven't heard from him in a while
+
+[08:00:50.000] <lth>
+narispo: ppc64 is a tier-3 platform for us, ie we devote zero resources to it
+
+[08:01:12.000] <narispo>
+what can I do to make you devote more resources to it?
+
+[08:01:15.000] <sewardj>
+narispo: do you mean ppc64 or ppc64le ?
+
+[08:01:18.000] <narispo>
+I have funds and hardware
+
+[08:01:20.000] <lth>
+narispo: not a thing
+
+[08:01:21.000] <narispo>
+both
+
+[08:01:53.000] <narispo>
+most distribs run on ppc64le, but big endian is a thing for FreeBSD / Fedora / Red Hat
+
+[08:02:20.000] <narispo>
+lth, is this a money problem?
+
+[08:02:25.000] <narispo>
+I have money
+
+[08:02:29.000] <lth>
+narispo: it's always a people problem
+
+[08:02:41.000] <narispo>
+so it's a money problem
+
+[08:02:49.000] <narispo>
+you'd need money to invest in hiring
+
+[08:02:54.000] <lth>
+narispo: if you produce a working jit and some kind of intent to support it it could in principle be merged into the tree in the manner of the mips port
+
+[08:03:14.000] <lth>
+narispo: in that case we sort of pay attention to it even if we don't write code for it
+
+[08:03:29.000] <lth>
+narispo: support would be your own responsibility indefinitely
+
+[08:06:41.000] <narispo>
+For now, I have hardware, the ppc64 community is already working on porting, but, with hardware provided to you, for builds / testing, given there's interest within mozilla for ppc64 (which is likely considering its the first modern platform to allow fully libre systems to exist)
+
+[08:07:06.000] <narispo>
+I will mail the guy
+
+[08:08:47.000] <lth>
+narispo: sure
+
+[08:08:51.000] <lth>
+narispo: note he does not work for us
+
+[08:09:31.000] <lth>
+narispo: it's great if the community will support a ppc64 jit but the chances of us devoting resources to it are extremely slight
+
+[08:10:17.000] <narispo>
+lth, you want to see more ppc64 Desktop users?
+
+[08:10:29.000] <narispo>
+What makes you support a platform?
+
+[08:11:24.000] <lth>
+evidence of relevance in terms of adoption and user base
+
+[08:11:26.000] <lth>
+mostly
+
+[08:11:38.000] <lth>
+eg, we're currently trying to get arm64 up and running
+
+[08:12:35.000] <lth>
+https://developer.mozilla.org/en-US/docs/Mozilla/Supported_build_configurations
+
+[08:12:54.000] <narispo>
+lth, IonMonkey is just getting to work on arm64?
+
+[08:13:59.000] <lth>
+baseline jits are operational, optimizing jit support is in the implementation phase
+
+[08:15:08.000] <narispo>
+lth, how long did that take? from zero to today's IonMonkey arm64 support?
+
+[08:16:41.000] <lth>
+i wouldn't want to say, exactly, many people have worked on this over several years, off and on
+
+[08:17:14.000] <lth>
+i might be inclined to guess 1+ man-years for somebody who knows the jit framework
+
+[08:17:28.000] <lth>
+i might be off by a factor of 2 or 3
+
+[08:18:14.000] <narispo>
+so you're saying, alone, a single man wanting to port IonMonkey to ppc64 would take at least a year?
+
+[08:18:55.000] <narispo>
+How is it so complex to port IonMonkey?
+
+[08:19:45.000] <lth>
+big chunk of code
+
+[08:19:51.000] <lth>
+lots of special cases
+
+[08:20:14.000] <lth>
+ideally we'd also get an instruction simulator so that we can develop on non-ppc64 hardware (we have these for arm, arm64, mips, mips64)
+
+[08:20:20.000] <lth>
+four compilers to port
+
+[08:20:27.000] <lth>
+(more or less)
+
+[08:21:02.000] <narispo>
+instruction simulator?
+
+[08:21:19.000] <narispo>
+qemu-system-ppc64 works on non-ppc64 hardware
+
+[08:23:26.000] <lth>
+not what i'm talking about; we run emulators for generated jit code inside a native spidermonkey shell
+
+[08:23:38.000] <lth>
+so eg i can more or less debug arm code when developing on an x64 system
+
+[08:25:01.000] <narispo>
+lth, but it seems like you're wasting resources making your own emulator here instead of using qemu binary translation which already works and is supported
+
+[08:25:17.000] <narispo>
+qemu-user can emulate in usermode
+
+[08:26:11.000] <lth>
+narispo: i'm not going to discuss this, i'm only telling you what the situation is :)
+
+[08:26:35.000] <narispo>
+lth, okay, but you agree though?
+
+[08:27:16.000] <lth>
+ho hum
+
+[08:27:22.000] <lth>
+if pressed i could probably argue it both ways
+
+[08:28:56.000] <narispo>
+would need to figure out the benefits of not using qemu here
+
+
+2018-08-04
+[16:41:07.000] <the_idiot>
+is it possible to actually use firefox without jit on an x86_64 (gnu/linux) system by using --disable-ion?
+
+[16:41:13.000] <the_idiot>
+or is it broken
+
+
+2018-08-06
+[05:54:46.000] <sewardj>
+lth: ping when around?  [more qs re ModuleGenerator, DataSegmentTracker, ModuleValidator etc]
+
+[06:26:57.000] <lth>
+hey
+
+[06:27:07.000] <lth>
+briefly here now but back by 11 for sure
+
+[06:27:14.000] <lth>
+something burning or just general discussion?
+
+[06:37:14.000] <sewardj>
+lth: (sorry, delivery).  More questions about ModuleValidator in particular, but can wait till 11
+
+[09:14:08.000] <lth>
+sewardj: here now
+
+[09:20:41.000] <sewardj>
+lth: this is a followup question to friday's discussion re deferred validation
+
+[09:21:41.000] <sewardj>
+lth: on friday you proposed the idea of moving mutable state for deferred validation into a new struct DataSegmentTracker
+
+[09:22:28.000] <sewardj>
+and having ModuleEnvironment point at it.  So that ModuleEnviroment can remain mostly-immutable
+
+[09:22:39.000] <sewardj>
+lth: and I can understand that, no problem
+
+[09:23:01.000] <sewardj>
+lth: you also proposed to create a ModuleValidator in the style of ModuleGenerator
+
+[09:23:27.000] <sewardj>
+and this is what I am unclear about.  Apart from a pointer to a DataSegmentTracker, what else should a ModuleValidator contain?
+
+[09:23:27.000] <lth>
+right
+
+[09:23:38.000] <lth>
+i really mean to suggest that ModuleValidator and ModuleGenerator point to the mutable state
+
+[09:23:58.000] <lth>
+currently iiuc ModuleGenerator contains all mutable state for a compilation (after creating the env)
+
+[09:24:07.000] <lth>
+but validation does not have a structure like that
+
+[09:24:22.000] <lth>
+i was thinking it ought to, since now with the new bytecodes there /will/ be some mutable state for the validation
+
+[09:24:27.000] <lth>
+very much analogous to compilation
+
+[09:24:48.000] <lth>
+so make eg DataSegmentTracker
+
+[09:24:57.000] <lth>
+and then make ModuleGenerator and ModuleValidator point to that
+
+[09:25:14.000] <lth>
+it might be some ExclusiveData thing, or not - but probably will be since you're using a lock already
+
+[09:25:47.000] <sewardj>
+/me reads
+
+[09:28:48.000] <sewardj>
+/me somewhat unclear
+
+[09:29:34.000] <sewardj>
+lth: when you say "currently iiuc ModuleGenerator contains all mutable state for a compilation (after creating the env)" 
+
+[09:29:47.000] <sewardj>
+.. which you propose to move to a new structure ..
+
+[09:30:22.000] <sewardj>
+lth: do you mean *only* the new data-segment-use info?  Or is there other, existing mutable state in ModuleGenerator also to be moved out?
+
+[09:30:45.000] <sewardj>
+lth: fwiw, most of the fields of ModuleGenerator are not marked const
+
+[09:30:51.000] <lth>
+sewardj: i don't propose to move /anything/ out of ModuleGenerator
+
+[09:31:19.000] <sewardj>
+lth: ok, so the new mutable state struct is only the data-segment-use info.
+
+[09:31:23.000] <lth>
+sewardj: i propose to /add/ info about the minimum data segments needed to ModuleGenerator
+
+[09:31:53.000] <lth>
+sewardj: and also to create a new structure ModuleValidator to serve an analogous function for validation, which does not currently have a ModuleGenerator or something like it
+
+[09:33:28.000] <sewardj>
+lth: ah, sorry.  I am confusing ModuleEnvironment and ModuleGenerator.
+
+[09:33:38.000] <lth>
+sewardj: well, then you're sunk :) :)
+
+[09:33:38.000] <sewardj>
+urr
+
+[09:33:43.000] <sewardj>
+:-)
+
+[09:34:09.000] <sewardj>
+/me re-re-reads
+
+[09:34:18.000] <lth>
+/me has a sneaking suspicion that ModuleGenerator should not be called that
+
+[09:35:31.000] <sewardj>
+"Generator" is a bit vague, true
+
+[09:36:01.000] <sewardj>
+lth: so (1) move mutable state that I added, out of ModuleEnvironment, into new DataSegmentTracker
+
+[09:36:17.000] <sewardj>
+(2) give ModuleGenerator a pointer to DataSegmentTracker
+
+[09:36:34.000] <sewardj>
+(3) create new ModuleValidator, that also has a pointer to DataSegmentTracker
+
+[09:36:37.000] <lth>
+yes
+
+[09:36:37.000] <sewardj>
+lth: is that right?
+
+[09:37:04.000] <lth>
+and as i've said, i think instead of having a separate lock you could do well to use an ExclusiveData member in ModuleGenerator and ModuleValidator to handle access
+
+[09:37:05.000] <sewardj>
+lth: ok good so far.  But what else should ModuleValidator have, apart from this one pointer?
+
+[09:37:11.000] <lth>
+sewardj: nothing yet
+
+[09:37:21.000] <lth>
+sewardj: i expect this is not the last time we encounter this problem though
+
+[09:37:28.000] <lth>
+sewardj: also i like uniformity of construction
+
+[09:37:34.000] <lth>
+(and naming, albeit questionable naming)
+
+[09:38:24.000] <sewardj>
+lth: so, tangentially, what is a better name for ModuleGenerator?  (if only to help my intuition)
+
+[09:38:34.000] <lth>
+errr...
+
+[09:38:40.000] <sewardj>
+ModuleCompilationState ?
+
+[09:38:45.000] <lth>
+yeah, pretty much
+
+[09:38:51.000] <lth>
+or ModuleCompilationResults
+
+[09:39:01.000] <lth>
+bit of a mouthful
+
+[09:39:11.000] <sewardj>
+"Results" implies (to me) "immutable, what we got once it was done"
+
+[09:39:30.000] <lth>
+yeah, i can see that
+
+[09:39:40.000] <sewardj>
+whereas State is more like "running state"
+
+[09:40:04.000] <sewardj>
+then ModuleValidationState would be the logical counterpart
+
+[09:40:31.000] <lth>
+yes, but since we're not going to be renaming ModuleGenerator now we might stick with ModuleValidator?
+
+[09:40:45.000] <sewardj>
+yes indeed.
+
+[09:40:58.000] <lth>
+/me smells significant bikeshedding potential
+
+[09:41:04.000] <sewardj>
+Just so long as I understand What It Actually Is :-)
+
+[09:42:49.000] <lth>
+good luck with that :)
+
+[09:46:15.000] <sewardj>
+lth: would it be excessively bikeshedesque for me to file a followup bug for the renaming?
+
+[09:46:51.000] <lth>
+sewardj: suggest you put it on the agenda for tonight's meeting and we can have a higher-bandwidth discussion about it
+
+[09:47:00.000] <sewardj>
+k
+
+[12:04:44.000] <sewardj>
+lth: I ran into a plumbing problem.  Got a mo?
+
+[12:04:48.000] <lth>
+yeah
+
+[12:05:37.000] <sewardj>
+lth: IIUC, every time we want to create an OpIter, we now have to give it an ExclusiveData<DataSegmentUsage>&
+
+[12:06:08.000] <sewardj>
+lth: which means (no problem) I have to pass it to (amongst places) BaselineCompileFunctions
+
+[12:06:27.000] <lth>
+yes...
+
+[12:06:28.000] <sewardj>
+which is called from ExecuteCompileTask in WasmGenerator.cpp
+
+[12:07:12.000] <lth>
+right
+
+[12:07:13.000] <sewardj>
+lth: so the problem is: how do I get from a CompileTask back to the ModuleGenerator, which holds the ExclusiveData<DataSegmentUsage> that I want to refer to?
+
+[12:08:04.000] <sewardj>
+CompileTask has no reference to ModuleGenerator
+
+[12:08:32.000] <lth>
+i would expect (somehow) to add the necessary member to CompileTask when that is created...
+
+[12:09:11.000] <lth>
+(this may be naive of course)
+
+[12:10:15.000] <lth>
+ModuleGenerator::init
+
+[12:10:47.000] <lth>
+(maybe)
+
+[12:10:59.000] <sewardj>
+/me looks ..
+
+[12:11:26.000] <sewardj>
+There are 2 use points of ExecuteCompileTask 
+
+[12:11:37.000] <sewardj>
+one is inside a ModuleGenerator:: method, so that's OK
+
+[12:11:54.000] <sewardj>
+(can just pass this)
+
+[12:12:11.000] <sewardj>
+but the other isn't: wasm::ExecuteCompileTaskFromHelperThread(CompileTask* task)
+
+[12:12:38.000] <lth>
+no really
+
+[12:12:45.000] <lth>
+when you create the tasks
+
+[12:12:49.000] <sewardj>
+I guess I can put it inside CompileTask
+
+[12:12:59.000] <sewardj>
+It at least makes sense -- it's "just more mutable state"
+
+[12:13:06.000] <lth>
+line 345 of WasmGenerator.cpp, the call to infallibleEmplaceBack
+
+[12:13:12.000] <lth>
+this passes the module env
+
+[12:13:25.000] <lth>
+here one should be able to pass a pointer to the shared state required for the bookkeeping
+
+[12:14:45.000] <lth>
+there's already an ExclusiveCompileTaskState here but i'm not sure how that fits into things
+
+[12:15:29.000] <lth>
+but it is used somewhat in the way we want, look eg at numFailed
+
+[12:15:55.000] <lth>
+the comment on CompileTaskState even says "this is the shared mutable state"
+
+[12:16:11.000] <sewardj>
+/me readalong some more
+
+[12:16:26.000] <lth>
+/me starts some coffee, keep talking
+
+[12:19:49.000] <sewardj>
+lth: (sanity check) supposing we park the DataSegmentUsage inside CompileTaskState, then.
+
+[12:20:39.000] <sewardj>
+lth: are you sure that all of the threads that access it, will be finished or at least joined with, at the end of the module?
+
+[12:21:05.000] <sewardj>
+/me concerned that the DataSegmentUsage could be kept alive (without reset) across multiple module compilations
+
+[12:24:21.000] <sewardj>
+It would be clearer if the DataSegmentUsage was more obviously/directly attached to the ModuleGenerator
+
+[12:28:21.000] <lth>
+sewardj: since we need the data in CompileTaskState to assess whether there were errors, I would think so
+
+[12:28:41.000] <lth>
+sewardj: and did we not establish that finishModule waits for all the compilation tasks?
+
+[12:30:30.000] <sewardj>
+lth: yes, we did establish that
+
+[13:00:27.000] <sewardj>
+lth: if I add a DataSegmentUsage to CompileTaskState, then the DataSegmentUsage is automatically guarded by the lock implied byExclusiveCompileTaskState (fine) 
+
+[13:00:43.000] <lth>
+ok
+
+[13:00:55.000] <lth>
+but for the verifier maybe a different story?
+
+[13:01:38.000] <sewardj>
+but that means, to create an OpIter, we'll need to be plumbing a value of ExclusiveCompileTaskState into BaselineCompileFunctions and more generally anywhere we need to create an iterator 
+
+[13:01:44.000] <sewardj>
+(including verification).
+
+[13:01:58.000] <sewardj>
+lth: so .. is that a consequence you're OK with?
+
+[13:02:40.000] <lth>
+sewardj: i think so
+
+[13:02:50.000] <lth>
+sewardj: after all it's the OpIter that saves this value,
+
+[13:03:03.000] <sewardj>
+ok
+
+[13:03:14.000] <lth>
+sewardj: the alternative is that the OpIter saves the value locally and then when we're done with whatever unit of work we're working on
+
+[13:03:18.000] <lth>
+and we're ready to destroy the iter
+
+[13:03:31.000] <lth>
+we read the value from the iter and store it where we're supposed to keep it (shared state)
+
+[13:04:01.000] <sewardj>
+that sounds potentially error prone, if we forget to do that.
+
+[13:04:30.000] <sewardj>
+I'll continue with the plumbing of ExclusiveCompileTaskState&
+
+[13:04:46.000] <lth>
+ok
+
+[13:05:35.000] <sewardj>
+(it also means we're contending with the same lock that is already used to serialise the CompileTaskState)
+
+[13:05:51.000] <sewardj>
+but I assume, not a big deal in practice
+
+[13:07:21.000] <sewardj>
+hmm
+
+[13:07:28.000] <sewardj>
+I'll continue along this path
+
+[13:08:12.000] <sewardj>
+but it does allow the iterator to monkey with (eg) CompileTaskState::numFailed or the other two fields which have nothing at all to do with iteration
+
+[14:50:54.000] <bbouvier>
+jandem, nbp, is there a way to declare that a LIR node may have 1 or 2 result definitions, depending on the MIR's type? or should i create two LIR nodes for this?
+
+[14:58:16.000] <nbp>
+bbouvier: You should declare 2 LIR
+
+[14:58:47.000] <bbouvier>
+ok, cheeres
+
+[14:59:01.000] <nbp>
+bbouvier: We have that, but at compile-time with #ifdef guards only, or with BOX_PIECES
+
+
+2018-08-07
+[07:15:08.000] <sewardj>
+lth: ping
+
+[07:15:42.000] <lth>
+sewardj: yo
+
+[07:16:35.000] <sewardj>
+lth: I'm still working on your proposal of putting mutable shared compilation state in CompileTaskState
+
+[07:16:45.000] <sewardj>
+.. but it's heading towards uglyness
+
+[07:17:12.000] <sewardj>
+lth: in particular, can you look at WasmJS.cpp, 
+
+[07:17:23.000] <sewardj>
+function wasm::Eval
+
+[07:17:45.000] <sewardj>
+lth: here, we have (line 385)   SharedModule module = CompileBuffer( ...
+
+[07:17:50.000] <lth>
+hang on, i'm fighting ubuntu
+
+[07:18:05.000] <sewardj>
+ok
+
+[07:18:44.000] <lth>
+/me forces apt-get into submission
+
+[07:19:24.000] <lth>
+yes
+
+[07:19:59.000] <lth>
+sewardj: what about it?
+
+[07:20:27.000] <sewardj>
+lth: for that call, I will have to create a fake ExclusiveCompileTaskState to pass in
+
+[07:20:49.000] <sewardj>
+even though (afaics) that call has nothing to do with the "normal" threaded compilation
+
+[07:20:58.000] <lth>
+why do you need a task state?
+
+[07:21:35.000] <sewardj>
+Because (per your proposal yesterday) the task state now contains the deferred-validation-state (DataSegmentUsage)
+
+[07:21:45.000] <sewardj>
+and that is needed to initialise the iterator 
+
+[07:22:21.000] <sewardj>
+There are also two CompileBuffer calls further down which I think have the same problem
+
+[07:25:30.000] <lth>
+ok so there's something i don't understand here
+
+[07:25:52.000] <lth>
+the bottom line is that OpIter needs access to a shared data structure that tracks the datum we care about
+
+[07:26:01.000] <sewardj>
+yes, agree
+
+[07:26:08.000] <lth>
+this data structure needs to hang off other data structures to be available deep down enough in the call tree
+
+[07:26:20.000] <lth>
+but it doesn't need to hang off the same data structure everywhere
+
+[07:26:37.000] <lth>
+nor do we really care about checking it if we're not doing something to do with validation
+
+[07:26:44.000] <lth>
+we just care that it's made available to the compiler
+
+[07:27:19.000] <lth>
+so i'm not sure why TaskState is relevant here
+
+[07:27:19.000] <sewardj>
+ok
+
+[07:27:34.000] <lth>
+the idea with TaskState (if it works) pertains only to parallel compilation
+
+[07:27:47.000] <lth>
+for (serial) validation our data structure would have to hang off something else
+
+[07:27:56.000] <sewardj>
+I interpreted our conversation yesterday to mean, you thought it was the right place to put that stuff
+
+[07:27:59.000] <lth>
+ditto for CompileBuffer (I think)
+
+[07:28:19.000] <lth>
+well i think it may be the best place during parallel compilation, but there are many other cases
+
+[07:28:49.000] <lth>
+thankfully the IndexDB / deserialization case is about to go away, it is a bit of a nightmare
+
+[07:32:29.000] <sewardj>
+lth: the OpIter will need an ExclusiveData<DataSegmentTracker> field, which is ExclusiveData<..> even in the serial compilation case ..
+
+[07:32:44.000] <lth>
+sure, cost of doing business i guess
+
+[07:35:59.000] <sewardj>
+lth: for these serial compilation cases, I can make up an ExclusiveData<DataSegmentTracker> with which to initialise the iterator.  Sure.
+
+[07:36:27.000] <sewardj>
+lth: but then it can't use the same lock as for the ExclusiveCompileTaskState
+
+[07:36:54.000] <lth>
+hm ok
+
+[07:37:10.000] <sewardj>
+lth: because afaics there's no way to get from an ExclusiveData<SomeClass> to an ExclusiveData<field of SomeClass>
+
+[07:37:19.000] <sewardj>
+since the implied lock applies to the entire class
+
+[07:37:22.000] <lth>
+yes
+
+[07:37:29.000] <sewardj>
+Now, that's not a big deal (it might actually be an advantage)
+
+[07:38:15.000] <sewardj>
+but it also means that the DataSegmentUsage structure be included as part of CompileTaskState, either directly or by reference
+
+[07:38:19.000] <sewardj>
+(iiuc)
+
+[07:38:54.000] <lth>
+yes, that sounds plausible
+
+[07:40:52.000] <sewardj>
+lth: in which case, where else should it go?  Maybe as part of the ModuleGenerator, as earlier discussed
+
+[07:42:41.000] <sewardj>
+That would feel more "natural" in the sense that it is part of the compilation state, rather than part of the task-management state
+
+[07:43:21.000] <lth>
+i expect i would be fine with that
+
+[07:45:19.000] <sewardj>
+lth: ok.  I will try for that.
+
+[08:37:18.000] <lth>
+/me is out for a while
+
+[16:24:39.000] <nbp>
+lth: ping
+
+[16:24:47.000] <lth>
+nbp: yo
+
+[16:25:33.000] <nbp>
+lth: Hi, I am looking into ways to integrate Cranelift, either as a replacement or as a common source of info to generate Assembly code.
+
+[16:26:02.000] <lth>
+nbp: sounds exciting!
+
+[16:26:07.000] <nbp>
+lth: I know that WASM baseline is likely to be the most difficult portion of code to get on top of Cranelift.
+
+[16:26:36.000] <lth>
+yes...
+
+[16:26:45.000] <lth>
+even the masm is pretty slow on arm and arm64
+
+[16:26:50.000] <lth>
+really a bottleneck
+
+[16:28:57.000] <nbp>
+lth: At the moment I am trying to figure out multiple options for integrating Cranelift.
+
+[16:29:44.000] <nbp>
+lth: One idea is to generate the Assembler, as we discussed before. However Cranelift wants to get rid of the python script which is used to generate this interface.
+
+[16:29:56.000] <lth>
+hm yes
+
+[16:30:26.000] <lth>
+generating an assembler is appealing because we can do partial evaluation on it and perhaps get a perf win
+
+[16:30:41.000] <lth>
+but real work
+
+[16:31:28.000] <nbp>
+lth: Another idea, which I would have to discusss with sunfish, would be to make a "streaming iterator" as part of Cranelift, and have a fake-IR which is not materialized in memory, but has all the properties of the IR produced by the register allocator of Cranelift.
+
+[16:32:25.000] <nbp>
+lth: the "streaming" aspect being the idea of having a single pass.
+
+[16:32:38.000] <lth>
+one idea i've had is that once the other compilers have some solution for assembly, i could fork & heavily prune masm so that it is better for rabaldr...
+
+[16:33:13.000] <nbp>
+lth: So WASM baseline would produce a stream of IR, consumed as we go, as-if one would have written the assembler as a generator (JavaScript speaking)
+
+[16:33:30.000] <lth>
+yeah, probably would work
+
+[16:33:39.000] <lth>
+probably would not be competitive on performance with the x86 masm though
+
+[16:33:49.000] <lth>
+that thing just blits code to memory...
+
+[16:33:57.000] <lth>
+can probably be improved a little but is already very fast
+
+[16:34:17.000] <nbp>
+lth: except that you still have memory addresses range limitations, especially on ARM?
+
+[16:34:28.000] <lth>
+yeah, well, 32-bit...
+
+[16:34:33.000] <lth>
+arm is different
+
+[16:34:37.000] <lth>
+the arm assembler is a bit slow
+
+[16:34:52.000] <nbp>
+is that due to the constant pool allocations?
+
+[16:35:05.000] <lth>
+i guess sort of
+
+[16:35:19.000] <lth>
+there's a lot of protocol there to handle the pools
+
+[16:35:29.000] <lth>
+but probably also branch distances and similar things?
+
+[16:35:30.000] <nbp>
+I was wondering (about XOM) if we could use a register as a constant pool register.
+
+[16:35:49.000] <lth>
+that would probably work well for wasm, if that could be the same as the tls
+
+[16:35:50.000] <lth>
+:)
+
+[16:36:40.000] <nbp>
+except for the limited ranges on the constant pool register it-self, which would require some logic at merge points.
+
+[16:37:06.000] <lth>
+right, good point, a little tricky that
+
+[16:37:34.000] <nbp>
+something like  cpr = cpr & ~0x32000; cpr = cpr + 0x4000 * i;
+
+[16:38:09.000] <nbp>
+^ once we return from calls, or from blocks with different constant pool offsets.
+
+[16:38:18.000] <lth>
+sure
+
+[16:38:44.000] <lth>
+we might also measure, now that we have armv7, whether the pools are particularly hot
+
+[16:39:17.000] <lth>
+we should never use them for int constants
+
+[16:39:32.000] <lth>
+which for wasm is probably most of it
+
+[16:39:44.000] <nbp>
+lth: roughly, I am looking for options that we can discuss later, in a meeting with sunfish.
+
+[16:39:50.000] <lth>
+ah ok
+
+[16:40:17.000] <nbp>
+lth: So, just giving you a seed of thought, of things we could do in SpiderMonkey, and things we could do in Cranelift to reduce the feature gap.
+
+[16:40:41.000] <lth>
+i'm skeptical about introducing some fancy IR sink, because I think it'll be slow, but I'll be convinced by numbers obviously
+
+[16:41:01.000] <lth>
+the baseline compiler is perhaps an edge case in that it doesn't really want optimal instruction selection
+
+[16:41:10.000] <lth>
+it wants fast compilation
+
+[16:41:21.000] <lth>
+so the current masm setup is pretty much ideal, and could just be tuned
+
+[16:41:29.000] <lth>
+so forking it is something i think about fairly often
+
+[16:41:30.000] <nbp>
+I am skeptical about having to link with Cranelift too, because not every distribution would want to compile Firefox with clang to benefit from LTO. :/
+
+[16:41:38.000] <lth>
+heh
+
+[16:43:53.000] <lth>
+nbp: if you're interested in brainstorming more we could do a call tomorrow or thursday, might be higher bandwidth
+
+[16:44:26.000] <bbouvier>
+nbp, it's going to be the standard anyways, i think (to compile firefox with clang)
+
+[16:44:37.000] <nbp>
+lth: Sure, we can have a brainstorming meeting.
+
+[16:45:05.000] <nbp>
+bbouvier: maybe for us, but not for every distribution, and maybe not on Android.
+
+[16:45:32.000] <bbouvier>
+nbp, note it's not a new problem for firefox, since we have stylo
+
+[16:46:18.000] <nbp>
+bbouvier: It is a point which is going to have some opposition, and if we can avoid it that might be better.
+
+[16:46:22.000] <lth>
+nbp: ok, ping me when you get in tomorrow, but not too late, i have to leave around 3pm.  anytime thursday is fine, even lateish
+
+[16:47:24.000] <nbp>
+lth: I would be on PTO for a week or so starting Thursday.
+
+[16:47:59.000] <nbp>
+lth: tomorrow between 2pm and 3pm sounds fine to me, unless you prefer earlier.
+
+[16:48:24.000] <lth>
+no, that's good
+
+[17:15:35.000] <bbouvier>
+(wouhou, making calls from JS -> wasm even faster with Ion inlining! got a 60% speedup)
+
+[17:21:08.000] <nbp>
+bbouvier: Inlining Wasm code in ion-ized JS?
+
+[17:21:30.000] <bbouvier>
+nbp, no, calling directly from ion into the wasm function (i.e. not going through any entry)
+
+[17:21:44.000] <nbp>
+bbouvier: Sweet :)
+
+[17:22:02.000] <bbouvier>
+the previous optimization made a special generic jit entry that can be used by both the baseline and ion, but it needs to unbox Values, convert them, etc.
+
+[17:22:47.000] <bbouvier>
+within Ion, we can just require arguments to be unboxed and return the unboxed value, which makes the surrounding ion code also faster (no need to unbox the result)
+
+[20:02:56.000] <sunfish>
+nbp: I'm on PTO atm, but I did want to clarify one thing: we want to get rid of the python script, but that's because we want to replace it with something new
+
+[20:04:40.000] <sunfish>
+generating an assembler, or macroassembler, or other things, will still be possible
+
+
+2018-08-08
+[14:05:42.000] <bbouvier>
+jandem, ping, how can i test the realm switching stuff in the JS shell?
+
+[14:06:35.000] <jandem>
+bbouvier: you can create a same-compartment realm with newGlobal({sameCompartmentAs: this})
+
+[14:06:59.000] <jandem>
+then it depends on what you want to test exactly. Calling a scripted function?
+
+[14:12:00.000] <bbouvier>
+jandem, call a wasm function belonging to another realm, i think
+
+[14:12:09.000] <bbouvier>
+(testing the newest jit->wasm path i'm writing)
+
+[14:12:58.000] <jandem>
+bbouvier: https://searchfox.org/mozilla-central/source/js/src/jit-test/tests/wasm/import-export.js#731
+
+[14:13:19.000] <jandem>
+bbouvier: the current_memory wasm builtin asserts the cx realm matches the module's realm
+
+[14:13:24.000] <jandem>
+so you could call that like this test does
+
+[14:15:22.000] <bbouvier>
+thanks, will look into this
+
+[14:15:22.000] <jandem>
+the best way to do it is to write a test that fails first, to make sure you're testing the right thing
+
+[14:16:00.000] <bbouvier>
+yeah, i tdd all the time with this kind of stuff
+
+[14:16:22.000] <bbouvier>
+jandem, will a gc always remove the jit code that's on the stack and thus cause a bailout?
+
+[14:16:42.000] <jandem>
+not always
+
+[14:16:57.000] <jandem>
+we keep Ion code in Zones that are active
+
+[14:17:05.000] <jandem>
+or at least the topmost zone
+
+[14:19:19.000] <jandem>
+/me afk
+
+[14:28:06.000] <bbouvier>
+ha hum, i had other questions about this :}
+
+[14:28:21.000] <bbouvier>
+like, how can i find out when JitCode is gc'd
+
+[14:28:32.000] <bbouvier>
+there has to be an IONLOGS value for this..
+
+[15:16:30.000] <nbp>
+sunfish: Thanks for the clarification, I would be on PTO starting tomorrow, we can discuss these points when I come back from PTO.
+
+[15:19:13.000] <bbouvier>
+nbp, hey, do you know if jit code ensures that a JSFunction which might have been inlined/jitted will always be kept alive?
+
+[15:20:20.000] <nbp>
+bbouvier: jitted, yes from a pointer baked in the Code. For inlined, I think we keep them as being part of the Snapshot for bailouts.
+
+[15:21:25.000] <bbouvier>
+/me having fun with drainMarkStack and rr to find why a particular mark has been added
+
+[15:21:40.000] <nbp>
+bbouvier: We do keep the JSFunction which were parsed, not the one which were cloned, IIRC.
+
+[15:22:04.000] <bbouvier>
+nbp, so if i inline the same way we do in MCallOptimize, ie replacing with a MIR node, it will be magically kept alive by the snapshot?
+
+[15:22:34.000] <bbouvier>
+(i can see the wasm::Instance is being kept alive by the functions that are exported from it, but i wonder how the function got marked, since it has been inlined in jit code)
+
+[15:24:12.000] <nbp>
+bbouvier: MCallOptimize is flagging its operands as having removed uses, which should keep the operands for a resume point. If no resume points are used, then the JSFunction might not be captured, but in such case, we would not resume to it either.
+
+[15:25:08.000] <bbouvier>
+nbp, a safepoint would use the resume point, iirc, right? (we need a safepoint for inline calls to natives, as is the case for inlined calls to DOM natives, so we can recreate machine state and trace things for this call)
+
+[15:26:53.000] <nbp>
+bbouvier: 2 different concepts. A safepoint will recall what contains GC things for calls. A Resume point would be recorded to bailout at an OSIPoint, in case of failure.
+
+[15:30:27.000] <bbouvier>
+hmm, i thought the safepoint was constructed from the resume point...
+
+[15:32:20.000] <nbp>
+bbouvier: no, safepoints are constructed from the register allocator.
+
+[15:33:16.000] <nbp>
+bbouvier: snapshots are constructed out of resume points, to capture all the inputs necessary for recover instruction to resume the state and recover the frame expected by Baseline.
+
+[15:35:21.000] <nbp>
+bbouvier: snapshots has LUse, while a safepoint captures anything which is still alive, and is a GC thing.
+
+[15:35:45.000] <nbp>
+bbouvier: snapshots are ordered. safepoints are more like a set of things to be marked.
+
+[15:35:59.000] <bbouvier>
+huh, naming is hard
+
+[15:36:13.000] <bbouvier>
+are safepoints essentially stackmaps?
+
+[15:36:31.000] <nbp>
+bbouvier: yes, and also live registers.
+
+[15:36:54.000] <nbp>
+bbouvier: which makes it possible to bailout ahead-of-time.
+
+[15:37:50.000] <bbouvier>
+AOT bailout: we know your code *could* bail out, so we'll bail out just after you'veentered the JIT... just in case
+
+[15:37:52.000] <nbp>
+bbouvier: actually the live registers are mostly used for OOL calls, such that we know how to read everything spilled by pushRegsInMask
+
+[15:39:07.000] <nbp>
+bbouvier: AOT bailout, are cases were we introspect a frame with  foo.caller, and expect to get a JSFunction pointer.  Except that we might not have allocated it yet, nor its scope chain.
+
+[15:40:04.000] <bbouvier>
+nbp, (unrelated) do you know a way to make it such that a JSFunction be not marked while it's called?
+
+[15:40:24.000] <bbouvier>
+i can see my JSFunction is marked since it's a local in my function (local in the baseline frame, in particular)
+
+[15:40:40.000] <bbouvier>
+but i wonder if there's a way to have the JSFunction *not* marked while it's called in a loop
+
+[15:41:08.000] <bbouvier>
+... there's logically no way to do so, otherwise we'd have crashes all over the place, i assume is the answer
+
+[15:41:12.000] <nbp>
+bbouvier: I do not, I would expect that everything which is on the stack should be marked.
+
+[15:42:48.000] <bbouvier>
+nbp, why do we need to explicitly save the JSFunction pointer in the Code, then? we should be pretty sure it's still somewhere else, right?
+
+[15:44:07.000] <nbp>
+bbouvier: We do that for the top-level JSScript, at least.
+
+[15:45:09.000] <nbp>
+bbouvier: another reason, was for bailing out out of an invalidated IonCode, we had to keep a reference from the IonCode to the corresponding JSScript.
+
+[15:45:45.000] <nbp>
+bbouvier: I do not recall why we did not took the calleeToken.
+
+[15:46:35.000] <bbouvier>
+nbp, but i imagine the top level JSScript is baked into the realm (? or ~ global) so it would be traced when the global is traced
+
+[15:48:12.000] <nbp>
+bbouvier: I do not think the top-level script is referenced from the global. My understanding is that we could garbage collect the JSSource if all its function were garbage collected as well.
+
+[15:48:46.000] <nbp>
+bbouvier: ^ we can have more then one top-level JSScript using the same global, in a single web page.
+
+[15:48:57.000] <bbouvier>
+oh because of iframes?
+
+[15:49:11.000] <bbouvier>
+/me feels like asking dumb questions :/
+
+[15:49:32.000] <nbp>
+bbouvier: ^ <script>msg = "booh";</script><script>alert(msg);</script>
+
+[15:50:33.000] <bbouvier>
+nbp, so one let binding can exist in one script but not the other?
+
+[15:51:15.000] <jonco>
+bbouvier, npb: I was looking for somewhere we stor top level JSScripts yesterday and couldn't find anywhere
+
+[15:51:23.000] <nbp>
+bbouvier: I have to admit I do not know what would be the behaviour of let bindings in this case.
+
+[15:52:32.000] <nbp>
+jonco: I had the same experience when looking at code coverage. and the only thing keeping the top-level JSScript alive are the stack frames, and the enclosing scopes.
+
+[15:53:09.000] <nbp>
+AFAIK, and maybe a Debugger.
+
+[15:53:12.000] <bbouvier>
+jonco, my way to find things so far has been to put a breakpoint on the trace hook of the thing i want to observe (how it's traced, who traces it), and use rr to find the reason why it's traced
+
+[15:53:39.000] <bbouvier>
+sometimes i'll end up in processMarkStack, so i put a conditional breakpoint on the object address, and use reverse continue on this
+
+[15:53:53.000] <nbp>
+fun :)
+
+[15:54:12.000] <bbouvier>
+(that made me find that: a wasm instance is kept alive by its wasm functions, and a function that lives in a local is marked by the frame)
+
+[15:54:36.000] <bbouvier>
+conditional breakpoint on *one of the push functions*, with the condition being "stop when you see this particular object address"
+
+[15:54:55.000] <nbp>
+We used to have a function which will explicitly tell you the relations between 2 JSObject. (I cna't recall the name, and I think we removed it)
+
+[15:56:38.000] <nbp>
+bbouvier: a WASM instance is a WASM module + Array Buffer => JSFunction, sounds logical to me.
+
+[15:59:46.000] <bbouvier>
+nbp, do you remember of one test case where if a JIT/inlined callee wasn't traced, we would gc the callee and then crash later?
+
+[16:00:42.000] <bbouvier>
+(if i put the function in a closure, then it's captured and maintained alive by the environment)
+
+[16:01:31.000] <nbp>
+bbouvier: I recall the first number of the bug number, it was a 8, and it was related to Ion IC, and opened by our fuzzers.
+
+[16:01:52.000] <nbp>
+bbouvier: and I fixed it.
+
+[16:01:57.000] <bbouvier>
+haha
+
+[16:02:11.000] <nbp>
+and probably asked dvander for the review.
+
+[16:03:00.000] <nbp>
+around the beginning of 2012.
+
+[16:04:00.000] <nbp>
+^ then maybe it started with a 7, and not a 8 :/
+
+[16:04:39.000] <nbp>
+Bug 800000 -- +++ This bug was initially created as a clone of Bug #700000 +++
+
+[16:04:40.000] <firebot>
+https://bugzil.la/800000 — FIXED — Buy the Mozilla community some beer.
+
+[16:04:42.000] <firebot>
+https://bugzil.la/700000 — REOPENED — Buy Firefox developers some beer.
+
+[16:40:30.000] <nbp>
+jandem: feel free to set checkin-needed on https://bugzilla.mozilla.org/show_bug.cgi?id=1293575, as I would be on PTO.
+
+[16:40:31.000] <firebot>
+Bug 1293575 — ASSIGNED, nicolas.b.pierron⊙mc — Differential Testing: Different output message involving arguments
+
+
+2018-08-09
+[10:05:34.000] <bbouvier>
+jandem, ping, can cross-realm inlining happen?
+
+[10:06:16.000] <jandem>
+bbouvier: nope! we only inline same realm functions
+
+[10:06:42.000] <bbouvier>
+jandem, does this include native inlining? (MCallOptimize)
+
+[10:07:49.000] <jandem>
+bbouvier: yes, https://searchfox.org/mozilla-central/rev/0f4d50ff5211e8dd85e119ef683d04b63062ed90/js/src/jit/IonBuilder.cpp#4010-4013
+
+[10:08:22.000] <jandem>
+if not, we could inline a cross-realm Array call and then we would have to worry about using the correct realm for the new array etc
+
+[10:09:02.000] <jandem>
+it would add a lot of complexity for little gain, I don't think we'll ever change that
+
+[10:09:30.000] <jandem>
+for cross-realm we just want to get rid of the huge overhead from wrappers, a JIT -> JIT call is fast enough :)
+
+[10:10:03.000] <bbouvier>
+jandem, sweet! so i don't need to worry about the new jit->wasm inlined path for realms
+
+[10:10:16.000] <bbouvier>
+i'll add a simple test just to be sure, in case we change this decision later
+
+[10:10:22.000] <jandem>
+wait how does that work?
+
+[10:10:31.000] <jandem>
+isn't that going to be a call?
+
+[10:10:57.000] <bbouvier>
+we recognize the WasmCall native in inlineNativeCall (MCallOptimize) and transform this into an inlined call
+
+[10:11:14.000] <bbouvier>
+the jit caller directly calls into the wasm function's code, (not through an entry)
+
+[10:12:06.000] <jandem>
+ah so the native and the wasm function are same realm, so the Ion script and the wasm function are same realm, that makes sense
+
+[10:15:17.000] <jandem>
+bbouvier: so in MCallOptimize you know the wasm JSFunction* you're calling right? you could MOZ_ASSERT(script()->realm() == yourWasmFunction->realm());
+
+[10:15:28.000] <bbouvier>
+yes, and yes i can assert this
+
+[10:15:31.000] <jandem>
+great
+
+[10:15:56.000] <bbouvier>
+jandem, also, i spent almost the entirety of yesterday trying to make a test crashing involving GC
+
+[10:16:06.000] <bbouvier>
+that is, the wasm JSFunction is not referenced in the code, not baked in, etc.
+
+[10:16:21.000] <bbouvier>
+so it could be GC'd while the jit code isn't invalidated
+
+[10:16:53.000] <bbouvier>
+but! it seems the JSFunction has to live somewhere else on the stack (it's a local, or it's in an array of functions, or in a closure environment, etc.)
+
+[10:17:47.000] <bbouvier>
+(to be clear: the inlined call uses the wasm function's entry, which lives in the wasm::Code attached to the wasm::Instance, and the exported JSFunction traces the Instance)
+
+[10:18:07.000] <bbouvier>
+jandem, can you think of one way to create a test where the JSFunction is not marked?
+
+[10:19:53.000] <jandem>
+bbouvier: doesn't the instance keep the functions alive?
+
+[10:21:25.000] <bbouvier>
+the instance does keep the functions alive, but the wasm callee could itself call into a JS function that removes references to the instance
+
+[10:21:45.000] <bbouvier>
+then, if at least one wasm function from that instance is exported, it keeps the instance alive
+
+[10:23:36.000] <jandem>
+i was thinking it would work like this: 1) the Ion JIT code bakes in a pointer to the wasm::Instance because we need it to set up the call 2) we then trace that including all its functions,
+
+[10:23:45.000] <jandem>
+however wasm::Instance is not a GC thing
+
+[10:24:11.000] <jandem>
+so we'd need a pointer to a function or WasmInstanceObject, I see
+
+[10:26:15.000] <bbouvier>
+i bake in the pointer to the TlsData
+
+[10:26:38.000] <bbouvier>
+so the special exit frame (there's a new exit frame type for this) could retrieve the instance from the TlsData
+
+[10:26:46.000] <bbouvier>
+(TlsData needs to be baked in to set the WasmTlsReg)
+
+[10:28:17.000] <bbouvier>
+well that means one more push onto the stack :/
+
+[10:30:42.000] <jandem>
+one thing you could do that should definitely work is to store the JSFunction in your MIR instruction,
+
+[10:30:51.000] <jandem>
+then add it to the root list (there's a MIR virtual for that you can override)
+
+[10:31:02.000] <jandem>
+that will ensure it's traced as long as it's compiled off-thread
+
+[10:31:17.000] <bbouvier>
+jandem, well, i've done this already :)
+
+[10:31:20.000] <jandem>
+then for after the compilation, Lowring could add it to the LIRGraph's constnat pool
+
+[10:31:27.000] <jandem>
+and that will end up in the IonScript
+
+[10:32:09.000] <bbouvier>
+does the adding to the constant pool automatically happen?
+
+[10:32:22.000] <bbouvier>
+(if it was registered during compilation)
+
+[10:33:01.000] <jandem>
+no you have to call lirGraph.addConstantToPool
+
+[10:33:50.000] <jandem>
+it's probably hard to write a test for this because of interaction with TI type sets holding a pointer to the function
+
+[11:03:24.000] <jonco>
+hey, can the current realm change while we are in JIT code?  in other words is the main thread JSContext's realm always correct in JIT code?
+
+[11:19:03.000] <jandem>
+jonco: jit code can change JSContext::reealm_ to a different same-compartment realm
+
+[11:19:17.000] <jandem>
+so it doesn't change zone_ just realm_
+
+[11:34:58.000] <jonco>
+jandem: oh ok, thanks
+
+[12:08:36.000] <lth>
+bbouvier: i've run into some lingering SIMD bugs, should I close them?
+
+[12:08:46.000] <lth>
+bug 1442549
+
+[12:08:47.000] <firebot>
+https://bugzil.la/1442549 — NEW, nobody⊙mo — ARM64 simulator: Handle SIGSEGV for SIMD load and store instructions
+
+[12:08:52.000] <lth>
+bug 1074102
+
+[12:08:53.000] <firebot>
+https://bugzil.la/1074102 — NEW, nobody⊙mo — [meta] SIMD backend: implement SIMD operations for ARM
+
+[12:09:17.000] <lth>
+i guess they're not in the way...
+
+[12:09:23.000] <lth>
+and we may want that for wasm simd...
+
+[12:09:42.000] <lth>
+/me goes looking for trouble elsewhere
+
+[12:24:23.000] <bbouvier>
+lth, yeah, i kept some of those for wasm SIMD
+
+[12:24:39.000] <bbouvier>
+bug 1478632
+
+[12:24:41.000] <firebot>
+https://bugzil.la/1478632 — NEW, nobody⊙mo — [meta] Implement the WebAssembly SIMD proposal
+
+[12:24:54.000] <bbouvier>
+or for SIMD perf: 1064540
+
+[12:24:57.000] <bbouvier>
+bug 1064540
+
+[12:24:58.000] <firebot>
+https://bugzil.la/1064540 — NEW, nobody⊙mo — Optimize SIMD code generation in the JIT compilers
+
+[12:25:52.000] <lth>
+bbouvier: ok
+
+[15:46:56.000] <bbouvier>
+jandem, if you have a few minutes, i'd be curious to read your opinion about https://bugzilla.mozilla.org/show_bug.cgi?id=1437065#c8
+
+[15:46:57.000] <firebot>
+Bug 1437065 — ASSIGNED, bbouvier⊙mc — wasm: Specialize monomorphic calls from JS to wasm
+
+[16:00:59.000] <jandem>
+bbouvier: I'd say only inline calls with a sane number of arguments and document the real limit too 
+
+[16:01:59.000] <jandem>
+I like limiting these things to sane values, exploits often rely on code handling edge cases incorrectly 
+
+[16:03:26.000] <jandem>
+(this fuzz test case is the perfect example) 
+
+[16:51:04.000] <jonco>
+hmm, h4writer is still a suggested reviewer, has reviews in his queue
+
+[17:28:19.000] <bbouvier>
+jandem, yeah, makes sense
+
+
+2018-08-10
+[09:54:07.000] <bbouvier>
+lth, ping
+
+[09:54:14.000] <lth>
+bbouvier: pong
+
+[09:54:39.000] <bbouvier>
+lth, i'm confused about sync() and branch behavior
+
+[09:55:00.000] <bbouvier>
+if one of the branches does a sync, the other must do it, right? otherwise the stack isn't synchronized at the join point
+
+[09:55:00.000] <lth>
+bbouvier: yeah, sorry about that...
+
+[09:55:25.000] <lth>
+basically you must normally sync early
+
+[09:55:29.000] <lth>
+before you branch
+
+[09:55:41.000] <lth>
+or you have to be very, very careful
+
+[09:55:53.000] <lth>
+i guess in principle it ought to work to sync in both branches
+
+[09:56:10.000] <bbouvier>
+exactly what i did to fix my issue, excellent 👍
+
+[09:56:12.000] <lth>
+though if you know you will then the code would be better if you just sync before the fork
+
+[10:02:04.000] <bbouvier>
+lth, dropped you a patch in bug 1482365
+
+[10:02:05.000] <firebot>
+https://bugzil.la/1482365 — ASSIGNED, bbouvier⊙mc — Crashing testcase in compiled code with anyref
+
+[10:02:11.000] <lth>
+i see that :)
+
+[10:02:51.000] <lth>
+didn't we fix this before?
+
+[10:03:15.000] <lth>
+/me wonders if he has a noncommitted patch with a fix, too
+
+[10:08:08.000] <bbouvier>
+hmm, maybe?
+
+[10:08:33.000] <bbouvier>
+i think i'm on yesterday's inbound, so if it's been fixed very recently, i might not have the fix
+
+[10:08:51.000] <lth>
+no evidence of a fix, i must be thinking of something else
+
+[10:10:22.000] <bbouvier>
+"The second patch is incorrect, because it calls needRef() to obtain a second scratch register inside one branch of a control flow diamond.  needRef() may sync(), which means the join point may have different expression stacks coming in from the two arms, which is bad."
+
+[10:10:35.000] <bbouvier>
+very similar issue in the patch you wrote to generalize the write barrier, i guess
+
+[10:10:46.000] <lth>
+yes
+
+
+2018-08-15
+[07:40:29.000] <jandem>
+/me pto today
+
+
+2018-08-16
+[10:52:18.000] <jandem>
+I have to say, hg without mq + phabricator seems pretty nice so far
+
+[10:53:32.000] <evilpie>
+yeah I switched away from mq after many years away and I don't miss it
+
+
+2018-08-20
+[08:45:02.000] <bbouvier>
+hello world
+
+[09:02:58.000] <world>
+hello, bbouvier
+
+[09:14:53.000] <bbouvier>
+jandem, bug 1483869's plan looks solid
+
+[09:15:30.000] <bbouvier>
+regarding the number of reserved slots, could we just have the bound this be the first element in the bound args list, instead?
+
+[09:15:31.000] <bbouvier>
+ (i'm probably missing some context here)
+
+[09:15:55.000] <jandem>
+yeah but then you need an extra unshift
+
+[09:16:03.000] <jandem>
+the boundArgs is a rest parameter now
+
+[09:16:40.000] <jandem>
+we could change that to use arguments + an explicit array, and rely on lazy arguments, but I'm not sure
+
+[09:20:07.000] <jandem>
+I think this will be a good opportunity to clean up the FunctionExtended code and the function alloc kinds
+
+[09:20:38.000] <jandem>
+the same-compartment realms stuff is blocked this week on gecko people being on pto :)
+
+[13:24:27.000] <bbouvier>
+jandem, thanks for the feedback given in bug 1437065! do you think keeping the explicit conversions and having no TypePolicy is fine?
+
+[13:24:28.000] <firebot>
+https://bugzil.la/1437065 — ASSIGNED, bbouvier⊙mc — wasm: Specialize monomorphic calls from JS to wasm
+
+[14:25:56.000] <jandem>
+bbouvier: probably ok
+
+
+2018-08-21
+[08:40:38.000] <nbp>
+lth: I am fine if you want to take the ownership of all the bugs, as long as you fix them one day ;) https://bugzilla.mozilla.org/show_bug.cgi?id=1307438
+
+[08:40:40.000] <firebot>
+Bug 1307438 is not accessible
+
+[08:41:33.000] <lth>
+nbp: yes, that one was a borderline case, i've tried not to move things that are mostly-jit into the wasm component even if the jit work is for wasm
+
+[08:41:42.000] <lth>
+nbp: sometimes i choose wrong :)
+
+[08:43:31.000] <lth>
+nbp: changed the title slightly and moved it back :)
+
+[08:46:44.000] <nbp>
+sstangl: Do you have a meta bug for all the ARM64 IonMonkey work remaining?
+
+[08:48:19.000] <lth>
+nbp: try bug 1380129 or bug 1334963
+
+[08:48:21.000] <firebot>
+https://bugzil.la/1380129 — NEW — Support AArch64 in ion
+
+[08:48:23.000] <firebot>
+https://bugzil.la/1334963 — NEW — [meta] Port Fennec to Android/aarch64
+
+[08:48:46.000] <bbouvier>
+lth, hi! what do you mean by static register assignments? assigning fixed registers to e.g. locales?
+
+[08:49:26.000] <lth>
+bbouvier: yes.  turns out that almost all wasm functions use a tiny number of integer and fp registers
+
+[08:49:35.000] <lth>
+bbouvier: static allocation will almost certainly work very well
+
+[08:49:49.000] <nbp>
+lth: Thanks :)
+
+[08:49:51.000] <lth>
+bbouvier: i have a bug for this... 
+
+[08:49:53.000] <bbouvier>
+interesting, doesn't sound too hard either
+
+[08:50:01.000] <bbouvier>
+lth, and what is parallel assignment around function calls?
+
+[08:50:13.000] <bbouvier>
+(sorry for asking all the stoopid questions)
+
+[08:50:28.000] <bbouvier>
+(and thanks for taking the time to answer them :))
+
+[08:50:31.000] <lth>
+bbouvier: bug 1316808
+
+[08:50:32.000] <firebot>
+https://bugzil.la/1316808 — ASSIGNED, lhansen⊙mc — Wasm baseline: Allocate some locals to registers (investigation)
+
+[08:51:20.000] <lth>
+bbouvier: at the moment, to do a call, we first sync() the eval stack to memory, then we construct the outgoing frame by reloading values into argument registers or the outgoing stack frame
+
+[08:51:39.000] <lth>
+bbouvier: and when the call returns we pop both the outgoing frame /and/ the values consumed by the call from the top of the sync'ed stack
+
+[08:52:04.000] <lth>
+bbouvier: ideally, esp on register-rich architectures, we just do some register-to-register moves to set up the outgoing frame and avoid all this memory traffic
+
+[08:52:30.000] <lth>
+bbouvier: it's "parallel assignment" since we may have X in r1 and Y in r2 but the call may require Y in r1 and X in r2
+
+[08:52:46.000] <lth>
+bbouvier: I have another bug for this...
+
+[08:53:04.000] <lth>
+bbouvier: bug 1316806
+
+[08:53:05.000] <firebot>
+https://bugzil.la/1316806 — REOPENED, lhansen⊙mc — Wasm baseline: Register management and sync avoidance around function calls
+
+[08:54:25.000] <lth>
+bbouvier: these things are pretty entangled, so for rabaldr we have to maintain simplicity by untangling
+
+[08:55:02.000] <bbouvier>
+(fun fact, i'm already cc'd on both bugs)
+
+[08:55:09.000] <lth>
+heh :)
+
+[08:56:14.000] <lth>
+/me goes out for a while
+
+[08:56:26.000] <bbouvier>
+could spilling and reloading from the stack might still be very fast since the stack pages should still be in the CPU cache lines?
+
+[08:56:30.000] <bbouvier>
+s/might//
+
+[08:57:04.000] <bbouvier>
+it's probably wasted memory traffic for sure, though, and that would speed up calls indeed
+
+[09:14:00.000] <bbouvier>
+oh, all the bugmail!
+
+[09:14:24.000] <bbouvier>
+lth, fwiw, i tried mass-changing all the webassembly bugs at some point, and then stumbled into a bugzilla's bug that didn't allow me to do so
+
+[09:18:36.000] <bbouvier>
+and that would be bug 1469782
+
+[09:18:37.000] <firebot>
+https://bugzil.la/1469782 — NEW, create-and-change⊙bb — Cannot change component of multiple bugs if list contains bugs in multi products but all checked bug
+
+[13:03:54.000] <lth>
+bbouvier: yes, i suspect that one of the reasons the baseline compiler looks so good is that modern CPUs basically optimize out most of the inefficiencies in the code, and the stack in particular should always be in L1
+
+[13:21:08.000] <sewardj>
+lth: well, yeah .. it does lean heavily on store-to-load forwarding (out of the store queue) and, I guess, speculative alias prediction
+
+[13:21:36.000] <sewardj>
+It would be instructive to try to measure the achieved IPC of the baseline-compiled code
+
+[13:23:22.000] <bbouvier>
+what's IPC in this case?
+
+[13:24:21.000] <sewardj>
+bbouvier: instructions per clock (cycle)
+
+[13:25:11.000] <sewardj>
+bbouvier: typically a mid/high-end Intel will try to start 3 instructions per clock cycle but will only actually succeed in finishing about 1 per clock
+
+[17:56:56.000] <sstangl>
+nbp: no metabug -- there's quite a lot of work remaining, but I'm just filing bugs as it goes. Really the work is picking a test, getting it to pass, and then repeating until they all pass.
+
+[17:59:52.000] <nbp>
+sstangl: I set a few of them as a blocker of https://bugzil.la/1380129, feel free to do the same each time you open one ;)
+
+[17:59:54.000] <firebot>
+Bug 1380129 — NEW, nobody⊙mo — [meta] Support AArch64 in ion
+
+[18:00:10.000] <nbp>
+s/blocker of/dependency of/
+
+[18:00:40.000] <sstangl>
+Sure. In practice they're being managed in a Google Docs thing.
+
+[18:04:08.000] <nbp>
+sstangl: can you share it to me?
+
+[18:53:32.000] <sstangl>
+nbp: forwarded email
+
+
+2018-08-22
+[07:52:56.000] <nbp>
+sstangl: thanks.
+
+[13:25:15.000] <denispal>
+The gecko profiler now reports column numbers for JS functions.   Are there any problems if I add column numbers to the jit spew as well?   I think this should help make debugging minified scripts a lot easier.  
+
+[16:07:19.000] <nbp>
+denispal: I do not see any problem with that.
+
+[16:07:49.000] <nbp>
+denispal: except if you have to carry the column number around too many places.
+
+[16:13:11.000] <denispal>
+nbp:  Ok, great.  I think I just need to add an extra specifier to emit script->column() in most of the places.   I just wasn't sure if this will break any existing tools that might import this stuff. 
+
+[16:14:21.000] <nbp>
+denispal: no tools relies on JITSpew, only humans or ephemeral tools
+
+[16:16:04.000] <denispal>
+nbp:  perfect, thanks!
+
+[16:25:24.000] <bbouvier>
+nbp, are human ephemeral tools too
+
+[16:36:30.000] <nbp>
+bbouvier: depends if you managed to found the fountain of youth ;)
+
+[16:36:36.000] <nbp>
+s/found/find/
+
+
+2018-08-23
+[09:19:57.000] <lth>
+jandem: suppose i'm jit-generating some functions to be called from the engine's c++ code (context: bug 1394420)
+
+[09:19:59.000] <firebot>
+https://bugzil.la/1394420 — ASSIGNED, lhansen⊙mc — Provide reliable implementation of jit/AtomicOperations for tier-1 platforms
+
+[09:20:14.000] <lth>
+jandem: these functions are essentially a few in-line operations and a return
+
+[09:20:22.000] <lth>
+jandem: no error handling, no calls to anyone else
+
+[09:20:49.000] <lth>
+jandem: do i still need to push fp and so on, or is it ok to leave the cpu state as it is for the callee?
+
+[09:21:05.000] <lth>
+(i guess i'm asking if the profiler or other tools need me to create a standard stack frame)
+
+[09:22:07.000] <jandem>
+lth: I think not saving fp is okay in that case? I think I've seen Clang do that for leaf functions or fast paths
+
+[09:22:21.000] <lth>
+jandem: ok, that was my reasoning too
+
+[09:22:47.000] <lth>
+jandem: the only wrinkle i can think of is that the code i'm generating is not in the static code segment
+
+[09:23:41.000] <jandem>
+lth: just curious, do you generate it as a JitRuntime trampoline (JitRuntime::initialize)? we call this unconditionally now when initializing the JSRuntime
+
+[09:24:28.000] <lth>
+jandem: atm i am generating these with a call from the engine's init function, which i hope is once-per-process
+
+[09:24:43.000] <lth>
+jandem: i looked at the trampoline code but wasn't sure it was what i needed
+
+[09:24:50.000] <jandem>
+makes sense
+
+[09:25:12.000] <jandem>
+(I'd like the trampoline code to also be per-process or generated at compile time)
+
+[09:34:32.000] <lth>
+ah yes, i was wondering about that
+
+[09:35:00.000] <lth>
+jandem: do you have a bug for that?
+
+[09:35:25.000] <jandem>
+lth: https://bugzilla.mozilla.org/show_bug.cgi?id=1460304 is relevant
+
+[09:35:27.000] <firebot>
+Bug 1460304 — NEW, nobody⊙mo — Investigate per-process JIT trampoline overhead
+
+[09:35:33.000] <jandem>
+not sure if there's a more specific one
+
+[09:35:58.000] <jandem>
+the main issue is that we bake in JSContext* pointers etc now and fixing that isn't trivial
+
+[09:37:55.000] <lth>
+ah ok
+
+[09:38:02.000] <lth>
+not an issue for atomics obviously
+
+[09:38:20.000] <lth>
+i would be perfectly happy to generate machine code during compilation and just embed it in the executable
+
+[09:43:46.000] <nbp>
+(/me catching up with the log) lth: You want to copy the C++ code and use it as JIT code?
+
+[09:45:12.000] <lth>
+nbp: the gist of that bug is actually something else: c++ cannot, even in principle, express what i'm trying to do without hitting UB, so i need the code to be outside the realm of C++, and for that i'm currently jitting it
+
+[09:45:36.000] <lth>
+nbp: anything that guarantees that tsan / pgo / etc will not try to understand it as c++ and say, "aha! ub, i can do what i want" is fine
+
+[09:45:46.000] <lth>
+(but i do mean "guarantees")
+
+[09:47:04.000] <nbp>
+(/me finished reading the log) lth: I much prefer the approach of using the MacroAssembler at compile time, to make patchable sample of code when relocation is needed.
+
+[09:47:30.000] <lth>
+nbp: me too, probably
+
+[09:49:32.000] <nbp>
+I was telling glandium yesterday that I should blame anybody who attempt the copy C++ compiled code into any JIT section …
+
+[10:04:40.000] <jandem>
+i don't think lars wants to do that :)
+
+[10:04:54.000] <jandem>
+for generating trampolines at compile time the annoying thing is cross compilation
+
+[10:05:12.000] <jandem>
+not sure what the best strategy for that is
+
+[10:11:05.000] <nbp>
+jandem: I do not think this is much of an issue, as we already have simulator builds.
+
+[10:12:20.000] <nbp>
+This might be a little issue with ARM, as we would need 2 cross compilers, one for ARM, and another for x86, but I guess we can manage this issue.
+
+[10:12:24.000] <jandem>
+yeah but x86 cross-compiled on x64 might be more tricky than it seems on platforms like Linux
+
+[11:37:48.000] <nbp>
+lth: https://v8project.blogspot.com/2018/08/liftoff.html
+
+[11:38:00.000] <lth>
+nbp, yes i saw that
+
+[14:06:51.000] <bbouvier>
+the ScratchRegister state makes me a bit sad
+
+[14:07:34.000] <bbouvier>
+it'd be nice if there'd be a way to say the register allocator "use the ScratchRegister or take a new register if there isn't a ScratchRegister on this platform"
+
+[14:07:41.000] <nbp>
+yes, this is unfortunately a hard problem to get right, without adding lots of complexity
+
+[14:07:46.000] <bbouvier>
+(this platform === x86, iirc)
+
+[14:08:45.000] <nbp>
+What I wanted to do at one point is have the allocation state of registers in the MacroAssembler, and just pick any unallocated registers for scratch registers.
+
+[14:09:21.000] <nbp>
+but then we might have code path which are always failing a compilation, and we would never notice.
+
+[14:10:15.000] <nbp>
+Are reserving ahead a number of scratch register would not work either, because some code path might not make use of any of the scratch register either.
+
+[14:10:44.000] <nbp>
+^ hum … I guess this kind of match our current model of statically allocated scratch registers.
+
+[15:11:55.000] <bbouvier>
+jandem, ping?
+
+[15:12:09.000] <jandem>
+bbouvier: pong
+
+[15:12:21.000] <bbouvier>
+jandem, is there a way to force that a temp and a register marked atStart are different? :/
+
+[15:12:52.000] <bbouvier>
+or should i just use another regular allocation and use it as an input?
+
+[15:13:27.000] <bbouvier>
+(the IonToWasmCall has a temporary used as a scratch register, but it can't be a register holding an argument value)
+
+[15:18:12.000] <jandem>
+does it have to be at start?
+
+[15:18:53.000] <jandem>
+because this is exactly the case where atStart shouldn't be used :)
+
+[15:19:12.000] <bbouvier>
+unfortunately, yes, since this is a call instruction
+
+[15:19:20.000] <jandem>
+yeah I wondered
+
+[15:19:21.000] <bbouvier>
+it's a strong requirement by the regalloc
+
+[15:19:56.000] <jandem>
+do you use Lowering to force arguments in the right registers or does codegen do that?
+
+[15:20:26.000] <bbouvier>
+the former for arguments wasm expects to be in registers
+
+[15:20:44.000] <bbouvier>
+if wasm expects them to be on the stack, i just ask for anything (use()), so it can be in a register or on the stack
+
+[15:23:14.000] <jandem>
+bbouvier: looking at the patch..
+
+[15:23:28.000] <bbouvier>
+jandem, right, it's still incorrect because of the atStart :/
+
+[15:23:41.000] <bbouvier>
+i isolated a test case, but then didn't run the full test suite, which failed somewhere else
+
+[15:23:50.000] <bbouvier>
+(at least tests caught it)
+
+[15:28:35.000] <jandem>
+bbouvier: ok I see,  you need the scratch before pushing the arguments
+
+[15:29:03.000] <bbouvier>
+yes, that's my issue
+
+[15:29:26.000] <bbouvier>
+thought about ScratchRegister, but it's not there for everyone (bouh x86), pushing/popping in the codegen (meh for perf)
+
+[15:30:06.000] <jandem>
+yeah you could check "does any argument use this register" but it's annoying
+
+[15:32:58.000] <jandem>
+bbouvier: one option is to use an AllocatableGeneralRegisterSet, then loop over your arguments and take from that all that are used
+
+[15:33:07.000] <jandem>
+bbouvier: then if the set is non-empty, you can use take() to get an unused reg
+
+[15:33:22.000] <jandem>
+bbouvier: if it's empty, you'll have to push/pop something
+
+[15:38:45.000] <bbouvier>
+yes, even this is unfortunate since the scratch registers don't have a long lifetime...
+
+[15:39:30.000] <bbouvier>
+in the limit, i could use the FramePointer for the first use of the scratch register (out of the loop), and then in the loop it's used only for stack->stack i32 moves, which i could simulate as float32 stack moves
+
+[15:39:50.000] <bbouvier>
+scratch that last idea, won't work for i32 that cast as NaN-with-payloads
+
+[15:39:54.000] <bbouvier>
+(would have been a fun hack though)
+
+[15:45:47.000] <jandem>
+bbouvier: maybe first measure the overhead of push/pop, it should be pretty fast/optimized on x86. Here you have to push values too so that makes it more complicated
+
+[15:53:20.000] <jandem>
+bbouvier: another option is to add a useFixed + tempFixed for the register you want maybe?
+
+[15:56:04.000] <bbouvier>
+jandem, a use requires a MDef, do we have some placeholder for this kind of situation?
+
+[15:59:13.000] <jandem>
+bbouvier: maybe just pick the first argument. If there are 0 arguments, then you don't need the useFixed at all
+
+[15:59:45.000] <jandem>
+this dealing with 2 ABIs is really pushing Ion's regalloc
+
+[16:03:38.000] <bbouvier>
+jandem, just tried the AllocatableGeneralRegisterSet solution, and it's actually not too bad
+
+[16:03:47.000] <bbouvier>
+10 lines
+
+[16:05:33.000] <jandem>
+bbouvier: ok good, but I think the useFixed might be simpler if it works out 
+
+[16:10:17.000] <bbouvier>
+jandem, i think we can't use the first argument because we need the scratch before to set up the fake exit frame (and i was wonrg, we can't use the FramePointer there, without pushing)
+
+[16:12:26.000] <jandem>
+bbouvier: you would still use the actual arguments register too 
+
+[16:12:45.000] <jandem>
+bbouvier: we just ask for a copy in our temp so it doesn't get used for anything else 
+
+[16:13:05.000] <bbouvier>
+we do have a tempFixedCopy? (nice if so)
+
+[16:13:05.000] <jandem>
+*argument's
+
+[16:14:03.000] <jandem>
+bbouvier: I think just useFixed(arg0Def, tempReg) + tempFixed(tempReg) should work
+
+[17:32:45.000] <bbouvier>
+jandem, i don't understand though: the scratch outlives all the arguments' lifetimes, so how could useFixed(arg0Def, tempReg) + tempFixed(tempReg) work?
+
+[17:32:53.000] <bbouvier>
+(sorry was in a meeting)
+
+[17:34:05.000] <jandem>
+bbouvier: you'd use it only as scratch. There's also a useFixed for arg0 with a different register right? 
+
+[17:37:02.000] <bbouvier>
+jandem, ha right, i didn't realize we could give several uses to the same LIR node, but that actually makes sense
+
+[17:37:05.000] <bbouvier>
+jandem, thanks, will ytr now
+
+[17:56:29.000] <bbouvier>
+jandem, wow, the same test uncovered that we need to do the same trick for the FramePointer (it can't hold an argument value)
+
+[17:56:32.000] <bbouvier>
+indeed tricky
+
+[17:56:51.000] <bbouvier>
+hah, i no can english talk, it 2 late
+
+[18:56:38.000] <bbouvier>
+jandem, turns out, call instructions are a corner case of regalloc, and it seems that fixed temp registers aren't reused by use marked atStart
+
+
+2018-08-24
+[13:13:58.000] <jandem>
+bbouvier: ping?
+
+[13:14:44.000] <bbouvier>
+jandem, hi
+
+[13:15:59.000] <jandem>
+bbouvier: hey. Why do we need to preserve FP exactly when profiling, isn't the wasm callee going to restore it when it returns?
+
+[13:17:25.000] <bbouvier>
+jandem, the magic happens in MacroAssembler::enterFakeExitFrameForIonToWasm, which luke noticed and recommended to inline in the call
+
+[13:17:36.000] <bbouvier>
+jandem, we set SP to FP there, and tag the low bit of FP
+
+[13:17:38.000] <bbouvier>
+so it is clobbered
+
+[13:17:47.000] <bbouvier>
+(before entering the wasm function, that is)
+
+[13:18:08.000] <bbouvier>
+the low bit tag helps us transitioning from wasm frames to jit frames, in the frame iterators
+
+[13:18:15.000] <bbouvier>
+jandem, does it make sense?
+
+[13:19:29.000] <jandem>
+bbouvier: ah I see his comment now, thanks!
+
+[13:20:40.000] <bbouvier>
+yw, thanks for reviewing!
+
+[13:46:59.000] <jandem>
+bbouvier: "will prevent the use*AtStart below from reusing any of the temporaries." -- didn't you get test failures from this or was that something else?
+
+[13:47:58.000] <bbouvier>
+jandem, it was actually something else, but with the same symptom: regalloc was using FramePointer instead of the scratch ABINoArgNoRet0 register
+
+[13:48:10.000] <bbouvier>
+i added FramePointer as a temp for this reason
+
+[13:48:27.000] <bbouvier>
+(this is really stretching regalloc, as you said yesterday)
+
+[13:48:31.000] <jandem>
+bbouvier: ah it all makes sense then
+
+[14:14:14.000] <nbp>
+lth: bbouvier: I see that we have js::wasm::ModuleGenerator is that used for both rabaldr and baldr?
+
+[14:14:37.000] <bbouvier>
+nbp, yes
+
+[14:14:58.000] <nbp>
+I presume this is the function aggregator, which collects multiple functions and link them with each others, right?
+
+[14:15:01.000] <bbouvier>
+nbp, it dispatches the CompileTask that contain a flag used to determine if we use baldr or rabaldr
+
+[14:15:21.000] <bbouvier>
+nbp, yes, this too; it groups functions by batch, send them to helper threads, does the linking
+
+[14:15:35.000] <bbouvier>
+jandem, thanks for the review!
+
+[14:15:46.000] <nbp>
+bbouvier: Thanks :)
+
+[14:15:49.000] <nbp>
+lth: unping
+
+[14:16:20.000] <jandem>
+bbouvier: np! cool patch 
+
+[14:21:15.000] <lth>
+/me loves it when things resolve themselves
+
+[15:13:55.000] <sewardj>
+lth: trying to create an importObject (2nd arg to WebAssembly.Instance) that specifies multiple functions, but unsure of the syntax.  Got a mo?
+
+[15:15:37.000] <lth>
+sewardj: sure
+
+[15:15:55.000] <lth>
+sewardj: you do eg {"m":{func1:..., func2:...}}
+
+[15:15:55.000] <sewardj>
+/me prepares pastebin
+
+[15:18:10.000] <sewardj>
+lth: https://pastebin.mozilla.org/9092038
+
+[15:19:03.000] <lth>
+sewardj: the three properties in the imports should have different names
+
+[15:19:13.000] <lth>
+(both in wasm and in the import obj)
+
+[15:19:22.000] <sewardj>
+lth: so, you mean, b0, b1, b2 ?
+
+[15:19:33.000] <lth>
+sewardj: or indeed f0, f1, f2, but yes
+
+[15:19:47.000] <sewardj>
+/me tries
+
+[15:20:30.000] <sewardj>
+lth: that fixes it!
+
+[15:20:38.000] <sewardj>
+lth: so many namespaces! arrgh
+
+[15:20:47.000] <sewardj>
+thx!
+
+[15:20:56.000] <lth>
+:)
+
+[15:21:06.000] <sewardj>
+All your namespace confusion are belong to me
+
+[15:21:09.000] <lth>
+/me is around intermittently but cooking a bit too
+
+[15:21:15.000] <sewardj>
+nice!
+
+
+2018-08-27
+[12:37:53.000] <bbouvier>
+lth, hi! do you remember what bug recently touched the unaligned signal handling stuff in WasmSignalHandlers.cpp?
+
+[12:38:17.000] <bbouvier>
+i wonder if they're correctly handled by HandleFault now (which only traps if signum == trap signal)
+
+[12:38:29.000] <lth>
+bbouvier: let me think for a second
+
+[12:38:48.000] <lth>
+bbouvier: https://bugzilla.mozilla.org/show_bug.cgi?id=1482932
+
+[12:38:50.000] <firebot>
+Bug 1482932 — FIXED, luke⊙mc — Consider replacing "unaligned access" trap with "out of bounds" trap
+
+[12:39:37.000] <bbouvier>
+okay, it's an explicit design choice
+
+[12:39:49.000] <bbouvier>
+(that they're handled as OOB errors)
+
+[12:39:51.000] <bbouvier>
+lth, thanks!
+
+[12:40:38.000] <lth>
+bbouvier: yes, i'm a little queasy about whether that is actually ok, since there's a risk that somebody will trip over this and be very confused
+
+[12:42:14.000] <bbouvier>
+lth, i think fitzgen did lol (he sent an email asking whether we were correctly supporting unaligned accesses)
+
+[13:00:22.000] <bbouvier>
+jit team people: what do you think about renaming "callJit" to "profiledCall", and callJitNoProfiler would be called callPushRetAddr instead? (or callWithRetAddr)
+
+[15:27:40.000] <lth>
+sewardj: any eta on landing the remaining bulk operations?
+
+[15:28:17.000] <lth>
+sewardj: i'm asking because i suddenly find myself wanting to rely on the work you've been doing on gathering information during compilation and checking constraints in the module tail
+
+[15:29:00.000] <lth>
+sewardj: not super-urgent, but curious
+
+
+2018-08-28
+[09:58:13.000] <nbp>
+jandem: When we invalidate in a callVM made by a CacheIR, we do not performan any patching mechanism of the IC stub? Nor do we discard the stubs, right?
+
+[10:01:40.000] <jandem>
+nbp: right
+
+[10:02:21.000] <nbp>
+jandem: :) So we could make an IC to work-arount the double callVM issue we have in Ion.
+
+[10:02:32.000] <nbp>
+s/arount/around/
+
+[10:03:36.000] <jandem>
+nbp: yeah although the Ion code does push the JitCode* pointer for GC marking; we may rely on 1 callVM per stub there
+
+[11:09:25.000] <bbouvier>
+decoder++ (for wasm fuzz bug)
+
+[11:09:34.000] <decoder>
+:D
+
+[11:09:35.000] <bbouvier>
+i know what to eat for dessert today!
+
+[11:09:40.000] <decoder>
+but it is profiling only 
+
+[15:27:57.000] <bbouvier>
+i'm replacing the FrameType enum by a proper enum class, removing the prefix JitFrame_
+
+[15:28:18.000] <bbouvier>
+what would be a good replacement? Just FrameType:: as the prefix? or JitFrameType:: ? or JitFrame:: ?
+
+[15:29:45.000] <bbouvier>
+tcampbell, mgaudet, nbp, jandem, etc, optinions ^?
+
+[15:30:58.000] <tcampbell>
+bbouvier: I think js::jit:FrameType is fine
+
+[15:31:43.000] <jandem>
+yup
+
+[15:32:02.000] <bbouvier>
+ha right, it's already in the jit namespace \o/
+
+[15:32:04.000] <bbouvier>
+thanks!
+
+[15:36:15.000] <jandem>
+thank you for doing this 
+
+[16:09:12.000] <nbp>
+sounds good to me as well.
+
+[16:09:28.000] <nbp>
+(sorry was In the middle of a meeting)
+
+[16:09:42.000] <bbouvier>
+if you want to give more opinions about namig and things, bug 1486805 is another thing i'd like to change
+
+[16:09:44.000] <firebot>
+https://bugzil.la/1486805 — NEW, nobody⊙mo — Rename MacroAssembler::callJit
+
+[16:10:18.000] <bbouvier>
+tcampbell, i think i flagged you for review on bug 1486829, but the CLI tool said it was a draft 
+
+[16:10:19.000] <firebot>
+https://bugzil.la/1486829 — ASSIGNED, bbouvier⊙mc — Make jit::FrameType a proper enum class
+
+[16:10:30.000] <bbouvier>
+is there anything else i need to do to say it's ready for review?
+
+[16:11:05.000] <tcampbell>
+bbouvier: ah, got the email
+
+[16:11:25.000] <bbouvier>
+tcampbell, i didn't mean to ask because it was urgent, just wanted to make sure it was working :)
+
+[16:11:32.000] <bbouvier>
+first usage of |hg phabsend| here
+
+[16:12:04.000] <tcampbell>
+bbouvier: nope, problem. I'm off for next 7 days, so I'll just do it now 
+
+[16:33:21.000] <bbouvier>
+tcampbell, thanks for the review! just to be sure: by "I'd prefer the casts being of correct type instead of chaining implicit casts." do you mean that you'd prefer to not have the Imm32 ctor for FrameType too?
+
+[16:44:27.000] <nbp>
+jandem: mgaudet: I presume we have no frame descriptor for CacheIR, and they are considered to be part of the caller frame, right?
+
+[16:44:42.000] <tcampbell>
+bbouvier: that is fine, just the ones I explicitly linked
+
+[16:45:17.000] <tcampbell>
+C++ is annoying, but I find it helpful to pay attention to the difference between uint32_t / size_t / uintptr_t / ptrdiff_t
+
+[16:45:29.000] <tcampbell>
+ / unsigned
+
+[16:53:19.000] <nbp>
+bbouvier: Sane things should be the most convienient to write, don't you think?
+
+[17:01:38.000] <mgaudet>
+nbp: Off the top of my head, for calls from mainline code into cacheIR, I am not sure. I believe we do generate descriptors for calls out from CacheIR code into VM code
+
+[17:02:43.000] <nbp>
+mgaudet: you mentioned the discardStack function call before vmCalls, I presume this is a way to discard everything which is not Baseline on the stack.
+
+[17:03:06.000] <nbp>
+mgaudet: and I presume you have the same constraint for CacheIR JIT calls.
+
+[17:04:00.000] <mgaudet>
+nbp: Oh, I guess that's true. From the perspective of discardStack I was more concerned about operands (which conceptually could be on stack or in registers)
+
+
+2018-08-29
+[08:50:38.000] <bbouvier>
+tcampbell, thanks!
+
+[08:50:50.000] <bbouvier>
+nbp, certainly agree, what was the context around this question?
+
+[09:22:48.000] <nbp>
+bbouvier: callJit renaming
+
+[09:23:17.000] <bbouvier>
+nbp, yeah, but callJit doesn't tell at all what it does
+
+[09:23:32.000] <bbouvier>
+and it has some ambivalent behavior: sometimes it will push the return address, sometimes not
+
+[09:23:42.000] <bbouvier>
+really it should be made clearer
+
+[09:24:11.000] <bbouvier>
+i don't tie name length with sanity at all, since i use... you know... autocompletion 😃
+
+[09:24:19.000] <nbp>
+bbouvier: This sometimes depends on the architecture
+
+[09:24:41.000] <bbouvier>
+nbp, right, but there's one overload of callJit that pushes RA on *all* the platforms
+
+[09:24:44.000] <nbp>
+bbouvier: and in function of the architecture we have a different way to fill the Jit frame return address
+
+[09:24:48.000] <bbouvier>
+others may decide to do so, or not
+
+[09:25:33.000] <nbp>
+bbouvier: one thing is that I would prefer to keep a short name for the common case.
+
+[09:26:04.000] <nbp>
+bbouvier: I prefer to have callJitNoProfiler and callJit than callJitWithProfiler and callJit, if you see what I mean.
+
+[09:27:40.000] <bbouvier>
+nbp, i understand, but there's a total of 11 calls to all the callJit overloads, so it seems alright to have a long name here
+
+[09:28:03.000] <bbouvier>
+nbp, how about profiledCall for callJit?
+
+[09:28:50.000] <nbp>
+bbouvier: My point is that all JS JIT -> JS Jit calls should be profiled, and it should be the exception that these are not profiled.
+
+[09:29:29.000] <nbp>
+bbouvier: the fact that callJit is overloaded for trampolines, and other might be the issue you are looking for.
+
+[09:29:40.000] <bbouvier>
+nbp, so if we could rename callJit to call, would that work for you, if the default behavior is indeed to expect profiling mode?
+
+[09:30:15.000] <nbp>
+bbouvier: "call" is the generic way to make a call, which is used by CallWithAbi and callJit, so probably not.
+
+[09:30:37.000] <bbouvier>
+profiledCall sounds like a sane tradeoff between clarity and shortness
+
+[09:30:38.000] <nbp>
+bbouvier: but other overloads could be renamed to callTrampoline for example.
+
+[09:31:19.000] <nbp>
+this way you won't have the case of having callJit pushing a return address in some cases.
+
+[09:31:30.000] <nbp>
+but only a different call applying a different logic.
+
+[09:31:34.000] <bbouvier>
+but it doesn't help expliciting what callJit does :)
+
+[09:31:44.000] <bbouvier>
+agreed we could rename the other variants of callJit
+
+[09:31:45.000] <nbp>
+for calling something which is generated at runtime, but which is not a JS frame
+
+[09:32:09.000] <bbouvier>
+in this case, i think the number of remaining callJit that push the RA will be even lower, making the use of a long name even more agreeable
+
+[09:33:45.000] <nbp>
+bbouvier: in which case we would have different names, such as callJSJit / callTrampoline / …
+
+[10:43:49.000] <lth>
+bbouvier: i don't think i quite understand your example
+
+[10:43:59.000] <lth>
+bbouvier: the second argument to Table.set should be an exported function object
+
+[10:44:25.000] <bbouvier>
+aouch, i thought we could just put an index in there
+
+[10:44:40.000] <bbouvier>
+that is, an index of a function belonging to the module
+
+[10:44:43.000] <bbouvier>
+lth, nevermind me :/
+
+[10:44:55.000] <lth>
+ah ok :)
+
+[10:45:25.000] <lth>
+bbouvier: i'll followup in the bug
+
+[10:47:41.000] <bbouvier>
+lth, i've commented and told to ignore my comment :)
+
+[10:49:14.000] <lth>
+ok
+
+[10:49:18.000] <lth>
+wohoo
+
+[10:49:26.000] <lth>
+/me manages to compile the js shell on the arm dev board
+
+[13:59:48.000] <jandem>
+https://meet.google.com/knd-jvuf-bpe
+
+[16:21:13.000] <bbouvier>
+i made a typo and accidentally wrote baldrrash
+
+[16:21:15.000] <bbouvier>
+the fun never ends
+
+[16:54:18.000] <nbp>
+bbouvier: is that because this is a young project which is going through puberty?
+
+[16:55:01.000] <bbouvier>
+huh
+
+
+2018-08-30
+[14:16:00.000] <nbp>
+/me compute the transitive closure of callees under js::jit::BaselineCompile, … wonder why js::jit::MacroAssembler::wasmCompareExchange is listed there.
+
+[15:12:33.000] <denispal>
+Can anyone please help review my column number changes in bug 1485738?
+
+[15:12:34.000] <firebot>
+https://bugzil.la/1485738 — NEW, dpalmeiro⊙mc — Add column numbers to the JIT Spew
+
+[16:31:16.000] <lth>
+/me agrees with nbp, that's interesting
+
+[16:32:05.000] <nbp>
+lth: I am going to display the call tree next, I should get this answer.
+
+[16:32:27.000] <lth>
+nbp: searchfox shows very limited callers for that, so this should be interesting
+
+[17:10:23.000] <nbp>
+lth: https://pastebin.mozilla.org/9092381
+
+[17:11:55.000] <nbp>
+lth: it is fun to realize that reporting an error can generate a WASM compilation, in theory :P
+
+[17:13:54.000] <nbp>
+lth: I guess there is probably something wrong in my analysis script …
+
+[17:16:03.000] <nbp>
+This stack trace is just amazing!
+
+[17:17:33.000] <nbp>
+There is no way it can happen in practice, but the fact that it exists is fascinating.
+
+[18:41:09.000] <lth>
+holy cow
+
+[18:42:27.000] <lth>
+nbp: this is why nobody does conservative flow analysis :-)
+
+[18:42:37.000] <lth>
+everything reaches everything
+
+[20:54:40.000] <mgaudet>
+Dunno if anyone is going to splash, but I look forward to the slides from this: https://2018.splashcon.org/event/splash-2018-splash-i-all-about-javascriptcore-compilers
+
+[20:55:55.000] <mgaudet>
+Today I learned WebKit has DOM and CSS compilers 
+
+
+2018-08-31
+[09:14:21.000] <bbouvier>
+lth, hey, did you get all your answers about block-debugger-findscripts.js?
+
+[09:14:29.000] <lth>
+bbouvier: yes i think so
+
+[09:14:39.000] <lth>
+bbouvier: it uncovered a bug so that's good
+
+[09:14:46.000] <bbouvier>
+nice!
+
+[09:14:51.000] <lth>
+bbouvier: but the test case is confusing because it has what basically amounts to dead code
+
+[09:14:51.000] <bbouvier>
+lth, you're implementing real GC support in wasm?
+
+[09:14:58.000] <lth>
+bbouvier: well, eventually
+
+[09:15:09.000] <lth>
+bbouvier: the focus now is bug 1487327
+
+[09:15:12.000] <firebot>
+https://bugzil.la/1487327 — NEW, nobody⊙mo — Opt-in mechanism for experimental struct types and other ref functionality
+
+[09:15:23.000] <lth>
+which is subtle
+

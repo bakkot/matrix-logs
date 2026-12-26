@@ -1,0 +1,54 @@
+Thread 2024-07-08-01 in WHATWG
+
+2024-07-08
+[11:23:44.768] <annevk>
+krosylight: how are push subscriptions scoped currently? An origin can in theory create infinite service workers. Would each of them be able to get a push subscription? Or is there some implementation-defined limit?
+
+[14:32:06.303] <jrconlin>
+Hi, Push Engineer here.
+So, technically, a UserAgent could have as many subscriptions as there is numberspace in a UUID4. (Subscriptions are identified as "Channel IDs" or CHIDs). Push subscriptions are fairly cheap on the server side since at most they require adding a mostly empty row to a Bigtable database. The server then encrypts the UAID and CHID into the subscription URL and that's what you're getting back. Of course, having that many subscription updates will do frankly horrible things to the UA, which has to manage, decrypt, and process those subscriptions, so there's the very high likelihood that even if only a percentage of those subscriptions were active, you'd swamp the network and CPU for the UA. 
+
+[14:33:05.856] <jrconlin>
+If you're interested, the code we use is [here](https://github.com/mozilla-services/autopush-rs/). It's in rust, with Python integration tests.
+
+[14:34:40.752] <annevk>
+But what about a website? A website can have many service workers (infinite, in fact) which means it could single-handedly DOS? That'd be bad, no?
+
+[14:36:53.018] <jrconlin>
+By DOS, what are you intending to DOS? Our push server? The UA? 
+
+[14:38:55.909] <annevk>
+Not sure, maybe it doesn't really matter as it's all behind a permission anyway. But might be tricky for the end user to clean up if it goes bad and it's not anticipated.
+
+[14:39:24.564] <jrconlin>
+Push currently handles a ludicrous number of messages a minute. We are very free with 503 messages if we see a source generating a lot of messages, and even more generous with the backoff messages if we see some service ignoring the 503s.
+
+[14:39:41.204] <jrconlin>
+Ah, so you're thinking more on the UA side. 
+
+[14:41:10.618] <annevk>
+Yeah, I guess so. Services already have to scale and deal with abuse so the additional angle of many registrations for a single origin prolly doesn't hurt them much.
+
+[14:47:30.560] <jrconlin>
+Ok, so here are a few odd scenarios that could happen:
+1) Rogue site generates stupid number of ChannelIDs (push subscription endpoints). 
+Each UA has to record the subscription info locally, so at some point there may be resource restrictions that it hits. Added bonus, if they're a mobile device, there's also a "daily check-in" that can occur which would make their device potentially useless while that happens. Eventually, they'd just reinstall the browser, I guess? 
+2) Rogue site generates small number of subscriptions that it then barrages the UA with (ala https://mozilla-services.github.io/WebPushDataTestPage/ ) Mind you, the user has to agree to at least setting things up, and each push message popup identifies the source. User then has to disable the notification permission using native controls. 
+
+[14:49:46.906] <jrconlin>
+I mean, in a perfectly frictionless network filled with spherical cows, then I can see this as being a problem, but in reality, I think there will be a number of other factors at play. At most, the user uninstalls or resets their browser. Subscriptions are generally not synced by any of the browser publishers for A LOT of reasons, so the recovery will not cause the problem to happen, unless they do the same thing again.
+
+[14:50:38.771] <annevk>
+Yeah makes sense. I'm gonna ask around if we do anything, but I agree that things are prolly ok for the majority of cases.
+
+Thanks for the help!
+
+[14:50:54.057] <jrconlin>
+I also don't mean to dismiss your concern. It's very valid. FWIW, there are a few things I've seen in my monitoring that are sketchy as hell and I'd love to know more of what the heck those connections are doing.
+
+[14:51:43.810] <jrconlin>
+That said, PLEASE ask more questions like this. Poking at the protocol is really, really important and I absolutely welcome folk doing that.
+
+[14:53:15.890] <jrconlin>
+(Honestly? I'd be fine if the UA were to limit the number of push subscriptions to something, even if it were some arbitrary number like 256.) Like I said, the bulk of the work is more on the UA than the backend server. 
+

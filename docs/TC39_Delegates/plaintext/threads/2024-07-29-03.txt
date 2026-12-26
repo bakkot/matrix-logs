@@ -1,0 +1,251 @@
+Thread 2024-07-29-03 in TC39 Delegates
+
+2024-07-29
+[21:15:52.659] <rbuckton>
+> <@shuyuguo:matrix.org> keith_miller: but it might not be a linear/superlinear relationship at all, like what Ron was saying with "wait every 10th iteration" or something
+
+Not linear. Here's .NET's version of `pause()` (MIT Licensed): https://github.com/dotnet/runtime/blob/4c58b5a5132cb089b23d32cafe3fcfa7e615a0da/src/libraries/System.Private.CoreLib/src/System/Threading/SpinWait.cs#L144
+
+[21:18:39.625] <keith_miller>
+From skimming that code it does `Thread.Yield();` so it doesn't provide a hint?
+
+[21:20:11.750] <keith_miller>
+I agree it does sleep periodically but `sleep` is an independent concept.
+
+[21:20:37.772] <keith_miller>
+Which, I assume isn't intended to be part of your proposal?
+
+[21:26:51.855] <shu>
+yeah that particular implementation keeps a magic internal _count to determine
+
+[21:27:18.164] <shu>
+https://github.com/dotnet/runtime/blob/4c58b5a5132cb089b23d32cafe3fcfa7e615a0da/src/libraries/System.Private.CoreLib/src/System/Threading/SpinWait.cs#L225-L230
+
+[21:27:48.095] <shu>
+i am warming up to the idea of letting the VM do complete magic here without a userland hint
+
+[21:29:12.380] <keith_miller>
+I guess it's also weird because all of the examples are behaviors that the particular lock implementation wants and don't seem to be architecture specific.
+
+[21:31:08.074] <shu>
+the high-level goal here is for the VMs to do the optimal thing in both the interpreter (where the call overhead is huge) and in inlined code (where you can inline `pause`)
+
+[21:31:18.038] <shu>
+do you see a way to do that other than an implementation-defined hint parameter? that was my best idea
+
+[21:31:39.093] <shu>
+if that causes more confusion and problems, then i will drop it. but that also means giving up on that goal, which is too bad
+
+[21:32:38.670] <keith_miller>
+Do you just want consistent timing? Or are you looking for something else? I guess I don't see how you're anticipating the goal to be achieved.
+
+[21:33:25.388] <keith_miller>
+I don't see how the loop count is related to the JIT tier
+
+[21:33:44.719] <shu>
+i want consistent timing, yes
+
+[21:34:16.105] <shu>
+if i have a fast path loop:
+
+```
+do {
+  TryLock();
+  Atomics.pause(spins);
+} while (spins++ < kSpinCount)
+```
+
+[21:34:19.167] <keith_miller>
+I guess I still don't see how the loop hint helps with that?
+
+[21:35:00.352] <shu>
+what i was going for was, if that do-while loop is running in the interpreter, `Atomics.pause(spins)` would always execute one `pause`
+
+[21:35:01.594] <keith_miller>
+The goal seems reasonable. But wouldn't it just be implemented with extra pauses in the JIT?
+
+[21:35:22.173] <shu>
+if it's inlined JIT code, Atomics.pause(spins) would use `spins` to determine how many `pause`s
+
+[21:35:39.688] <shu>
+> <@keith_miller:matrix.org> The goal seems reasonable. But wouldn't it just be implemented with extra pauses in the JIT?
+
+well right, but i wanted the user to signal that intent instead of doing it for _all_ calls to `pause`
+
+[21:35:50.795] <shu>
+i don't think it's the end of the world to do it for all calls of pause, to be clear
+
+[21:35:54.824] <shu>
+i thought this would be uncontroversial
+
+[21:36:17.703] <keith_miller>
+Are you saying you want the total spin loop time to be the same between JIT and interpreter?
+
+[21:36:30.754] <shu>
+yes
+
+[21:36:40.754] <keith_miller>
+Or that any given pause is the same
+
+[21:36:41.706] <shu>
+i mean, or as close as feasible
+
+[21:36:49.802] <shu>
+not some hard real-time kind of guarantee
+
+[21:36:55.393] <keith_miller>
+I see, I misunderstood
+
+[21:37:18.719] <shu>
+if i write a mutex implementation in JS, i don't want the contention fast path to be waiting for longer/shorter depending on whether you're in the interpreter or in the JITs
+
+[21:38:54.106] <shu>
+there are different ways to accomplish that goal: i thought a hint parameter was the most flexible
+
+[21:40:16.512] <keith_miller>
+Hmm, it almost feels like the right way to express that would be `Atomics.compareExchangeWithRetry(..., count)` or something but idk
+
+[21:40:30.105] <keith_miller>
+Or at least less controversial at this point lol
+
+[21:41:10.621] <keith_miller>
+> <@shuyuguo:matrix.org> if i write a mutex implementation in JS, i don't want the contention fast path to be waiting for longer/shorter depending on whether you're in the interpreter or in the JITs
+
+I kinda agree but isn't that already up to scheduling in native-land anyway?
+
+[21:41:43.479] <shu>
+right, it's a best effort thing
+
+[21:41:46.655] <shu>
+my thread can certainly be preempted
+
+[21:42:10.343] <shu>
+i mean, that doesn't stop C++ implementations from trying to be clever with inline asm and spin counts even though it's also up to OS scheduling
+
+[21:42:27.892] <shu>
+since it shows enough improvement on enough workloads on enough OSes
+
+[21:45:34.078] <keith_miller>
+Yeah, idk, I think if I really cared about this enough I would probably just implement my spin loop in WASM where I have more control on the assembly that's generated anyway.
+
+[21:49:20.956] <shu>
+but i still have not heard a counter argument on why it's bad to have a hint
+
+[21:54:36.072] <keith_miller>
+If the hint does anything other than monotonically increase/decrease doesn't it kinda need to know the limit anyway?
+
+[21:55:05.073] <keith_miller>
+I don't think it's necessarily bad just that without any comment on what it means then it's unclear.
+
+[21:55:41.870] <shu>
+there would be an internal limit
+
+[21:55:59.210] <shu>
+like no matter waht the input is you'd never `pause` more than N times, whatever that is
+
+[21:56:03.409] <shu>
+50, 100
+
+[21:56:06.243] <keith_miller>
+Like what if I like to write my loops as `for (I = spinCount; I--;) Atomics.yield(i);`
+
+[21:56:18.673] <keith_miller>
+because it's less characters or w/e
+
+[21:56:57.796] <keith_miller>
+Wait then why not have the JIT inject a count into the IR?
+
+[22:00:15.525] <shu>
+> <@keith_miller:matrix.org> Like what if I like to write my loops as `for (I = spinCount; I--;) Atomics.yield(i);`
+
+yeah, that's fair
+
+[22:01:23.043] <shu>
+the guidance is that you pass monotonic increasing integers as hints that you are pausing for the Nth time
+
+[22:01:35.486] <shu>
+whatever strategy the VM chooses, it needs to understand that
+
+[22:01:38.845] <shu>
+it can then choose whatever
+
+[22:14:16.504] <keith_miller>
+Hmm, I guess, I'm a bit confused about the objection to monotonically increasing pauses? Isn't that morally the same as what you proposed today? If you want shorter and shorter waits just write your loop as a count down. We could even add such a note to the spec or MDN. What changed that made you think monotonic was a problem?
+
+[22:17:33.858] <shu>
+i probably overreacted
+
+[22:17:40.829] <shu>
+i am not really objected to monotonic increasing
+
+[22:18:06.997] <shu>
+i think it is slightly less ergonomic because i think monotonic decreasing wait time is the right default interpretation
+
+[22:18:13.456] <shu>
+but as you say i can of course just write the opposite loop
+
+[22:18:54.439] <shu>
+but it's easy to flip that around: why is monotonic increasing the right default?
+
+[22:19:15.070] <keith_miller>
+> <@shuyuguo:matrix.org> i think it is slightly less ergonomic because i think monotonic decreasing wait time is the right default interpretation
+
+I guess I disagree with that assumption but I don't have any data to back it up.
+
+[22:19:29.745] <shu>
+yeah, tbf neither do i
+
+[22:19:41.227] <keith_miller>
+In other contexts backoff is typically longer and longer I guess
+
+[22:19:41.811] <shu>
+the only tie-breaking data i see is there might be non-monotonic relationships that are reasonable as well
+
+[22:20:09.876] <shu>
+(and like, there's no way to check for non-compliance, so whatever relationship we _say_ in that step, an implementation can still do anything it wants)
+
+[22:20:35.981] <shu>
+so given that, i am also happy to say that the hint is monotonic increasing
+
+[22:21:04.043] <keith_miller>
+But non-monotonic seems like it would need to know the upper bound in most cases.
+
+[22:21:13.010] <shu>
+so does monotonic
+
+[22:21:20.443] <shu>
+you don't want a user to be able to `pause` for 2^53 times...
+
+[22:21:35.677] <keith_miller>
+Well that would presumably be a static cap?
+
+[22:21:40.034] <shu>
+right
+
+[22:22:22.021] <keith_miller>
+But e.g. if you wanted to do X -> X-1 -> X-2 -> X-1 -> X you need to know the midpoint
+
+[22:22:55.479] <keith_miller>
+I dunno, maybe we're way too deep into the bike shed lol
+
+[22:25:02.316] <keith_miller>
+I guess if I were reading the API I would like to have some intuition about how the VM should/might be using my hint that doesn't involve reading the implementation's source (if it's even available).
+
+[22:25:30.254] <keith_miller>
+Especially for such a low level API
+
+[22:26:06.632] <keith_miller>
+Anyway, I'll move this to the GH issue since that seems like the right place for this discussion at this point
+
+[22:27:43.822] <shu>
+i think what's crystallizing for me is that i am fine with dropping the complete implementation-defined language, because since it's timing only, you can do anything you want as an as-if implementation
+
+[22:27:54.952] <shu>
+so _any_ language about how _iterationNumber_ is used i'm fine with
+
+[22:27:58.857] <shu>
+we can say it's monotonic increasing
+
+[22:28:15.131] <shu>
+i'd prefer that to dropping the hint parameter entirely
+

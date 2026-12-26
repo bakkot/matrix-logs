@@ -1,0 +1,3046 @@
+2016-04-04
+[20:14:49.000] <nbp>
+sunfish: About sunfish:  Bug 1236114
+
+[20:14:53.000] <nbp>
+grmbl
+
+[20:15:16.000] <nbp>
+sunfish: About Bug 1236114, I am not sure where the discussion was going.
+
+[20:16:00.000] <nbp>
+sunfish: you asked me if we should not move the Sink phase before Range Analysis, and my argument is that we still want to get UCE before running the Sink phase.
+
+[20:16:37.000] <nbp>
+sunfish: as UCE will remove branches, and thus probably some last uses of instructions, which only have to be kept around for resume points.
+
+[20:17:12.000] <nbp>
+sunfish: Thus running the Sink phase before RangeAnalysis' UCE would cause us to have extra instructions live, while we could have them recovered on bailout.
+
+[20:37:36.000] <sunfish>
+nbp: what you're saying here makes sense
+
+[20:38:34.000] <sunfish>
+nbp: my concern was that the patch is splitting the range analysis pass into multiple parts, with some data structures and possibly special assumptions connecting them, and inserting a new and fairly complex pass in the middle
+
+[20:39:14.000] <sunfish>
+this is fairly scary, and i wanted to see if there were any other ways to organize the code to make it less scary
+
+[20:40:10.000] <nbp>
+sunfish: Should we scan for useless bit-ops independently of Range Analysis then?
+
+[20:41:12.000] <nbp>
+sunfish: Thus, not keeping a vector of useless bit-ops and just visit the entire graph to remove bit ops which are effectively no-ops after the Sink phase.
+
+[20:41:55.000] <sunfish>
+so, Sink needs to see the bitops?
+
+[20:42:46.000] <nbp>
+sunfish: Yes, Sink needs to see the unmodified data-flow
+
+[20:43:11.000] <sunfish>
+even though it's seeing the modified control flow?
+
+[20:43:38.000] <nbp>
+sunfish: the modified control flow is just a subset of the original control flow
+
+[20:43:52.000] <nbp>
+sunfish: which does not change the data flow.
+
+[20:44:27.000] <nbp>
+sunfish: And we do set the UseRemove flag on the operands of removed instructions
+
+[20:45:28.000] <nbp>
+sunfish: GVN has the foldsTo functions, but most of these are Constant propagation, thus even if they change the data-flow, they do not change the expected value.
+
+[20:45:58.000] <nbp>
+sunfish: by removing the bit-ops, we change the data-flow and the recovered semantic.
+
+[20:47:26.000] <nbp>
+sunfish: ok, the data-flow is still almost the same, but we lose the type coercion needed if the Range Analysis got too greedy.
+
+[20:49:46.000] <nbp>
+sunfish: recovered instruction are based on the implicit assumtion that we can re-execute the integer data-flow and get the expected double-value out of it.  But this does not hold as soon as we start making integer specifci optimizations.
+
+[20:50:47.000] <sunfish>
+ok, sounds good
+
+[20:51:34.000] <nbp>
+So, going for a new pass to get rid of useless bit-ops.  Without keeping RangeAnalysis state alive, I guess?
+
+[20:54:17.000] <sunfish>
+it's probably ok either way
+
+
+2016-04-05
+[10:01:13.000] <nbp>
+h4writer: Does the tracelogger has a way t log the compartment in addition to the function location?
+
+[10:01:36.000] <nbp>
+h4writer: Does it work with e10s enabled?
+
+[10:05:25.000] <h4writer>
+nbp, it works with threads and I want to say with different compartments. Checking
+
+[10:06:00.000] <nbp>
+h4writer: Is there a way to log the compartment pointer?
+
+[10:07:38.000] <nbp>
+h4writer: I am trying to evaluate how useful the LazyScript-parser cache would be after the bytecode cache
+
+[10:08:04.000] <nbp>
+h4writer: Thus I need to be able to associate script from their sources, and distinguish their compartments.
+
+[10:08:32.000] <h4writer>
+nbp, the different threads will be logged in different graphs
+
+[10:09:11.000] <h4writer>
+nbp, so you could log the compartment and the tracelogger id
+
+[10:10:34.000] <nbp>
+h4writer: ok, I will look a bit more after lunch, thanks for the pointers.
+
+[10:11:12.000] <h4writer>
+nbp, TraceLoggerForMainThread will give a TraceLoggerThread for that thread
+
+[10:11:44.000] <h4writer>
+nbp, TraceLoggerForCurrentThread for non main threads
+
+[10:14:35.000] <jandem>
+nbp: it is a gcc bug after all :) https://gcc.gnu.org/bugzilla/show_bug.cgi?id=70526#c6
+
+[10:14:47.000] <h4writer>
+nbp, a TraceLoggerThread has a TraceLoggerGraph: "graph_", which does the writing to files. And every TraceLoggerGraph has an "unique id" to save the graphs
+
+[10:14:50.000] <jandem>
+not a strict aliasing bug
+
+[10:15:06.000] <h4writer>
+nbp, e.g. tl-tree.%d.tl, with %d the id...
+
+[10:16:12.000] <h4writer>
+nbp, so if you want to correlate a tl-tree.%d.tl with a compartment, you'll need to print "the compartment and the corresponding TraceLoggerGraph pointer".
+
+[10:17:19.000] <h4writer>
+nbp, and during construction of the TraceLoggerGraph print the nextLoggerId (This id isn't saved in the TraceLoggerGraph class, only used in the constructor)
+
+[11:53:59.000] <nbp>
+jandem: Sounds like the Register code is good for fuzzing compilers :D
+
+[11:56:09.000] <nbp>
+jandem: SRA - scalar replacement of aggregates
+
+[12:46:44.000] <h4writer>
+nbp, fyi I created an etherpad about the issues on recover ins and how to solve them at: https://public.etherpad-mozilla.org/p/recoverins
+
+[12:53:49.000] <nbp>
+h4writer: I will push Bug 1236114 today.
+
+[12:54:33.000] <h4writer>
+nbp, thanks!
+
+
+2016-04-06
+[12:37:11.000] <nbp>
+jandem: I guess an intermittent compiler error might be able to explain why we did not notice this issue for a while.
+
+[12:37:39.000] <nbp>
+jandem: assuming that there is a constant background noise, that we see on other platform.
+
+[12:38:05.000] <jandem>
+nbp: the crashes on all platforms look very similar; i don't think they are background noise
+
+[12:39:19.000] <nbp>
+jandem: the beta spike is weird.  And also, why would we see a spike in only one major release and not the others?
+
+[12:39:41.000] <jandem>
+nbp: it's not just beta; it has been pretty bad on os x for a long time
+
+[12:39:47.000] <jandem>
+though maybe it got a bit worse
+
+[12:40:28.000] <jandem>
+nbp: i looked at some windows reports and it's pretty bizarre - for instance sometimes we have a bogus value for |this| resulting from r2 = r1 + $constant. r1 is correct (it's pushed on the stack after this) and r2 is also pushed and immediately read back into another register
+
+[12:41:10.000] <jandem>
+nbp: so either a hardware bug (but i saw this too many times to be convincing) or a race (but why aren't we seeing spike in other signatures if some other thread is corrupting the stack)
+
+[12:41:17.000] <jandem>
+nbp: still, a race would explain it best i think
+
+[12:41:46.000] <nbp>
+jandem: It could be a scheduling policy of threads.
+
+[12:42:32.000] <nbp>
+jandem: based on CPU counters, and we happen to frequently switch context at this location, but this would be weird that we don't get other reports
+
+[12:44:16.000] <jandem>
+nbp: it was #1 also in 44.0.2: https://crash-stats.mozilla.com/topcrashers/?platform=Mac+OS+X&product=Firefox&version=44.0.2&days=7
+
+[12:45:16.000] <jandem>
+there are some similar AssemblerX86Shared::* signatures
+
+[12:47:43.000] <nbp>
+jandem: 646 crashes in 44.0.2, and 6368 in 45.0.1
+
+[12:47:56.000] <jandem>
+nbp: the past 7 days
+
+[12:48:23.000] <nbp>
+jandem: how are we supposed to make stats with tiny windows of informations …
+
+[12:48:46.000] <jandem>
+crash stats can be hard to use sometimes
+
+[12:49:16.000] <jandem>
+it's claiming this signature got introduced 2014-04-07, but i don't think we can get those reports anymore
+
+[12:52:48.000] <nbp>
+what we got crash reports for a version that we did not produced:  45.0b99
+
+[13:08:34.000] <nbp>
+h4writer: When you tested without the MNop, did you also remove the MNops of the basic blocks?
+
+[13:08:59.000] <nbp>
+h4writer: ^ s/MNops of the basic block/ the entry resume point of the basic block/
+
+[13:10:14.000] <nbp>
+h4writer: technically, we could use any dominating resume point, as long as there is no side-effects.
+
+[13:11:02.000] <nbp>
+h4writer: Thus we could clone the entry resume point of a pure function up to the end of the function, if we were to allow our-self to discard every computation we made.
+
+[13:11:59.000] <nbp>
+h4writer: Thus completely removing the need for recover instructions :P
+
+[13:13:44.000] <h4writer>
+nbp, no, only removed the maybeInsertXXX
+
+[13:52:22.000] <nbp>
+h4writer: With the tracelogger output, do I have a simple way to make analysis on the regions?
+
+[13:52:50.000] <nbp>
+h4writer: I added a Start/Stop for compartments, in order to look for the Parser* under each compartment.
+
+[13:53:11.000] <h4writer>
+nbp, regions?
+
+[13:53:19.000] <nbp>
+h4writer: but I only get the full parse time for everything, and not within each compartment
+
+[13:55:07.000] <h4writer>
+nbp, the website output is quite rudimentary
+
+[13:55:30.000] <h4writer>
+nbp, you'll have to hack the output to get whatever you want
+
+[13:56:52.000] <h4writer>
+nbp, https://github.com/h4writer/tracelogger/blob/master/tools_v2/engine.js has a DataTree structure which you can use to read the data
+
+[13:57:38.000] <h4writer>
+nbp, or you can use Overview() which will iterate every item
+
+[16:34:52.000] <bbouvier>
+sunfish: ping, is it intended in wasm that int64 literals > INT64_MAX are legal, while those < INT64_MIN aren't?
+
+[19:13:23.000] <sunfish>
+bbouvier: i don't think there's a final answer yet
+
+[19:13:44.000] <sunfish>
+the current s-expr parser tries to accept anything that's a valid int64_t or uint64_t
+
+[19:13:48.000] <bbouvier>
+sunfish: ok, fwiw, i've finally let it as is, because a lot of tests were depending on that property
+
+[19:14:10.000] <sunfish>
+there's also https://github.com/WebAssembly/spec/pull/265
+
+[19:14:35.000] <sunfish>
+i don't know that anyone has a strong opinion about it
+
+
+2016-04-07
+[10:07:31.000] <jandem>
+gkw: i don't know if uplifting all differential bug fixes to ESR branches is necessary
+
+[10:08:07.000] <jandem>
+differential testing is valuable but uplifting is quite a bit of work for everyone involved
+
+[10:09:48.000] <jandem>
+but maybe it's not too bad once these initial bugs are uplifted
+
+[14:40:53.000] <decoder>
+i agree with jandem
+
+[14:41:00.000] <decoder>
+i dont think we should uplift that to ESR
+
+[14:41:17.000] <decoder>
+i also dont think it's valuable to test ESR, we should rather use the resources on central to find more regressions earlier
+
+[16:03:25.000] <efaust>
+I agree. We aren't going to uplift almost anything that we find in fuzzing on ESR anyway, right? It would have to be sec-high+?
+
+[16:11:29.000] <decoder>
+yes
+
+[18:04:23.000] <gkw>
+jandem: sure - I'm moving towards random repository testing (not all repos have equal chance of being tested, obviously m-c is going to be tested the most)
+
+[18:05:50.000] <gkw>
+there's a new train coming up, (m-c currently will be mozilla-aurora), whereas a new ESR just appeared, so I figured let's get all we can get (whatever is easy and approved)
+
+[18:50:44.000] <nbp>
+gkw: a new train?
+
+[18:50:56.000] <nbp>
+gkw: do you have more for us to read about?
+
+[19:06:57.000] <gkw>
+nbp: erm, I mean the next 49 train. The switchover is 25 April
+
+[19:07:31.000] <nbp>
+oh, ok, I thaught a new train model.
+
+
+2016-04-08
+[12:19:06.000] <decoder>
+gkw: I think random repository testing on release and ESR has very limited value
+
+[12:19:32.000] <decoder>
+we do not land feature work there + it's very unlikely that we will actually be able to fix bugs we find there
+
+[12:19:37.000] <decoder>
+we should focus on earlier stages
+
+[12:20:24.000] <decoder>
+the only type of bug you could potentially find there is the one arising due to incompatibility between a backport and the codebase in that branch
+
+[12:21:22.000] <decoder>
+since esr and release dont receive backports of any type of feature work and security fixes landing on these branches are typically small and non-risky (otherwise they typically lack approval), it is much more likely imho that we miss a bug in central than finding such a bug on esr
+
+[13:35:59.000] <nbp>
+h4writer: have you tried using rr with the tracelogger enabled?
+
+[13:36:17.000] <h4writer>
+nbp, haven't tried rr with the tracelogger yet
+
+[13:36:27.000] <h4writer>
+nbp, is it failing miserable?
+
+[13:36:36.000] <nbp>
+h4writer: I have tons of crashes in the browser, and tried it with rr, but this was damn slow.
+
+[13:37:07.000] <nbp>
+h4writer: I guess the amount of write it make make rr pain a lot with syscalls.
+
+[13:37:21.000] <h4writer>
+nbp, potentially, yes :(
+
+[13:39:12.000] <nbp>
+h4writer: I will test based on a newer version of Gecko, otherwise I would have to find a way to disable the write made by the TL to figure this issue.
+
+[13:39:36.000] <h4writer>
+nbp, it is quite easy to disable the write made by TL
+
+[13:40:36.000] <h4writer>
+nbp, https://dxr.mozilla.org/mozilla-central/source/js/src/vm/TraceLoggingGraph.cpp#461
+
+[13:41:32.000] <h4writer>
+hmm, okay it wouldn't be that easy
+
+[13:41:36.000] <nbp>
+h4writer: cool, I will try that if the newer version of Gecko keep failing as much
+
+[13:41:38.000] <h4writer>
+since it also read it sometimes  :(
+
+[13:41:51.000] <nbp>
+oh … :/
+
+[13:43:03.000] <h4writer>
+nbp, and what about disabling the graph?
+
+[13:43:23.000] <h4writer>
+nbp, by not providing EnableGraph on: TLOPTIONS=EnableGraph
+
+[13:43:59.000] <nbp>
+h4writer: when I do not give any TL env var, I do not see the issue :/
+
+[13:44:29.000] <h4writer>
+nbp, and when you keep the EnableMainThread,and EnableOffThread, but not the EnableGraph?
+
+[13:44:49.000] <nbp>
+h4writer: what are these doing exactly?
+
+[13:45:19.000] <h4writer>
+nbp, Tracelogger is made in two parts
+
+[13:45:59.000] <h4writer>
+nbp, first is a structure to keep everything in a buffer (no tree, but flat layout)
+
+[13:46:16.000] <h4writer>
+nbp, this provides the functionality for others to consume
+
+[13:46:46.000] <h4writer>
+nbp, one of the consumers is "Graph", which writes all information to a file format in tree like structure
+
+[13:47:09.000] <h4writer>
+nbp, another consumer is Javascript, which can read out the logged items (not the graph)
+
+[13:47:46.000] <h4writer>
+nbp, with EnableMainThread,and EnableOffThread you enable Tracelogger to log items in the buffers on the mainthread or offthread
+
+[13:48:08.000] <h4writer>
+nbp, with EnableGraph, you start the transfer from the buffer into a tree structure and writing that to a file
+
+[13:48:53.000] <nbp>
+ok, which explains why EnableMainThread alone, did not produce any result on disk.
+
+[13:54:29.000] <nbp>
+decoder: gkw: Tell me if you have any issue getting stack frames from core files.
+
+[13:54:41.000] <nbp>
+decoder: gkw: This has landed now.
+
+[14:04:20.000] <h4writer>
+jandem, ping
+
+[14:07:08.000] <nbp>
+h4writer: The problem goes away when I remove the EnableGraph switch :/
+
+[14:07:31.000] <h4writer>
+nbp, so the issue is in the graphing part :0 :(
+
+[14:08:18.000] <nbp>
+sounds like I should probably fallback to some stdout logging :(
+
+[14:08:22.000] <h4writer>
+nbp, I'm not aware of a bug in there currently.
+
+[14:08:30.000] <h4writer>
+nbp, yeah, sorry
+
+[14:08:35.000] <jandem>
+h4writer: pong
+
+[14:08:39.000] <h4writer>
+jandem, wrt to FlowAA, how do you interchangeable use typedef Vector<MDefinition*, XX, JitAllocPolicy> MDefinitionVector; with different XX? For the StoreDependency a 1 would be good, but for the blocks it should be 6 ... That's why StoreDependency use the '6' version ... I found no good way to work with them and change between them...
+
+[14:09:28.000] <h4writer>
+jandem, I think I found a way to get it working, but it is not as nice as I would like. So if you got an idea ...
+
+[14:10:09.000] <jandem>
+h4writer: could we recylce StoreDependencies maybe? i just want to avoid using 6 * sizeof(uintptr_t) * numberOfStores bytes
+
+[14:10:17.000] <jandem>
+recycle
+
+[14:10:28.000] <h4writer>
+jandem, not really
+
+[14:10:38.000] <h4writer>
+jandem, they need to be present till the end of the analysis
+
+[14:11:00.000] <h4writer>
+jandem, currently I'm thinking about creating StoreVector and using some template stuff when I get the values into the worklist
+
+[14:11:09.000] <h4writer>
+jandem, StoreVector would be length 1
+
+[14:11:29.000] <jandem>
+i think 1 makes sense
+
+[14:11:43.000] <jandem>
+JitAllocPolicy uses bump allocation so even if we need 6 that's not too bad
+
+[14:12:25.000] <jandem>
+an alternative is to not use either a pointer to a Vector or MDefinition*
+
+[14:12:29.000] <jandem>
+s/not//
+
+[14:13:16.000] <h4writer>
+jandem, yeah, I could do that as optimization
+
+[14:17:44.000] <h4writer>
+jandem, though is that still needed with StoreVector<1>. I know it is a bit larger, but means I cannot get a vector back and need to provide [X], length() etc myself 
+
+[14:18:27.000] <jandem>
+h4writer: i think <1> is fine
+
+[15:41:51.000] <nbp>
+h4writer: I was wondering, I do not seem to have anything related to the content process when I use the TraceLogger.
+
+[15:42:17.000] <nbp>
+h4writer: I only see scripts which are from resources, chrome, or self-hosted
+
+[15:50:39.000] <h4writer>
+nbp, sorry, can I answer another time? I need to run
+
+[15:50:45.000] <h4writer>
+maybe tonight
+
+[15:51:00.000] <nbp>
+h4writer: no problem
+
+[15:51:04.000] <h4writer>
+nbp, ttyl
+
+
+2016-04-09
+[00:19:03.000] <gkw>
+nbp: added in https://github.com/MozillaSecurity/funfuzz/blob/e5d9a19/util/gdb-quick.txt#L5
+
+[12:08:25.000] <nbp>
+gkw: You might want to a "backtrace 0" to work around another gdb issue.
+
+[12:08:33.000] <nbp>
+gkw: before doing backtrace/
+
+[15:45:59.000] <gkw>
+nbp: done: https://github.com/MozillaSecurity/funfuzz/blob/638431b/util/gdb-quick.txt#L8
+
+[15:46:45.000] <nbp>
+gkw: how does it look like so far?
+
+[15:47:07.000] <gkw>
+nbp: don't know yet. Now in Taipei, busy with other stuff
+
+[15:47:23.000] <gkw>
+meanwhile also dealing with regexp fallout from arai
+
+[15:47:32.000] <nbp>
+gkw: haha ok.
+
+[15:47:55.000] <nbp>
+gkw: I am looking at making a project which can theoritically help us on the Q10.
+
+[15:48:13.000] <gkw>
+clang-compiled binaries?
+
+[15:48:15.000] <gkw>
+cool!
+
+[15:48:34.000] <nbp>
+gkw: not by reducing them, but by providing a causality graph.
+
+
+2016-04-12
+[05:17:31.000] <arai>
+what kind of optimization happens between "pass08-Alias analysis-mir" and "pass09-GVN-mir" ?  what should I do if I want to apply some optimization based on the graph in "pass09-GVN-mir" ?
+
+[05:18:16.000] <arai>
+I want to convert "loadfixedslot + regexp" into "constant"
+
+[05:18:47.000] <arai>
+but the operand of loadfixedslot is not regexp before "pass09-GVN-mir"
+
+[05:18:50.000] <arai>
+it's phi
+
+[05:21:34.000] <arai>
+so it's not possible in IonBuilder::inlineSOMETHING
+
+[05:24:18.000] <arai>
+also, if I convert "loadfixedslot + regexp" into "constant" at that point, can it remove the branch based on its value?
+
+[05:26:45.000] <arai>
+its about bug 1263340
+
+[05:27:59.000] <arai>
+when I just replace the global/sticky access from property access to loadfixedslot, it doesn't improve performance much
+
+[05:29:08.000] <arai>
+then, the value of flags is constant, so we should be able to convert it to constant, and remove the branch for global vs non-global
+
+[07:48:38.000] <arai>
+wow.... std_Math_min is *not* inlined for ToLength(R.lastIndex) :(
+
+[07:49:23.000] <arai>
+or maybe the path is not used?
+
+[08:10:27.000] <arai>
+anyway, manually comparing with 2**53-1 is faster...
+
+[08:25:22.000] <arai>
+the problem was not so simple :/  changing the std_Math_min to manual comparison makes some benchmark better, and some others worse
+
+[09:06:02.000] <h4writer>
+arai, strange! Should be inlined normally (if path is used)
+
+[09:06:32.000] <arai>
+h4writer: if the path has never been used, it won't be inlined?
+
+[09:06:58.000] <h4writer>
+arai, if that particular branch isn't used, it won't been inlined
+
+[09:07:08.000] <arai>
+ah
+
+[09:07:20.000] <h4writer>
+arai, since we don't have runtime information about it
+
+[09:07:27.000] <arai>
+I think that's the case
+
+[09:07:38.000] <h4writer>
+ah ok
+
+[09:07:50.000] <arai>
+because lastIndex is 0
+
+[09:08:18.000] <arai>
+I thought it can be inlined as all arguments types are known
+
+[09:08:31.000] <arai>
+maybe, it's because return type is unknown?
+
+[09:08:43.000] <h4writer>
+arai, hopefully soonish we will have pgo, which will remove that branch in that case
+
+[09:09:08.000] <arai>
+I see :)
+
+
+2016-04-13
+[09:44:04.000] <h4writer>
+jandem, ping
+
+[09:44:13.000] <jandem>
+h4writer: pong
+
+[09:44:30.000] <h4writer>
+jandem, I was just looking into the regressions of RegExp adjustments a bit
+
+[09:44:37.000] <h4writer>
+jandem, esp. on ss
+
+[09:45:20.000] <h4writer>
+jandem, I think the consensus is that the work is definitely better having it in selfhosted code, right?
+
+[09:45:47.000] <h4writer>
+jandem, but that hurts us a lot on small benchmarks that do regexp. Since we only start to go fast, whenever the regexp code becomes hot (ionmonkey)
+
+[09:46:47.000] <jandem>
+h4writer: what's slow about it now?
+
+[09:47:09.000] <h4writer>
+jandem, more bytecode running mostly in interpreter/baseline
+
+[09:47:56.000] <h4writer>
+jandem, before we went into c++ code (which is already fast, since it is compiled by gcc)
+
+[09:48:37.000] <h4writer>
+jandem, therefore I was wondering about populating those functions with types already and make them hot already (usecount: 1000)?
+
+[09:48:49.000] <h4writer>
+jandem, (those selfhosted functions)
+
+[09:49:28.000] <h4writer>
+jandem, that way we don't have the startup time needed before compiling
+
+[09:50:03.000] <h4writer>
+jandem, that decreases the regression on e.g. sunspider-regexp-dna from 10 to 8. (Before 7)
+
+[09:50:43.000] <h4writer>
+jandem, and we are running in ionmonkey, which assume we still need to improve wrt hoisting etc, which would bring us back around to speed before
+
+[09:51:37.000] <h4writer>
+jandem, I currently see no other way, since we are stuck in interpreter/baseline, which will offcourse be slower because of the more bytecode ...
+
+[09:52:06.000] <jandem>
+h4writer: what about unpack-code? that one is huge
+
+[09:52:16.000] <h4writer>
+jandem, sec, I'll take a look
+
+[09:54:37.000] <h4writer>
+jandem, decreases it from 80 to 75, looking closer with tracelogger now
+
+[09:58:19.000] <h4writer>
+jandem, we are recompiling a function a few times
+
+[09:58:48.000] <h4writer>
+jandem, i.e. not related to the slow start. unpack-code takes long enough ;)
+
+[09:59:48.000] <jandem>
+h4writer: i wonder how big the ss regression is with that fixed
+
+[09:59:54.000] <jandem>
+h4writer: unpack-code i mean
+
+[10:00:20.000] <h4writer>
+jandem, ok, I'll look to fix that
+
+[10:00:40.000] <jandem>
+h4writer: thanks for looking into that
+
+[10:01:33.000] <h4writer>
+jandem, (got a small hunch this is related to str.replace(new RegExp("/t"+b+"/"), ""), seeing different objects the whole time
+
+[10:56:01.000] <arai_>
+jandem: ping
+
+[11:02:51.000] <jandem>
+arai: I'll be back in 30 minutes or so. Is this about the needinfo?
+
+[11:03:16.000] <arai>
+jandem: yes
+
+[11:04:48.000] <arai>
+jandem: I need some pointer where to look into actually, or how to solve it
+
+[11:08:04.000] <jandem>
+arai: ok let's see..
+
+[11:11:48.000] <arai>
+thank you :)
+
+[11:12:36.000] <jandem>
+arai: so what part of the slice change regressed it?
+
+[11:13:04.000] <jandem>
+arai: the result no longer has the same group as the object?
+
+[11:14:25.000] <arai>
+jandem: my guess is the comment #5 there, but I'm not sure if it's correct
+
+[11:14:46.000] <arai>
+so, yes, I think the group is the issue
+
+[11:14:52.000] <jandem>
+arai: oh right
+
+[11:22:12.000] <jandem>
+arai: see how inlineArrayPopShift uses pushTypeBarrier?
+
+[11:22:23.000] <jandem>
+arai: you could try doing the same here
+
+[11:22:30.000] <jandem>
+after you remove the setResultTypeSet call
+
+[11:23:10.000] <arai>
+jandem: thanks, I'll look into it!
+
+[11:24:03.000] <jandem>
+cool. The alternative is to only inline it if the type information says it's okay
+
+[11:24:07.000] <jandem>
+but that's more complicated
+
+[11:24:22.000] <jandem>
+maybe at some point we'll need to add a way to guard against that though
+
+[11:28:58.000] <arai>
+yeah, it would be nice if we can check it at compile-time
+
+[11:49:31.000] <evilpie>
+is IONFLAGS with logs working by default in optimized builds?
+
+[12:12:02.000] <arai>
+jandem: thanks! it works like a charm :D
+
+[12:17:52.000] <evilpie>
+jandem: so I get a GetPropertyCache, but the value is also constant folded?
+
+[12:19:18.000] <evilpie>
+https://usercontent.irccloud-cdn.com/file/lyQ67CGR/func04-pass00-BuildSSA-mir.gv.png
+
+[12:49:53.000] <jandem>
+arai: great!
+
+[12:49:57.000] <jandem>
+evilpie: looking
+
+[12:52:06.000] <jandem>
+evilpie: well you get a type barrier before the constant
+
+[12:52:35.000] <evilpie>
+so we can't remove the getprop in that case?
+
+[12:52:53.000] <jandem>
+see IonBuilder::inTryFold
+
+[12:53:20.000] <jandem>
+maybe you can do something similar in getElemTryGetProp
+
+[12:53:50.000] <evilpie>
+oh we aren't doing this yet?
+
+[12:54:44.000] <jandem>
+evilpie: no, should be nice to add this for getprop and then also for getElemTryGetProp
+
+[12:55:00.000] <jandem>
+we do this for existing properties but not the missing property case i think
+
+[12:55:39.000] <evilpie>
+ok sounds fun, let me try
+
+[12:56:05.000] <jandem>
+evilpie: maybe we can make inTryFold more generic and then use it for both in and getprop
+
+[12:58:23.000] <evilpie>
+isn't executing just "property.isOwnProperty(constraints())" already going to add a constraint?
+
+[13:00:46.000] <jandem>
+yes it is
+
+[13:01:32.000] <jandem>
+maybe for getprop we can do this only if the observed return type is undefined
+
+[13:01:43.000] <jandem>
+to avoid adding unnecessary constraints
+
+[13:10:40.000] <h4writer>
+arai, ping
+
+[13:10:45.000] <arai>
+h4writer: pong
+
+[13:12:32.000] <h4writer>
+arai, I just created bug 1264264
+
+[13:12:41.000] <arai>
+looking
+
+[13:12:55.000] <h4writer>
+arai, it is about sunspider-unpack-code.js
+
+[13:13:05.000] <h4writer>
+arai, the biggest regression we have on SS
+
+[13:13:18.000] <h4writer>
+arai, seems like the bulk is an optimization that got removed
+
+[13:14:10.000] <h4writer>
+arai, now I wanted to coordinate with you on this. I'm not sure how much work you still have on fuzzers and how much time it would take for you to fix bug 1264264 properly?
+
+[13:15:32.000] <h4writer>
+arai, therefore trying to understand if you are willing to fix it, or if I should dive in. (which presumable will take longer, since you know that code better). Since one can only do so much in the time he has ...
+
+[13:15:44.000] <arai>
+most of known fuzzbugs are done at least locally
+
+[13:16:05.000] <h4writer>
+arai, oh really! Awesome
+
+[13:17:23.000] <h4writer>
+arai, nice job on that!
+
+[13:17:29.000] <arai>
+I think I can work on bug 1264264 as soon as I finish the fuzzbugs, maybe in a few days
+
+[13:17:35.000] <arai>
+thanks :)
+
+[13:18:10.000] <h4writer>
+arai, ok in that case I will let you do that, thanks!
+
+[13:23:11.000] <arai>
+maybe, we should implement the check as self-hosting intrinsic, and inline it in self-hosted JS.
+
+[13:26:02.000] <h4writer>
+arai, yeah, I was also thinking that would be the easiest way
+
+[13:45:15.000] <evilpie>
+working \o/
+
+
+2016-04-14
+[02:41:06.000] <gkw>
+nbp: ping about bug 1236114
+
+[09:07:14.000] <nbp>
+gkw: are you still looking to backport to esr?
+
+[09:07:32.000] <gkw>
+nbp: ? not me to backport
+
+[09:07:42.000] <gkw>
+nbp: but yeah I'm testing a little esr (not a lot)
+
+[09:08:30.000] <nbp>
+gkw: should we still request esr45?
+
+[09:08:39.000] <gkw>
+nbp: which bug?
+
+[09:09:19.000] <nbp>
+bug 1236114
+
+[09:09:40.000] <gkw>
+nbp: sure, please
+
+[09:10:27.000] <nbp>
+gkw: I am not sure I want to ask for moving this one to esr.
+
+[09:10:41.000] <nbp>
+gkw: for the same reason I prefered to wait.
+
+[13:10:09.000] <nbp>
+decoder: are you using the Spidermonkey unwinder yet?
+
+[13:10:33.000] <nbp>
+decoder: I would expect it to trigger on Bug 1238577
+
+[13:13:33.000] <h4writer>
+hmmm, would it?
+
+[13:13:52.000] <h4writer>
+enabling a new part of the code and running jit-code and after 1000 tests  still no failure :0
+
+[13:13:59.000] <h4writer>
+*jit-tests
+
+[13:14:23.000] <h4writer>
+3000 now!
+
+[13:14:34.000] <h4writer>
+busted :(
+
+[13:14:52.000] <h4writer>
+one could only dream ;)
+
+[13:15:22.000] <h4writer>
+nbp, how is pgo going? Any progress or still battling against bugs?
+
+[13:16:02.000] <decoder>
+nbp: no, i didnt have time yet. we have so many things to do right now
+
+[13:16:03.000] <nbp>
+h4writer: I am working on getting JSOP_PCCOUNT to avoid interpreter regression at the moment
+
+[13:16:12.000] <decoder>
+i have to do some goals first
+
+[13:16:32.000] <nbp>
+h4writer: then I found that enabling pgo will prevent relazification, so I will double check that, and land it after.
+
+[13:16:51.000] <h4writer>
+nbp, oh, how does the JSOP_PCCOUNT help?
+
+[13:18:12.000] <nbp>
+h4writer: JSOP_PCCOUNT helps because at the moment we use the steping mechanism of the Debugger to count for the code coverage in the interpreter.  Counting on dedicated op, will divide by ~2 the number of jumps in the interpreter
+
+[13:18:50.000] <nbp>
+h4writer: sadly Ion has a lot of hardcoded assumption on the format of the bytecode :/
+
+[13:19:00.000] <h4writer>
+nbp, ah I see
+
+[13:19:21.000] <nbp>
+h4writer: https://bugzilla.mozilla.org/show_bug.cgi?id=1261826
+
+[13:19:46.000] <h4writer>
+nbp, yeah cfg in IM is quite ugly. I assume it could have been made better now, but at that time the bytecodes were changed very frequently
+
+[13:19:53.000] <nbp>
+h4writer: I hope to finish it today or tomorrow
+
+[13:20:13.000] <h4writer>
+nbp, gl!
+
+[13:21:22.000] <nbp>
+h4writer: the other bug should take me a day or so, so branch pruning should land hopefully next week.
+
+[13:22:08.000] <h4writer>
+nbp,  so just after the merge, that's not bad!
+
+[13:22:30.000] <nbp>
+h4writer: good call.
+
+[13:22:44.000] <nbp>
+/me never recall when branches are changing.
+
+[13:22:54.000] <h4writer>
+/me looks at #jsapi topic
+
+[13:24:10.000] <h4writer>
+nbp, did you already notice decreases in IonBuilder compilation times due to it? Or recompilation taking resources away?
+
+[13:25:04.000] <nbp>
+h4writer: I did not look at that, I only toook an overview of benchmarks, and why some were taking a lot more time.
+
+[13:25:18.000] <nbp>
+h4writer: … and fixing long standing issues to them away
+
+[13:25:25.000] <h4writer>
+nbp, I see
+
+[13:26:02.000] <nbp>
+h4writer: I bet we are saving some compilation time, when I see some of the graph of branch pruning, but I have not used the tracelogger to confirm any.
+
+[13:26:38.000] <h4writer>
+nbp, ok, I see
+
+[13:27:09.000] <h4writer>
+nbp, when looking to selfhosted code, I assume pgo will be quite effective there
+
+[13:27:16.000] <nbp>
+h4writer: this will probably also put some pressure on recover instructions.
+
+[13:27:40.000] <nbp>
+h4writer: indeed, this is part of the reason I am doing it.
+
+[13:28:11.000] <nbp>
+h4writer: if you look at for-of from late December, this is because of the removal of self-hosted branches.
+
+[13:29:08.000] <h4writer>
+nbp, yeah the recent added regexp stuff will also need it ;)
+
+[13:29:41.000] <h4writer>
+nbp, "need it" => might be easier to do some optimizations when the not-used branches are gone
+
+[13:29:46.000] <nbp>
+h4writer: https://arewefastyet.com/#machine=28&view=single&suite=misc&subtest=basic-array-forof&start=1450854835&end=1450914219
+
+[13:31:26.000] <h4writer>
+nbp, cool!
+
+[13:33:20.000] <nbp>
+Whoa, Firefox for-of is already faster than v8 c-style for loop.
+
+[13:34:36.000] <nbp>
+arf no :( this is only turbofan
+
+
+2016-04-15
+[04:32:11.000] <jandem>
+efaust: you'll find this interesting - i got one crash dump back so far and the 0xe5 bytes are in the 4096 - 16383 range
+
+[04:32:39.000] <jandem>
+the dump says 4095 - 16384, but those are the first non-0xe5 bytes *outside* the range
+
+[04:33:16.000] <jandem>
+/me has to run, looking forward to more crash dumps to see if they have similar patterns
+
+[08:48:33.000] <efaust>
+hmmm, exactly 3 pages makes some sense, but strange to see it in the middle
+
+[09:18:28.000] <nbp>
+jandem: Do we encode the pointer, or the fosset in the vector?
+
+[09:18:36.000] <nbp>
+s/fosset/ofsset
+
+[09:18:43.000] <nbp>
+grmbl … you get it.
+
+[09:19:38.000] <h4writer>
+nbp, s/ofsset/tesffo/ ?
+
+[09:20:01.000] <nbp>
+h4writer: yes, almost
+
+[09:20:10.000] <efaust>
+nbp: the offsets
+
+[09:20:30.000] <efaust>
+nbp: but, persumably, we can get the ptrs involved
+
+[09:24:11.000] <nbp>
+Is there a MALLOC_OPTION to force realloc to use a new space?
+
+[09:26:27.000] <efaust>
+why would we ever realloc that vector smaller?
+
+[09:27:27.000] <nbp>
+efaust: I do not see any reasons
+
+[09:27:49.000] <nbp>
+efaust: on the other hand, I do not understand why the first 4kb would not be poisonned.
+
+[09:28:08.000] <efaust>
+nbp: I agree on both, unfortunately :/
+
+[09:28:43.000] <efaust>
+jandem: are these 32, or 64-bit crashes?
+
+[09:29:04.000] <nbp>
+efaust: we have similar crashes on android, so both.
+
+[09:29:45.000] <jandem>
+efaust: mac is 64 bit, windows only 32 bit
+
+[09:30:22.000] <efaust>
+jandem: and both systems have 3 page poisonings?
+
+[09:30:24.000] <jandem>
+the android crashes i'm mostly ignoring because i've less confidence in the code there, but yes, those could be related
+
+[09:30:58.000] <jandem>
+efaust: we only have a single mac crash report so far, we need more reports
+
+[09:31:10.000] <efaust>
+I agree that ehoogeveen|afk's analysis seems plausible, with a realloc, but I don't understand how that could happen
+
+[09:31:54.000] <jandem>
+windows crashes less than mac, maybe we could uplift those diagnostics to aurora, but for now i'll just wait a few days
+
+[09:32:16.000] <efaust>
+jandem: any idea what 0x00003000 is in x86? :/
+
+[09:32:39.000] <efaust>
+oh, wait, no
+
+[09:32:40.000] <efaust>
+nevermind
+
+[09:32:43.000] <efaust>
+that makes no sense
+
+[09:32:49.000] <efaust>
+since the first page isn't poisoned
+
+[09:33:10.000] <jandem>
+onlinedisassembler.com is very useful
+
+[09:33:17.000] <jandem>
+i've used it a lot lately
+
+[09:35:31.000] <efaust>
+ah, yes good ol' add (%eax), %al
+
+[09:35:38.000] <efaust>
+"zero town"
+
+[09:36:06.000] <efaust>
+(when writing code in kernel mode, you often find yourself crashing in a wash of zeroes that you accidentally called into)
+
+[09:36:17.000] <nbp>
+jandem: efaust: by the way the 0xe5 pattern was made to avoid a nop-slide by using a pattern which is made of priviledged instruction.
+
+[09:36:32.000] <efaust>
+nbp: :)
+
+[09:36:46.000] <nbp>
+it used to be a nop slide :/
+
+[09:36:48.000] <jandem>
+that reminds me, we shoudl still change our jit code poison value
+
+[09:36:53.000] <jandem>
+from 3b
+
+[09:37:08.000] <efaust>
+is 3b a valid instruction?
+
+[09:37:15.000] <jandem>
+https://www.onlinedisassembler.com/odaweb/DGAUW5bb/0
+
+[09:37:15.000] <efaust>
+like, one that won't crash immediately?
+
+[09:37:35.000] <efaust>
+blech
+
+[09:37:52.000] <efaust>
+it...could crash :P
+
+[09:38:45.000] <nbp>
+jandem: where do we use this poison?
+
+[09:39:26.000] <jandem>
+nbp: in JitCode::finalize
+
+[09:39:41.000] <jandem>
+it got moved a bit for w^x, but that's the idea
+
+[09:40:06.000] <jandem>
+maybe e6
+
+[09:40:13.000] <jandem>
+it's an OUT instruction, similar to IN (e5)
+
+[09:41:50.000] <nbp>
+e6 is used as another pattern for jemalloc if I recall
+
+[09:42:08.000] <nbp>
+and we probably want to choose a different one based on the architecture.
+
+[09:42:19.000] <jandem>
+hm, e4 is the allocated junk pattern
+
+[09:42:48.000] <jandem>
+unfortunately on x86 almost everything is valid code :P
+
+[09:43:26.000] <efaust>
+heh
+
+[09:46:01.000] <nbp>
+jandem: 0x75fe :D
+
+[09:46:23.000] <jandem>
+nbp: haha
+
+[09:47:04.000] <ehoogeveen>
+Thinking about it more, an in-place realloc isn't the *only* possibility - that 12KB poisoned region could just be a previously allocated block
+
+[09:48:38.000] <nbp>
+ehoogeveen: but then our assembler buffer should not be 131k
+
+[09:49:06.000] <jandem>
+ehoogeveen: somehow i think it's more likely that jemalloc incorrectly fills our memory (on another thread), but that's also weird
+
+[09:49:10.000] <ehoogeveen>
+nbp: Unless we resized from 4k straight to 131k, but yeah
+
+[09:49:11.000] <nbp>
+wait this is even weirder …  we have a valid assembly buffer except that a sub-part of it is poisonned.
+
+[09:49:58.000] <nbp>
+ehoogeveen: could that be a double free issue?
+
+[09:50:41.000] <efaust>
+nbp: you can't get a double free without a painful assertion, right? There's no way the buffer will have a header that looks validly allocated
+
+[09:50:51.000] <jandem>
+i've hit this crash exactly once on Mac, last week. I do sometimes see other crashes (graphics)
+
+[09:50:55.000] <efaust>
+/me isn't familiar with jemaloc internals
+
+[09:51:06.000] <efaust>
+malloc, even
+
+[09:51:34.000] <nbp>
+efaust: in theory yes, but we all know how the theory goes.
+
+[09:51:36.000] <ehoogeveen>
+Yeah, I need to look into how regions inside arenas are stored
+
+[09:51:38.000] <efaust>
+nbp: because I also thought double free, but I expected some aliasing, and that the first byte would be poisoned.
+
+[09:52:03.000] <efaust>
+i.e. if we allocated the block between the two frees
+
+[09:52:19.000] <nbp>
+efaust: also, for large spaces, the allocator probably store the meta data else-where
+
+[09:52:59.000] <efaust>
+nbp: really? even if the caller doesn't need a specific (larger than 8byte) alignment?
+
+[09:53:02.000] <efaust>
+OK
+
+[09:54:13.000] <ehoogeveen>
+If it stored headers inline, that would probably mess with its size bins, but I'm not 100% sure
+
+[09:54:29.000] <ehoogeveen>
+Well, I guess the header could be included in the bin size
+
+[09:55:02.000] <nbp>
+ehoogeveen: do we have jemalloc assertions against double free in production?
+
+[09:55:06.000] <efaust>
+if the header is external, then we can never expain this with a double free, though, right?
+
+[09:55:26.000] <efaust>
+because you can never free just a subset, in such a model?
+
+[09:55:43.000] <efaust>
+maybe I am misthinking about this, but that makes sense to me
+
+[09:55:48.000] <nbp>
+efaust: the double free is not from us, but from some other allocation in Gecko
+
+[09:55:57.000] <ehoogeveen>
+nbp: I'm not sure
+
+[09:56:32.000] <efaust>
+nbp: yeah, but we have allocate it in the middle, which will update the external headers
+
+[09:56:54.000] <nbp>
+efaust: which had the space before we reserved it, and free it a first time, allowing us to allocate there.  And free a second time after we allocated much more.
+
+[09:57:17.000] <efaust>
+yeah, but then we set the size....
+
+[09:57:32.000] <nbp>
+efaust: which will poison the code in the middle, and also allow anybody to write in the middle of our generated code :/
+
+[09:57:36.000] <efaust>
+unless jemalloc has a sized free that I don't know about?
+
+[09:57:41.000] <nbp>
+jandem: We need a checksum!
+
+[09:58:37.000] <efaust>
+jandem already suggesting scanning for e5s every add, and crashing, and then hoping the other offending thread was still running, and would show up in the dump
+
+[09:58:41.000] <efaust>
+suggested, even
+
+[09:59:47.000] <nbp>
+I don't think this would help find one thread among the ~50 threads that we have.
+
+[10:02:38.000] <efaust>
+ok, what if we're both right
+
+[10:02:44.000] <efaust>
+what about realloc-after-free
+
+[10:03:03.000] <efaust>
+someone had a 16k buffer
+
+[10:03:06.000] <efaust>
+freed it
+
+[10:03:08.000] <efaust>
+we got it
+
+[10:03:13.000] <efaust>
+and then the realloc it down to 4k
+
+[10:03:21.000] <efaust>
+leaving poison everywhere
+
+[10:03:29.000] <efaust>
+as ehoogeveen points out
+
+[10:04:01.000] <nbp>
+efaust: we have a 131k buffer
+
+[10:04:06.000] <nbp>
+not 16k
+
+[10:04:37.000] <efaust>
+nbp: yeah, but say they free it, and it's right at the brk-point
+
+[10:04:50.000] <ehoogeveen>
+efaust: jemalloc poisons for in-place reallocs as well, so it could be a 16k buffer resized in-place down to 4k, or a 4k region in a previously deallocated 16k buffer
+
+[10:04:51.000] <efaust>
+nbp: so that when we alloc, we map in more pages, and pass the same pointer back out
+
+[10:05:05.000] <nbp>
+if we the poisoned were coming from our code making a realloc, then we would have kept these poisoned value around for a long while.
+
+[10:05:15.000] <efaust>
+ehoogeveen: yeah, that's what I meant, an in-place realloc.
+
+[10:05:31.000] <efaust>
+nbp: no, from gecko's code realloc
+
+[10:05:47.000] <efaust>
+nbp: it's the same idea, just instead of double free, it's realloc-after-free
+
+[10:06:18.000] <nbp>
+efaust: then the beginning of the buffer should be poissoned too?
+
+[10:06:59.000] <ehoogeveen>
+But why would we go from 4k to more than 128k without touching the bytes in between? Do we have logic to reserve such a large size? And then why would we jump to a place we haven't touched?
+
+[10:07:04.000] <efaust>
+nbp: no, because the poisoning happens when then "resize their buffer" from 16k down to 4k. That means they leave 4k untouched, and poison the other 12
+
+[10:07:47.000] <efaust>
+ehoogeveen: I've been operating under the assumption that we put code there, and it got poisoned out from under us.
+
+[10:07:57.000] <efaust>
+perhaps that's not true
+
+[10:08:18.000] <nbp>
+ehoogeveen: that I have no idea, but I guess this can be cause if we have a copy which copy the content of a vector, without resizing it.
+
+[10:09:02.000] <ehoogeveen>
+Yeah, I'm wondering if there's some memcpy going on that only copies over the first 4k
+
+[10:09:37.000] <ehoogeveen>
+But some other thread resizing the buffer out from under us (and causing the poison) also seems like a possibility
+
+[10:10:08.000] <nbp>
+That would mean that the same head of the allocation appears in 2 different thread.
+
+[10:10:27.000] <efaust>
+nbp: that's how use-after-free works, unfortunately :/
+
+[10:10:34.000] <efaust>
+oh, I see
+
+[10:10:46.000] <efaust>
+but your point is that they have to have different arenas, then?
+
+[10:10:47.000] <nbp>
+efaust: use-after-free could be any offsets in your allocation space.
+
+[10:11:12.000] <nbp>
+having larger allocation increase the likelyhood to be hit by a use-after-free
+
+[10:11:16.000] <efaust>
+nbp: yeah, but not to have valid-looking metadata?
+
+[10:11:30.000] <nbp>
+indeed
+
+[10:11:45.000] <efaust>
+so the resize can't be the bug, right? because otherwise, we would pave the whole buffer from 4k to the end?
+
+[10:12:02.000] <nbp>
+regexp compiler is synchronous at the moment, so at the moment the main thread is the only theoritical owner.
+
+[10:12:36.000] <efaust>
+nbp: you can still possibly get this behavior with one thread
+
+[10:12:47.000] <efaust>
+in fact, it makes the aliasing more likely
+
+[10:13:10.000] <efaust>
+but I think I've convinced myself that you can never get the metadata aligned to just nuke a piece of the allocation
+
+[10:13:24.000] <nbp>
+Also, I recall reading that jemalloc had a per-thread allocation pool.  Which would mean that the allocation got made in the main thread and resized on another thread.  (unless large allocations have a shared common pool)
+
+[10:13:29.000] <ehoogeveen>
+If we had a 16k buffer, and one thread resized it down to 4k, then another resized it up to 128k, I think we would see this
+
+[10:13:59.000] <efaust>
+ehoogeveen: aha.
+
+[10:14:05.000] <ehoogeveen>
+Though that could happen on a single thread too
+
+[10:14:07.000] <efaust>
+jandem: when do we resize the code vector?
+
+[10:14:30.000] <efaust>
+jandem: surely we do not just append byte by byte and growBy(1) at a time.
+
+[10:15:33.000] <efaust>
+unfortunately, even if we could prove that it's this behavior, we still have no idea by whom
+
+[10:15:38.000] <nbp>
+ehoogeveen: not with a non-interruptible compilation.
+
+[10:16:39.000] <efaust>
+ehoogeveen: so are there per-thread pools in jemalloc? Or are allocations of multiple pages potentially shareable, or?
+
+[10:17:02.000] <ehoogeveen>
+efaust: I remember reading that arenas are per-thread, but I'm looking it up now
+
+[10:17:23.000] <ehoogeveen>
+efaust: But I'm not sure how that works if you hand a pointer over from one thread to another, then realloc it
+
+[10:18:11.000] <nbp>
+I guess a simple work-around would be to use a LifoAlloc as a back-end for the allocation of the assembly buffer.
+
+[10:18:14.000] <efaust>
+ehoogeveen: hmmm. I kinda wonder if multi-page allocation sizes might be mapped seperately from the per-thread arenas anyway?
+
+[10:18:16.000] <nbp>
+/me going to lunch
+
+[10:18:29.000] <ehoogeveen>
+efaust: Oh, true
+
+[10:18:59.000] <efaust>
+/me is just guessing wildly, based on a basic understanding of allocator internals
+
+[10:19:51.000] <efaust>
+if they are done differently, then you would have to get /really/ lucky, but this could happen
+
+[10:19:56.000] <ehoogeveen>
+I've only worked on one part of jemalloc, so I'm not really sure either
+
+[10:20:40.000] <efaust>
+jandem: there's no way you have the answer to this offhand, but did other weird memory corruptions crop up in the same timeframe as our topcrash? All of these double-free theories could bite other people as well
+
+[10:20:58.000] <efaust>
+maybe nobody else wants a sufficiently big alloction? Some network buffer?
+
+[10:22:56.000] <ehoogeveen>
+efaust: Aha, we should take a lock for these multiple-page allocations
+
+[10:23:16.000] <ehoogeveen>
+efaust: The per-thread pools only apply to tiny allocations
+
+[10:24:02.000] <ehoogeveen>
+(and by "should", I mean we do)
+
+[10:24:13.000] <efaust>
+ehoogeveen: OK, as expected :)
+
+[10:27:41.000] <ehoogeveen>
+One other thing I'm wondering: could this be an OOM that we're failing to handle? In theory we could check with malloc_usable_size if the buffer is actually as large as claimed
+
+[10:27:52.000] <efaust>
+yeah, I thought of OOM also
+
+[10:28:29.000] <jandem>
+efaust: not that i know, but this started quite a long time ago, so it's hard to find out
+
+[10:28:41.000] <efaust>
+ehoogeveen: we have to get pretty lucky that there's enough pages mapped to cover the whole length?
+
+[10:29:03.000] <efaust>
+it's a good idea as a sanity check, though
+
+[10:29:14.000] <efaust>
+we should check that
+
+[10:30:34.000] <efaust>
+ehoogeveen: hard to imagine how you get a pointer out of the normal malloc API after OOM, though?
+
+[10:31:48.000] <ehoogeveen>
+Hmm, yeah, it should just return null I guess
+
+[10:32:06.000] <jandem>
+not sure but i don't think it's an oom
+
+[10:32:48.000] <efaust>
+OK, so, supposing it was a busted copy. It has to be a copy that we do. We didn't just now find a bug in jemalloc.
+
+[10:32:59.000] <efaust>
+where, if at all, do we do any copies?
+
+[10:33:06.000] <jandem>
+we copy when we grow the Vector
+
+[10:33:08.000] <jandem>
+that's all
+
+[10:33:25.000] <jandem>
+(also when we copy the code, but that's later)
+
+[10:33:45.000] <jandem>
+it doesn't have to be a jemalloc bug, but some other thread doing a bad free or realloc?
+
+[10:33:48.000] <jandem>
+or did we rule that out?
+
+[10:33:55.000] <jandem>
+/me reads backlog
+
+[10:34:10.000] <efaust>
+jandem: realloc-after-free kinda makes sense, but I'm confused about the metadata
+
+[10:34:14.000] <ehoogeveen>
+Yeah, it could be another thread doing a realloc on the same pointer somehow
+
+[10:34:35.000] <efaust>
+jandem: after the free, when we allocate, that block will get our new size
+
+[10:34:43.000] <efaust>
+so, as ehoogeveen points out
+
+[10:35:08.000] <efaust>
+we have to free it from their side, then we allocate it the same size, then they resize it smaller, then we resize it larger
+
+[10:35:12.000] <efaust>
+or something
+
+[10:35:31.000] <jandem>
+it's been super tricky to reproduce, so something racy like that would fit
+
+[10:35:55.000] <efaust>
+if we don't do the resize on our side, I claim I expect the realloc on their side to nuke from 4096 all the way to the end
+
+[10:36:24.000] <efaust>
+that's the part that makes me so wary
+
+[10:36:48.000] <efaust>
+othewise, you would expect this kind of corruption from some kind of interleaving of that nature, and we don't have any other idea how to get it, practically
+
+[10:37:35.000] <ehoogeveen>
+Yeah, a resize from another thread only makes sense if it's resizing down from 16k or less, otherwise the poisoned region would extend further
+
+[10:38:06.000] <efaust>
+ehoogeveen: right, but that means that we have to allocate that size. Our malloc() sets the size of the buffer in the metadata, right?
+
+[10:38:39.000] <ehoogeveen>
+Yeah, we have to get that 16k buffer from somewhere first, and then eventually resize it to 128k
+
+[10:38:47.000] <ehoogeveen>
+With something fishy happening in between
+
+[10:38:50.000] <efaust>
+under what circumstances do we grow the code vector
+
+[10:38:52.000] <efaust>
+/me nods
+
+[10:39:13.000] <jandem>
+we probably do grow the vector to 16K at some point
+
+[10:39:14.000] <efaust>
+and is it reasonable to expect that we would start with some size like 16k and then resize it larger afterwards
+
+[10:39:23.000] <jandem>
+then to 32.. not sure about the algorithm
+
+[10:39:52.000] <efaust>
+this is a really specific race we're concocting, here :P
+
+[10:39:54.000] <ehoogeveen>
+Do we reserve a new size anywhere? Or just grow as we need more space?
+
+[10:40:04.000] <efaust>
+double every time, or something, it sounds like
+
+[10:40:10.000] <jandem>
+https://dxr.mozilla.org/mozilla-central/source/js/src/jit/x86-shared/AssemblerBuffer-x86-shared.h#77
+
+[10:40:24.000] <jandem>
+we usually reserve MaxInstructionSize (16)
+
+[10:40:33.000] <jandem>
+then we splat at most that many bytes
+
+[10:40:34.000] <ehoogeveen>
+Though I suppose, if we're doubling from 16k to 32k, we might not touch the bytes between 4k and 16k at all
+
+[10:41:10.000] <ehoogeveen>
+So if something resizes down to 4k, but the vector still thinks the buffer is 16k, the poisoned bytes would just get copied over
+
+[10:41:45.000] <ehoogeveen>
+All the way up to 128k, when we finally use it
+
+[10:41:47.000] <efaust>
+ehoogeveen: right, that's my thought. We have no need to revisit those bytes after writing them once, apart from binding labels...
+
+[10:42:11.000] <efaust>
+if we already wrote the code...
+
+[10:42:55.000] <jandem>
+so why are we seeing this as our #1 topcrash on mac.. it seems really unlikely our thread and the misbehaving one get the same pointer
+
+[10:43:14.000] <jandem>
+or maybe it isn't, it's an unlikely size class probably? so jemalloc could hand us the same
+
+[10:43:57.000] <ehoogeveen>
+An unlikely size class? Not sure I'm following
+
+[10:44:02.000] <jandem>
+i mean one that isn't used much
+
+[10:44:18.000] <jandem>
+so malloc -> free -> malloc will often give you the same pointer
+
+[10:44:22.000] <jandem>
+dunno
+
+[10:45:00.000] <efaust>
+well, /someone/ has to want a 16k buffer externally, otherwise this doesn't work at all
+
+[10:45:41.000] <ehoogeveen>
+But I don't see how we'd get malloc -> free -> malloc here, we should only let go of the previous memory after reallocation finishes copying over the old memory
+
+[10:45:58.000] <jandem>
+so if I want to do some testing here on Mac, i could try to allocate buffers with various sizes and then watch for any changes right
+
+[10:46:12.000] <ehoogeveen>
+Well, I guess another thread might free something, then reuse the same pointer afterward
+
+[10:46:25.000] <ehoogeveen>
+And it's really us getting a hold of their old pointer (that they're still using)
+
+[10:46:33.000] <ehoogeveen>
+I was thinking of things the wrong way around
+
+[10:46:35.000] <efaust>
+jandem: yeah, you could, but it's gonna be a huge pain to reproduce
+
+[10:47:20.000] <efaust>
+ehoogeveen: right, after they free it, we just have to malloc() and get the same ptr, and then have them continue using their freed ptr incorrectly
+
+[10:47:42.000] <jandem>
+also most/all of those assembler buffers are an order of magnitude bigger than 16K, more like 64-128K+. I could get some stats on that..
+
+[10:48:26.000] <ehoogeveen>
+solution: just reserve 32k of space to start with :D
+
+[10:48:46.000] <jandem>
+we could check the buffer after codegen for at least 16 0xe5 bytes and MOZ_CRASH
+
+[10:48:48.000] <efaust>
+jandem: maybe offthread parsing, or something? Big scripts get lots of code, but also lots of source?
+
+[10:48:56.000] <jandem>
+i wonder how often we have this corruption but don't notice it because we don't patch labels
+
+[10:49:14.000] <efaust>
+jandem: could be good
+
+[10:50:10.000] <jandem>
+efaust: yes graphics or image decoding can also use large buffers
+
+[10:50:44.000] <jandem>
+/me lunch
+
+[10:52:02.000] <efaust>
+jandem: so the plan is to add the check and MOZ_CRASH and then surf the web in rr for a while, and see if you can make it go boom?
+
+[10:53:04.000] <ehoogeveen>
+Yeah, without catching this locally and reverse stepping, this seems impossible to track down
+
+[10:53:26.000] <ehoogeveen>
+If the source really is some outside factor
+
+[10:55:26.000] <efaust>
+jandem: otherwise, one of us should take that patch and run it under rr as our everyday browser until it goes boom
+
+[11:01:15.000] <ehoogeveen>
+And hope the buggy code in question isn't platform-specific
+
+[11:05:26.000] <efaust>
+yeah, and hope it's not based on graphics backends, or something
+
+[11:05:32.000] <efaust>
+at least we can check that from the crashdumps
+
+[11:15:54.000] <ehoogeveen>
+What's odd about our theory is that the window of time during which the buffer can be shrunk from another thread seems to be very small
+
+[11:16:46.000] <ehoogeveen>
+The buffer has to still be 16k and we still have to be using it, *but* we don't write into it, otherwise we'd overwrite the poison pattern (somewhere near the end of the buffer, presumably)
+
+[11:17:37.000] <efaust>
+yeah, this is a good point
+
+[11:17:59.000] <efaust>
+the good news is that we don't need this theory to be right to try the MOZ_CRASH local repro strategy
+
+[11:18:43.000] <ehoogeveen>
+Yeah, scanning for memory corruption seems like a good idea regardless
+
+[11:24:50.000] <nbp>
+I think the problem might be worse, especially if the other thread which realloc the space overwrite the content of the first 4k.
+
+[11:25:32.000] <efaust>
+I don't see how that happens, yet
+
+[11:25:35.000] <efaust>
+but it's possible
+
+[11:25:44.000] <nbp>
+so, if they do not realloc, we are not going to see the e5 pattern, and this other thread will still be writting to a buffer that we are going to switch with executable flag
+
+[11:25:59.000] <efaust>
+ah!
+
+[11:26:00.000] <efaust>
+indeed
+
+[11:26:12.000] <efaust>
+but the e5 is more obvious :/
+
+[11:26:37.000] <nbp>
+this is why I suggested a checksum based solution.
+
+[11:29:50.000] <nbp>
+in which case we can have a MOZ_CRASH in the shell/nightly, and just use telemetry to get reports on other branches.
+
+[16:08:54.000] <nbp>
+h4writer: JSOP_PCCOUNT might take longer than expected … (lost in decompiler bugs)
+
+[16:13:49.000] <h4writer>
+nbp, goo.gl/d4LtET ?
+
+[16:15:50.000] <nbp>
+h4writer: Yeah, that's it.
+
+[16:16:27.000] <nbp>
+h4writer: this branch pruning feature has been like that since its beginning, I did not expected to still be doing it today …
+
+
+2016-04-18
+[09:51:22.000] <nbp>
+jandem: Should I take Eric's review?
+
+[09:51:35.000] <nbp>
+jandem: on Bug 1124397
+
+[09:51:53.000] <jandem>
+nbp: if you want :) it'd be nice to get it in tomorrow's nightly at least
+
+[09:52:27.000] <nbp>
+jandem: done
+
+[09:54:04.000] <jandem>
+nbp: merci beaucoup
+
+[09:54:38.000] <nbp>
+jandem: I really like this method of capturing MOZ_CRASH information.
+
+[09:54:59.000] <nbp>
+jandem: I wonder if this is worth generalizing with a variadic macro.
+
+[09:55:23.000] <jandem>
+nbp: yes we could add something to mfbt maybe
+
+[09:55:43.000] <jandem>
+nbp: unfortunately the crash rate on nightly is pretty bad, maybe with this patch we will get more crashes, i don't know
+
+[09:55:57.000] <jandem>
+nbp: with 'pretty bad' i mean i don't get a lot of reports, a few per week
+
+[09:56:18.000] <jandem>
+but it's still #1 on mac on 45/46/47 so i doubt it was fixed
+
+[09:58:30.000] <nbp>
+jandem: If this is the realloc-after-free issue that we suppose, I have no clue how we might be able to blame the bad thread.
+
+[10:02:13.000] <nbp>
+jandem: I guess we could mprotect the beginning of the assembly buffer as long as we don't have to patch back the first pages.
+
+[10:02:53.000] <jandem>
+nbp: it sucks.. i was thinking we could add a 'don't touch this' range to jemalloc, then we could set that when we resize the buffer and jemalloc could assert it doesn't change that
+
+[10:03:19.000] <jandem>
+nbp: yes that could work
+
+[10:04:52.000] <nbp>
+I wonder how costly this might be, and if this is not something that we might want to keep in production.
+
+[10:05:32.000] <nbp>
+this is similar to a checksum, except that we do that with a syscall :/
+
+[10:06:53.000] <nbp>
+but this will highlight the original issue location, and not the JIT. so we might have to do both, and only keep the mprotect for non-releases.
+
+[11:09:52.000] <h4writer>
+arai, ping
+
+[11:09:58.000] <arai>
+h4writer: pong
+
+[11:10:34.000] <h4writer>
+arai, I'm wondering if it would be possible to implement RegExp@@species on the old code as temp. solution?
+
+[11:10:44.000] <h4writer>
+arai, do you have an idea how hard that would be?
+
+[11:11:41.000] <arai>
+iirc, our older String#split doesn't use any of RegExp method
+
+[11:12:23.000] <arai>
+so, it needs totally different code path
+
+[11:13:44.000] <h4writer>
+hmmm :(
+
+[14:26:01.000] <jandem>
+ehoogeveen, nbp, efaust: https://bugzilla.mozilla.org/show_bug.cgi?id=1124397#c72
+
+[14:26:30.000] <jandem>
+it seems to be a multiple of the page size, and i wonder if it always starts at a power-of-2 offset
+
+[14:26:35.000] <jandem>
+we need more reports to confirm that
+
+[14:28:02.000] <jandem>
+(that user is a mozilla employee, I just emailed him to see if he can give us more info)
+
+[15:25:51.000] <jandem>
+ehoogeveen: ping
+
+[15:25:57.000] <ehoogeveen>
+jandem: pong
+
+[15:26:24.000] <jandem>
+ehoogeveen: hey the jemalloc code is pretty confusing - do you know which version is enabled by default now for Mac builds? is it mozjemalloc?
+
+[15:26:39.000] <ehoogeveen>
+jandem: Yes, should be mozjemalloc everywhere
+
+[15:27:00.000] <ehoogeveen>
+Newer versions keep regressing memory usage IIRC
+
+[15:27:02.000] <jandem>
+ehoogeveen: ok and is build/jemalloc_config.cpp is still relevant for that?
+
+[15:28:08.000] <jandem>
+ehoogeveen: i wanted to try with the thread cache disabled, jemalloc_config.cpp already does that though (tcache:false)
+
+[15:28:21.000] <ehoogeveen>
+jandem: Nnnno, seems to be predicated on MOZ_JEMALLOC4
+
+[15:29:18.000] <jandem>
+ehoogeveen: hm. I wonder if i should experiment with jemalloc4 to see if it makes this crash easier to repro or something
+
+[15:29:45.000] <jandem>
+but it seems mozjemalloc predates the thread cache?
+
+[15:30:18.000] <ehoogeveen>
+Not sure, but I wouldn't be surprised
+
+[15:30:29.000] <ehoogeveen>
+mozjemalloc is a very old fork with some newer code imported into it
+
+[15:31:34.000] <ehoogeveen>
+jandem: By the way, if I'm reading the source correctly we always poison in multiples of the page size for allocations sized 2049 bytes and up
+
+[15:32:47.000] <jandem>
+ehoogeveen: okay that would explain that bit then
+
+[15:33:06.000] <jandem>
+ehoogeveen: do you know offhand how i can use jemalloc4?
+
+[15:33:46.000] <ehoogeveen>
+jandem: I think just adding |export MOZ_JEMALLOC4=1| to your mozconfig should work
+
+[15:39:13.000] <jandem>
+ehoogeveen: thx
+
+
+2016-04-19
+[08:36:04.000] <arai>
+just out of curiosity, in JIT, is it possible to mark some self-hosting intrinsic movable and/or effectless?  without adding MIR
+
+[08:36:35.000] <arai>
+in Ion I meant
+
+[08:42:39.000] <h4writer>
+arai, no yet.
+
+[08:43:06.000] <h4writer>
+arai, dom calls already have this privilege though
+
+[08:43:29.000] <arai>
+h4writer: ah, so, there's some plan to extend it to others?
+
+[08:44:12.000] <h4writer>
+arai, "plan" => I think one day we will just do it
+
+[08:45:01.000] <h4writer>
+arai, I think we all want to wait as long as possible and fix such things by improving the engine, instead of taking a shortcut
+
+[08:45:47.000] <arai>
+I see, that makes sense.  thank you :D
+
+[08:47:08.000] <h4writer>
+hmmm: 3 jit-tests failures left. Fix one, 150 jit-tests failures left -.-
+
+[08:48:12.000] <arai>
+now I'm trying to fix bug 1263490.  with WIP patch it improves Octane RegExp 4%
+
+[08:48:53.000] <arai>
+even without constant folding
+
+[08:50:13.000] <h4writer>
+\0/
+
+[08:51:03.000] <arai>
+and there I noticed that some not-inlinable self-hosting intrinsic is effectless
+
+[08:51:36.000] <arai>
+(in that bug I added MIR tho)
+
+[08:51:57.000] <h4writer>
+didn't know firstDollarIndex was slow :P
+
+[08:52:42.000] <h4writer>
+arai, yeah, in most times we inline sooo much, that having a non-inlined call, is mostly because we have no information or because polymorphic
+
+[08:52:59.000] <arai>
+hehe, I should've noticed that std_String_indexOf is not inlinable
+
+[08:53:01.000] <h4writer>
+arai, that's why we don't have an analysis for such cases yet.
+
+[08:54:42.000] <arai>
+Yes, polymorphism would make it hard, but I suppose we can reduce the polymorphism on self-hosting intrinsic
+
+[08:55:39.000] <arai>
+such like, we would apply ToString before calling a function that receives string-like thing
+
+[08:56:32.000] <h4writer>
+arai, oh yeah definitely. I was just stating that before we started selfhosting so much, it wasn't that necessary. Now we hit the inlining limit more often, due to selfhosting
+
+[08:58:03.000] <h4writer>
+arai, and therefore have more MCalls that would benefit from a "movable/effectless" analysis
+
+[09:04:50.000] <arai>
+can we have a list of function that is "effectless if arguments are all primitive" ?  or is there similar thing yet?  (this might be a kind of that "shortcut" tho)
+
+[09:09:07.000] <h4writer>
+arai, every dom call has an "JitInfo" where we can decide on this: https://dxr.mozilla.org/mozilla-central/source/js/src/jit/MIR.cpp#1680
+
+[09:09:25.000] <h4writer>
+arai, not sure how hackish, but it might be possible to do something similar for selfhosted code
+
+[09:10:22.000] <arai>
+h4writer: thank you!  will look into it :)
+
+[09:15:03.000] <h4writer>
+bbouvier, ping
+
+[09:19:24.000] <bbouvier>
+h4writer: pong
+
+[09:42:52.000] <arai>
+Hmm, looks like RegExpReplace isn't inlined to String_replace, even if the function is known to be RegExpReplace
+
+[09:43:11.000] <arai>
+it means that the replaceValue cannot be a constant :/
+
+[09:46:30.000] <arai>
+also, in Octane RegExp, all String#replace call uses empty string as replaceValue.  so only adding a |replaceValue.length == 0| check affected ...
+
+[13:14:46.000] <nbp>
+jandem: wouldn't mprotect be faster to prototype than patching jemalloc?
+
+[13:15:21.000] <jandem>
+nbp: problem with mprotect is that it's not clear when we hit this crash
+
+[13:15:52.000] <nbp>
+jandem: what do you mean?
+
+[13:16:07.000] <jandem>
+nbp: how do we know which crash reports hit the mprotect'ed memory?
+
+[13:16:35.000] <nbp>
+jandem: oh, I see what you mean, … in which case we can suggest the SEGV handler :P
+
+[13:18:12.000] <jandem>
+nbp: i've been thinking about sometimes allocating a chunk of memory with a size similar to the assembler buffers here, and holding on to it for a while
+
+[13:18:25.000] <jandem>
+nbp: if we do that we could store it in the runtime, and easily check in the signal handler
+
+[13:20:47.000] <nbp>
+jandem: I think a-part from inline caches, most of our MacroAssembler have a cx argument.
+
+[13:21:30.000] <nbp>
+jandem: so, if the concern is mostly about large Assembler buffers, it would be fine to register the assembler buffer on the runtime.
+
+[13:22:54.000] <jandem>
+i think a nice diagnostic would be to allocate a large buffer, fill it with a random byte pattern, and then check after a while (end of baseline compilation or something) if it's still unchanged
+
+[13:23:12.000] <jandem>
+then if that shows up, we can mprotect it as a next step
+
+[13:32:36.000] <nbp>
+jandem: so everytime we append to the assembler buffer, you will append to the background-buffer?
+
+[13:33:18.000] <jandem>
+nbp: no the background buffer would just be filled with 0xAB or something
+
+[13:33:31.000] <jandem>
+nbp: we could use the same malloc/realloc pattern
+
+[13:33:59.000] <jandem>
+i also want to try a Mac ASan build locally
+
+[14:45:08.000] <evilpie>
+jandem: thanks
+
+[16:36:52.000] <nbp>
+/me hate typos in bug numbers …
+
+
+2016-04-20
+[07:36:31.000] <arai>
+just noticed that the length of self-hosted function may differ between debug vs non-debug, and I cannot check the inlinability on debug build...
+
+[09:41:29.000] <nbp>
+arai: is that something caused by special opcode produced by the bytecode emitter in debug/opt builds?
+
+[09:42:14.000] <arai>
+nbp: yes, and assertions
+
+[09:42:56.000] <nbp>
+arai: Sounds that with the inlining issue that h4writer opened, this might be larger source of issues.
+
+[09:43:27.000] <nbp>
+arai: as we might have opt-only issues.
+
+[09:44:43.000] <arai>
+can I have the bug number?
+
+[09:45:14.000] <nbp>
+arai: Bug 1265992
+
+[09:45:32.000] <arai>
+ah, that one
+
+[09:46:03.000] <nbp>
+h4writer: would it make sense to be able to change the inlining limit with setJitCompilerOption?
+
+[09:46:34.000] <nbp>
+h4writer: for fuzzing purpose.
+
+[09:46:53.000] <h4writer>
+nbp, fyi that bug was opened by arai ;)
+
+[09:47:00.000] <nbp>
+oh ok.
+
+[09:47:29.000] <h4writer>
+nbp, do we have different bytecode between debug/opt?
+
+[09:47:32.000] <nbp>
+I saw the CC and the mention to inlining limits, and thought this was you.
+
+[09:47:37.000] <h4writer>
+yeah :P
+
+[09:47:47.000] <h4writer>
+was a viable bug that I could have opened
+
+[09:48:05.000] <h4writer>
+that sounds scary to have different bytecode between debug/opt !
+
+[09:49:34.000] <nbp>
+sounds like we might want to have a mode to disable self-hosted assertion in debug builds.
+
+[09:52:23.000] <h4writer>
+nbp, hmmm yeah
+
+[09:54:20.000] <h4writer>
+nbp, that might be a good extra bug
+
+[16:47:48.000] <nbp>
+h4writer: Out of curiosity, I guess recover instruction does not have much of an impact on octane.
+
+[16:48:13.000] <nbp>
+h4writer: even with all optimizations based on it.
+
+[16:48:20.000] <h4writer>
+nbp, a few %. 27000 to 27400 something
+
+[16:49:07.000] <nbp>
+h4writer: yeah, that's sad, that these benchmarks are not production code.
+
+[16:50:13.000] <nbp>
+h4writer: Octane was supposed to be better from this point of view, but the input are not great. aka parsing fonts in pdfjs()
+
+[16:50:24.000] <h4writer>
+nbp, there are no ".each()" calls etc
+
+[16:50:32.000] <h4writer>
+nbp, octane is quite vanilla JS
+
+[16:51:02.000] <nbp>
+h4writer: indeed, scalar replacement should remove scopes chains, and some of the unused operations from it.
+
+[16:51:19.000] <h4writer>
+nbp, yeah, octane can use an update to pdfjs/mandreel too
+
+[16:51:30.000] <h4writer>
+*latency benchmarks mostly
+
+[16:51:40.000] <h4writer>
+and an zlib update too
+
+[16:57:50.000] <h4writer>
+nbp, okay a little bit more: 27400 to 28000: https://pastebin.mozilla.org/8868368
+
+[16:58:26.000] <h4writer>
+nbp, interesting gameboy regresses
+
+[16:58:37.000] <h4writer>
+(though that could be noise)
+
+[16:59:40.000] <nbp>
+is Splay stable at 19k?
+
+[17:00:43.000] <nbp>
+raytrace optim likely comes from scalar replacement and potential some math removal.
+
+
+2016-04-21
+[09:44:22.000] <nbp>
+h4writer: Ion IC are costly to generate, and sometimes, based on GC timing we can generate ICs for only a few cases.
+
+[09:44:32.000] <nbp>
+h4writer: which can make them costly.
+
+[10:04:03.000] <h4writer>
+nbp, I did notice some larger swings when using ion IC. That would be explained by the above indeed
+
+[14:04:39.000] <nbp>
+h4writer: as soon as you have seconds for a quick review: https://bugzilla.mozilla.org/show_bug.cgi?id=1266366
+
+[14:05:34.000] <h4writer>
+nbp, r+
+
+[14:05:46.000] <nbp>
+h4writer: thanks :)
+
+[14:06:53.000] <nbp>
+h4writer: and flag it as such on bugzilla. :/
+
+[14:07:08.000] <h4writer>
+nbp, done ;)
+
+[14:10:01.000] <h4writer>
+jandem, ping
+
+[14:44:17.000] <h4writer>
+arai, ok, that getprop issue is not a quick fix :(
+
+[14:44:32.000] <arai>
+oh.. which property?
+
+[14:50:16.000] <h4writer>
+arai, the replace function used in ss unpacker
+
+[14:50:46.000] <h4writer>
+arai, that function is function(a) { return d[a]; }
+
+[14:51:05.000] <h4writer>
+arai, doing a dictionary lookup on 'd'
+
+[14:51:29.000] <arai>
+ah
+
+[14:51:59.000] <h4writer>
+arai, nbp fyi --ion-pgo helps quite a lot on that code ;)
+
+[14:52:09.000] <h4writer>
+from 44ms to 38ms
+
+[14:52:22.000] <arai>
+nice!
+
+[14:52:45.000] <h4writer>
+arai, that will get enabled in the next release, hopefully ;)
+
+[14:52:59.000] <arai>
+will applying the previously used optimization for that function help that issue?
+
+[14:53:30.000] <arai>
+I mean, detect the function bytecode and do property access on self-hosted code
+
+[14:53:39.000] <arai>
+or different issue?
+
+[14:53:39.000] <h4writer>
+arai, don't think so
+
+[14:54:53.000] <arai>
+hmm, I see.  anyway, thank you for investigating that :)
+
+[14:55:02.000] <h4writer>
+arai, I'm starting to think it might be related to [regexp.search JS] -> [loop C++] -> [getprop C++], where we are now doing [regexp.search JS] -> [loop, JS] -> [getprop C++]
+
+[14:55:27.000] <h4writer>
+arai, so we used to have only 1 JS to C++ entry, but now have it on every lopo
+
+[14:56:34.000] <h4writer>
+arai, therefore we should probably look in dictionary stub for getprop
+
+[14:56:45.000] <arai>
+ah
+
+[14:58:04.000] <h4writer>
+arai, in most cases staying in JS as long as possible is positive, since the engine can optimize more. Seems like we have an edge case here, where that isn't the case :(
+
+[14:59:00.000] <arai>
+sounds like very difficult issue
+
+[14:59:17.000] <h4writer>
+or I'm missing something obvious. That could also be the case
+
+[15:18:56.000] <nbp>
+(echo h4writer) hopefully
+
+[15:25:46.000] <jandem>
+h4writer: pong
+
+[15:27:41.000] <h4writer>
+jandem, so I looked at the string-unpacker
+
+[15:28:03.000] <h4writer>
+jandem, and noticed we are taking 15% in callVM
+
+[15:28:18.000] <h4writer>
+jandem, which is actually just the getprop on the replace function
+
+[15:29:01.000] <jandem>
+h4writer: hm
+
+[15:29:17.000] <h4writer>
+jandem, this is because the getprop is a dictionary get
+
+[15:29:32.000] <h4writer>
+jandem, which we have no optimizations for, right?
+
+[15:29:46.000] <jandem>
+h4writer: what kind of object is it? why is it a dictionary?
+
+[15:30:28.000] <h4writer>
+jandem, {"0":"0", "1": "1", "2":"3" ........ }
+
+[15:30:58.000] <h4writer>
+jandem, so we have quite a lot of properties ;)
+
+[15:31:53.000] <h4writer>
+jandem, aha I stil have the string:
+
+[15:31:55.000] <h4writer>
+{"0":"0","1":"1","2":"2","3":"3","4":"4","5":"5","6":"6","7":"7","8":"8","9":"9","10":"10","11":"te","12":"12","13":"13","14":"apply","15":"attr","16":"16","17":"17","18":"18","19":"19","20":"20","21":"substring","22":"join","23":"map","24":"tn","25":"25","26":"window","27":"27","28":"path","29":"_343","30":"Deferred","31":"lastIndexOf","32":"32","33":"33","34":"34","35":"35","36":"36","37":"37","38":"38","39":"39","40":"40","41":"
+
+[15:31:55.000] <h4writer>
+41","42":"42","43":"43","44":"44","45":"45","46":"46","47":"47","48":"48","49":"_340","50":"50","51":"baseUrl","52":"fragment","53":"_loadedModules","54":"_44","55":"_43","56":"_loaders","57":"mll","58":"height","59":"59","60":"192","61":"iel","62":"_1db","63":"delete","64":"_1cf","65":"65","66":"addEventListener","67":"String","68":"_1af","69":"_157","70":"_3c7","71":"nextSibling","72":"last","73":"_3a1","74":"_38e","75":"_365","7
+
+[15:31:57.000] <h4writer>
+6":"_36b","77":"ecn","78":"_364","79":"_363","80":"_topics","81":"_127","82":"_f1","83":"_f0","84":"superclass","85":"_ec","86":"_e3","87":"mct","88":"setObject","89":"_bf","90":"90","91":"91","92":"92","93":"93","94":"_466","95":"95","96":"96","97":"97","98":"98","99":"99","rA":"assert","rz":"count","ry":"dir","rx":"dirxml","rw":"group","rv":"groupEnd","ru":"info","rt":"log","rs":"profile","rr":"profileEnd","rq":"time","rp":"rp","
+
+[15:32:02.000] <h4writer>
+ro":"timeEnd","rn":"trace","rm": ....
+
+[15:32:42.000] <h4writer>
+jandem, we create a GetPropertyCache out of it and add 10 stubs and afterwards disable and always take the vm call
+
+[15:32:58.000] <jandem>
+any idea why most of them are not dense elements?
+
+[15:33:24.000] <h4writer>
+jandem, not dense elements? It contains string as indexes
+
+[15:34:12.000] <h4writer>
+jandem, and this is the same object the whole time ;)
+
+[15:35:58.000] <jandem>
+hm ok but i think those should still result in integer jsids?
+
+[15:36:16.000] <jandem>
+h4writer: does the object's shape change a lot? i guess so, since we add 10 stubs
+
+[15:36:17.000] <h4writer>
+jandem, there are keys that are non-numerical ;)
+
+[15:36:41.000] <h4writer>
+jandem, the shape doesn't change IIUC
+
+[15:37:27.000] <jandem>
+h4writer: i wonder why the stubs fail then, if it's the same object with the same shape
+
+[15:37:35.000] <h4writer>
+jandem, but IIUC for getprop we add a stub per jsid
+
+[15:37:59.000] <jandem>
+oh it's o[x]? that makes sense
+
+[15:38:06.000] <h4writer>
+jandem, yes
+
+[15:38:48.000] <jandem>
+i wanted to add an Ion IC stub that does a callWithABI to handle this case, a bit faster then the fallback path
+
+[15:39:04.000] <jandem>
+not sure what else we can do that doesn't require a separate hashmap
+
+[15:39:33.000] <h4writer>
+jandem, that would help indeed
+
+[15:39:53.000] <h4writer>
+jandem, not sure how much though. (Don't know the overhead of the update function itself)
+
+[15:40:24.000] <jandem>
+h4writer: why is it a problem now and not before?
+
+[15:40:43.000] <h4writer>
+jandem, before we were already in C++
+
+[15:41:50.000] <jandem>
+h4writer: was it the bytecode pattern matching?
+
+[15:42:06.000] <h4writer>
+jandem, though I would say that this afternoon I also came to the conclusion it will help, but not be the major issue. I assume it was also slow in c++. Maybe less overhead?
+
+[15:42:51.000] <h4writer>
+jandem, the code is looking quite similar with the changes of arai now
+
+[15:42:58.000] <jandem>
+h4writer: do we unlink the stubs after we attach too many?
+
+[15:43:03.000] <h4writer>
+jandem, even without the bytecode pattern matching
+
+[15:43:19.000] <h4writer>
+jandem, don't think so. But I used clear() and that didn't improve things really
+
+[15:43:24.000] <h4writer>
+*empty()
+
+[15:44:02.000] <h4writer>
+hmmm. I might not have cleared it, but tried to get the info :P
+
+[15:44:29.000] <h4writer>
+jandem, no it doesn't
+
+[15:44:37.000] <jandem>
+h4writer: is the getprop most of the time on a named property or on an integer string?
+
+[15:45:11.000] <h4writer>
+jandem, most of the properties are non integer indexes
+
+[15:46:15.000] <jandem>
+h4writer: ok so if it was not a dictionary or if it used dense elements, that wouldn't change much i think
+
+[15:48:06.000] <h4writer>
+jandem, hmmm :S
+
+[15:48:35.000] <h4writer>
+jandem, I should probably look at finding another cause of the slowdowns
+
+[15:49:36.000] <h4writer>
+or accept we won't get the full regression back on that benchmark and look at the others
+
+[15:49:44.000] <jandem>
+h4writer: i wonder how other engines do - v8 is probably faster with a polymorphic getprop like this, but jsc doesn't have anything special for it afaik
+
+[15:50:17.000] <jandem>
+h4writer: how big is the unpack regression with all known things fixed?
+
+[15:51:00.000] <h4writer>
+28ms before to 45ms with the fixes of arai
+
+[15:51:17.000] <h4writer>
+38ms potentially with pgo enabled (which will be after this release)
+
+[15:52:08.000] <h4writer>
+it currently is 86ms
+
+[15:52:27.000] <jandem>
+ok that is a nice improvement
+
+[15:53:10.000] <h4writer>
+jandem, yeah it is already less severe now!
+
+[15:53:18.000] <jandem>
+but i wonder why we have the hit and v8/jsc didn't change much - moving things to c++ won't help much?
+
+[15:53:46.000] <h4writer>
+jandem, I think it might be because we now did the switch to selfhosting
+
+[15:53:55.000] <h4writer>
+jandem, which v8 already did before
+
+[15:54:07.000] <h4writer>
+jandem, so their engine was already optimized to have this in selfhosting code
+
+[15:54:23.000] <jandem>
+h4writer: ok makes sense
+
+[15:55:13.000] <h4writer>
+jandem, I guess I'll leave the unpack code regression for now and look into some others
+
+[15:57:37.000] <jandem>
+h4writer: ok let me know if i can help somewhere
+
+[16:00:16.000] <h4writer>
+h4writer, sure
+
+
+2016-04-25
+[11:56:11.000] <jandem>
+anyone opposed to making MIRType an enum class? MIRType_Int32 -> MIRType::Int32?
+
+[11:57:55.000] <bbouvier>
+jandem: no, and i totally agree and approve \o/
+
+[11:58:07.000] <jandem>
+cool
+
+[11:58:42.000] <jandem>
+it's 5 minutes work and i think it's worth it
+
+[12:39:28.000] <bbouvier>
+is it my correct understanding that branchTruncateDouble / branchTruncateFloat will do a truncation mod INT32_MAX?
+
+[12:39:35.000] <bbouvier>
+(on x64 in particular)
+
+[12:41:53.000] <h4writer>
+jandem, I think in the long term we might want to have different MIRTypes and TI for MIRType::StringLatin1 and MIRType::String16. We know have a lot of code that needs to check "if (latin1) { } else {}". By having a MIRType we might be able to only have latin1 code
+
+[12:42:01.000] <h4writer>
+*we now
+
+[13:10:14.000] <jandem>
+h4writer: ah right
+
+[16:19:25.000] <nbp>
+/me is chasing rotating bugs.
+
+[16:20:00.000] <nbp>
+/me fix Frame-onStep-12, Frame-onStep-08 fails.
+
+[16:20:08.000] <nbp>
+/me fix Frame-onStep-08, Frame-onStep-11 fails.
+
+[16:20:09.000] <nbp>
+…
+
+[16:26:33.000] <h4writer>
+nbp, fix Frame-onStep-11, Frame-onStep-12 will fail ;)
+
+[16:26:42.000] <nbp>
+h4writer: certainly …
+
+[16:27:34.000] <nbp>
+the debugger code makes little sense to me.
+
+[16:28:02.000] <nbp>
+This sounds like a pile of hacks on top of a code in which we are punching holes.
+
+[16:34:17.000] <nbp>
+These test cases do not make any sense …
+
+[16:35:12.000] <nbp>
+some test case check that we set no breakpoint on "catch(e) {", while another test case check that we can potentially set  breakpoint on such lines.
+
+[16:37:30.000] <nbp>
+h4writer: you guessed well!
+
+[16:42:50.000] <h4writer>
+hehe
+
+[16:50:55.000] <h4writer>
+sounded too familiar
+
+[17:00:15.000] <evilpie>
+h4writer: so is @@species going to backed out?
+
+[17:00:52.000] <h4writer>
+evilpie, RegExp[@@species] probably, yes
+
+[17:01:03.000] <evilpie>
+ok
+
+[17:01:16.000] <evilpie>
+that's not really useful anyway
+
+[17:01:23.000] <evilpie>
+just good for stats
+
+[17:05:37.000] <nbp>
+/me never thought that adding a single JSOP could be so hard.
+
+[18:53:31.000] <sstangl>
+http://research.google.com/pubs/pub45226.html
+
+[18:53:33.000] <sstangl>
+hey, cdleary!
+
+
+2016-04-26
+[05:15:08.000] <wuwei>
+13. Managing Data Frames with the
+
+[05:15:40.000] <wuwei>
+(typo. sorry :(
+
+[08:38:48.000] <jandem>
+nbp: i think i'm going to use a different poison pattern on x86/x64 vs arm
+
+[08:39:17.000] <jandem>
+there aren't many invalid byte patterns on x86, and the few i see are valid arm code :/
+
+[08:39:32.000] <jandem>
+or are already in use 
+
+[08:50:57.000] <jandem>
+although f4 is kinda nice: HLT on x86/x64 and undefined on arm
+
+[09:13:53.000] <nbp>
+jandem: we already do the same in jemalloc, we have a different pattern per architecture.
+
+[09:14:10.000] <nbp>
+jandem: so I would not mind at all, in fact I would prefer :)
+
+[09:14:57.000] <jandem>
+nbp: hm mozjemalloc hardcodes 0xe5, but maybe that's just us
+
+[09:15:19.000] <jandem>
+f4 is nice, but we have some debugging code to check for poisoned pointers that wants an odd value
+
+[09:15:56.000] <nbp>
+jandem: hum … I recall seeing discussions about ARM on the bug for changing jemalloc pattern
+
+[09:27:51.000] <nbp>
+jandem: https://bugzilla.mozilla.org/show_bug.cgi?id=1044077
+
+[09:28:49.000] <jandem>
+nbp: hm i see
+
+[12:45:04.000] <h4writer>
+/me is annoyed by his tools not working
+
+[12:45:26.000] <bbouvier>
+h4writer: which tools?
+
+[12:45:32.000] <h4writer>
+bbouvier, tracelogger
+
+[12:45:42.000] <bbouvier>
+h4writer: ohnoes, what happened?
+
+[12:45:59.000] <h4writer>
+bbouvier, not sure yet, but it used to work with the browser
+
+[12:46:18.000] <h4writer>
+bbouvier, now it doesn't capture everything or something
+
+[12:52:07.000] <bbouvier>
+ha, strange
+
+[23:36:42.000] <h4writer>
+now that the awfy shell slaves are working again (after v8 decided to break everything). Time for bed
+
+[23:40:03.000] <efaust>
+h4writer: !!!!!
+
+[23:40:24.000] <efaust>
+oh, that's not as horrible, as I thought, but still pretty !!!
+
+[23:59:51.000] <h4writer>
+efaust, Yeah. Could be worse ;)
+
+
+2016-04-27
+[09:56:58.000] <nbp>
+jandem-holiday: (cc efaust) I think I got an idea on how to identify the source of the assembly buffer corruption.
+
+[14:54:40.000] <h4writer>
+haha lol
+
+[14:55:01.000] <h4writer>
+the jit people in v8 use AWFY to confirm their improvements
+
+[14:55:34.000] <arai>
+haha
+
+[14:55:38.000] <h4writer>
+got a question yesterday to get v8 working again on AWFY and now that same person post an improvement on turbofan
+
+[15:57:58.000] <bbouvier>
+makes se
+
+[15:58:01.000] <bbouvier>
+sense*
+
+[15:58:15.000] <bbouvier>
+although i wonder why they don't host it themselves? they must have like, one million machines to do that
+
+[15:58:35.000] <bbouvier>
+well i guess work being done by others is work you don't do :)
+
+[16:01:31.000] <h4writer>
+bbouvier, I would be surprised if they only use AWFY. They must have something internal for quality control wrt performance
+
+[16:33:59.000] <evilpie>
+http://blog.rust-lang.org/2016/04/19/MIR.html
+
+[16:45:22.000] <efaust>
+nbp: oh? what's the idea?
+
+[16:49:17.000] <nbp>
+efaust: as this is a uaf, now that we know that we have the pattern, instead of collecting more information about the number of 0xe5, we should make a raw copy of the first 256 bytes of the assembler buffer.
+
+[16:50:09.000] <nbp>
+efaust: this way, we might have a chance to see recognizable data, such as vtable pointers, or decoded images, or loaded files, … (in the best case)
+
+[16:51:19.000] <nbp>
+efaust: if this is a *u*af, we might expect it to be used.
+
+[16:56:18.000] <efaust>
+nbp: but isn't there a free poison?
+
+[16:56:34.000] <nbp>
+efaust: only starting at some offsets in our buffer.
+
+[16:57:02.000] <efaust>
+nbp: but doesn't jemalloc free poison things?
+
+[16:57:20.000] <efaust>
+the other thread has to free it in order for us to malloc it, right?
+
+[16:57:28.000] <nbp>
+efaust: no realloc.
+
+[16:57:34.000] <efaust>
+uhm...
+
+[16:57:47.000] <nbp>
+efaust: what got poison is the end of the shrinked allocation.
+
+[16:57:57.000] <nbp>
+efaust: that we later resize.
+
+[16:58:04.000] <efaust>
+nbp: yeah, but a shrinked *freed* allocation
+
+[16:58:24.000] <efaust>
+mallocInThread1() freeInThread1() mallocInThread2() reallocInThread1()
+
+[16:59:03.000] <nbp>
+efaust: and reallocInThread2()  {using the same space}
+
+[16:59:36.000] <efaust>
+to do an extension
+
+[16:59:55.000] <nbp>
+efaust: to see what we are seeing at the moment.
+
+[16:59:55.000] <efaust>
+yeah, but that's unrelated to the poisoning we're seeing, no?
+
+[17:00:03.000] <efaust>
+I don't follow.
+
+[17:00:24.000] <nbp>
+efaust: it is, reallocInThread1 shrinks our buffer and poison the end of it.
+
+[17:01:26.000] <nbp>
+efaust: thus we might expect to have the beginning of the buffer be poluted by the thread 1.
+
+[17:01:53.000] <nbp>
+efaust: if it is not, that means that either we are doing it, or the thread 1 is not making any uses of this shrinked space.
+
+[17:05:38.000] <nbp>
+One thing I am not completely sure how to explain, is that if the poisoned space is precisely a multiple of 4k, unless jemalloc does not poison everything this would not make any sense, because I would expect us to keep pushing instructions in the buffer.
+
+[17:07:56.000] <nbp>
+evilpie: YAM (yet another MIR) ?
+
+[17:53:08.000] <efaust>
+nbp: let me try to clarify, to make sure I understand
+
+[17:53:30.000] <efaust>
+nbp: you want to copy the buffer when we first get it, and then analyze that, or look at the *diff* between that and when we notice we got poisoned?
+
+[17:54:59.000] <nbp>
+efaust: when we assert, I want to copy the top of the assembler buffer, such that jandem can extract the content from crash-stat reports.
+
+[17:55:55.000] <nbp>
+efaust: then I want to cross fingers in hope that we can identify some pattern being used, and match it with others structures within Gecko.
+
+[17:56:40.000] <nbp>
+efaust: That basically how I reversed engineer the JS stack frames from a raw dump of the stack :P
+
+[17:57:06.000] <efaust>
+nbp: but we expect it to contain mostly our generated code, with only a few words changed, right?
+
+[17:57:21.000] <nbp>
+efaust: That, I don't know.
+
+[17:57:32.000] <efaust>
+/me either
+
+[17:57:43.000] <efaust>
+that's my intuitition, but it can't hurt to look :)
+
+[17:59:00.000] <nbp>
+I would not think that they have only a few words changed, because then they would probably have caught the bug on their side.
+
+[17:59:12.000] <nbp>
+as seeing random data.
+
+[18:00:04.000] <efaust>
+nbp: not if they never read...depends how much they meant to free it
+
+[18:04:26.000] <nbp>
+whoa, … I think I just found a way to figure out Ion allocators issues.
+
+[18:05:09.000] <efaust>
+ion allocators?
+
+[18:05:20.000] <nbp>
+Tempallocator & ensureBallast issues
+
+[18:06:43.000] <efaust>
+whoa
+
+[18:07:45.000] <nbp>
+The OOM rain is gonna fall again :(
+
+[18:07:53.000] <efaust>
+it does that
+
+[18:09:42.000] <nbp>
+Got multiple failures in the test suite already :/
+
+[18:11:06.000] <efaust>
+that's good!
+
+[18:11:21.000] <efaust>
+at least we know about them, even if they're annoying
+
+[18:16:26.000] <nbp>
+gkw: I found a way to reproduce your clang-only issues.
+
+[18:43:58.000] <nbp>
+Whoa, placement new no longer checks for nullptr results.  How are we supposed to do placement-new with fallible allocator now?!
+
+[18:48:30.000] <efaust>
+wait, what>
+
+[18:50:49.000] <nbp>
+Apparently, when you disable exception, gcc does not consider adding noexcept to all the placement new operators.  Thus it assume that the result of the overloaded placement new operator will throw on allocation failure, and so will always call the constructor, even on a null pointer.
+
+[18:51:34.000] <nbp>
+I guess, this might make sense for infallible allocators.
+
+[18:52:45.000] <nbp>
+/me compiles with -fno-exception, still has to add noexcept annotations
+
+[18:53:32.000] <nbp>
+The fun part is that we have use case for not having noexcept :)
+
+[21:03:18.000] <gkw>
+nbp: \o/
+
+[21:05:47.000] <nbp>
+gkw: I found about ~40 only by running the test suite.
+
+[21:06:00.000] <gkw>
+nbp: wow
+
+[21:06:38.000] <nbp>
+not sure how many are the same identical.
+
+
+2016-04-28
+[09:34:38.000] <h4writer>
+I should start a new meme: "Get back to work... Running a debug build ... ah carry on"
+
+[09:41:38.000] <h4writer>
+gmail is almost open :P
+
+[09:50:11.000] <nbp>
+jolesen: Your are working on a codeGen written in Rust?
+
+[09:50:36.000] <nbp>
+jolesen: to put in in SpiderMonkey?
+
+[09:52:04.000] <bbouvier>
+not sure the plan is to put it in SM, but i'm assuming you're talking about https://github.com/stoklund/cretonne
+
+[09:53:05.000] <bbouvier>
+actually the docs suggest it'd be a code generator for wasm
+
+[11:22:50.000] <nbp>
+jolesen: bbouvier: Is there much value in making a CodeGen only for Wasm?
+
+[12:21:28.000] <bbouvier>
+nbp: yeah, can be shipped without the entire ionmonkey, it'd be pretty cool for IoT i guess
+
+[12:22:13.000] <nbp>
+jandem: Did you read the backlog of the channel, about figuring out the source of the corruption?
+
+[12:22:52.000] <nbp>
+bbouvier: but at the same time you will lose every optimizations made to IonMonkey.
+
+[12:23:06.000] <nbp>
+bbouvier: and we would have one more full compiler to support
+
+[12:23:58.000] <jandem>
+nbp: ah i see. I'm not sure if that'd help, because one of the reports shows the part before the poisoned pages is still fine
+
+[12:39:37.000] <jandem>
+nbp: we do code around the instruction pointer in crash dumps, usually enough to figure out which jit/IC
+
+[12:39:43.000] <jandem>
+*do include code
+
+[12:42:33.000] <nbp>
+jandem: I never saw that in any crash-dump.
+
+[12:42:43.000] <nbp>
+jandem: I guess these are only in the mini-dump.
+
+[12:43:16.000] <jandem>
+nbp: right, ted was working on adding it to crash-stats
+
+[12:43:36.000] <nbp>
+jandem: So, if I understand correctly, we thus only have to make the tool to reverse engineer the MacroAssembler trace.
+
+[12:43:44.000] <jandem>
+looking at minidumps is more annoying
+
+[12:43:57.000] <jandem>
+nbp: most crashes are baseline code IIRC, just corrupt code or data
+
+[12:44:08.000] <jandem>
+invalid code, like regalloc bugs, is rare i think
+
+[12:44:26.000] <jandem>
+but i should take another look soon
+
+[12:44:47.000] <nbp>
+jandem: my point is that if we had such classification of the origin, then we could associate crashes and detect new spikes.
+
+[12:45:14.000] <nbp>
+jandem: I guess doing it manually for each minidump would be a nightmare.
+
+[12:46:35.000] <jandem>
+nbp: bug https://bugzilla.mozilla.org/show_bug.cgi?id=1268029 might help some
+
+[12:49:03.000] <h4writer>
+/me is pretty sure having 3 predecessors to a loopheader is wrong
+
+[12:49:28.000] <nbp>
+h4writer: this can happen in GVN
+
+[12:49:37.000] <h4writer>
+nbp, uh?
+
+[12:49:54.000] <h4writer>
+nbp, is this lateron removed? Or something?
+
+[12:50:23.000] <nbp>
+h4writer: this is a simple way to address the removal of basic block while keeping fix-up blocks for blocks which are only reachable through OSR at the end of GVN
+
+[12:50:36.000] <nbp>
+h4writer: yes, this is removed at the end of GVN.
+
+[12:51:19.000] <nbp>
+h4writer: basically, the fixup blocks are made to avoid moving basic blocks around, and keep the same ordering of basic blocks.
+
+[12:51:40.000] <h4writer>
+nbp, hmm this is failing flowAA
+
+[12:52:08.000] <h4writer>
+/me is checking if I can solve this easily
+
+[12:52:19.000] <h4writer>
+(flowaa that is)
+
+[12:52:19.000] <nbp>
+h4writer: fixup blocks have no predecessors.
+
+[12:52:58.000] <bbouvier>
+this weird moment when you're about to implement rotations in the JIT, wonder about how to implement them on ARM
+
+[12:53:20.000] <bbouvier>
+then look up "ARM rotation" on google and find pretty weird results and pics https://www.google.fr/search?tbm=isch&q=arm+rotation&tbs=imgo:1&gws_rd=cr&ei=NQgiV6eiN4HWUbbTiegL
+
+[12:53:38.000] <bbouvier>
+then you find out about ma_ror and ma_rol which are already implemented in the ARM backend, and... unused anywhere
+
+[12:53:39.000] <h4writer>
+nbp, ok, block->backedge() might be better than hardcoding getPredecessor(1)
+
+[12:53:49.000] <bbouvier>
+so this dead code is getting back to life today! \o/
+
+[12:54:25.000] <h4writer>
+bbouvier, :D
+
+[12:55:15.000] <nbp>
+bbouvier: You need to do some mind gym to figure how to do a rotation on ARM ;)
+
+[12:56:03.000] <bbouvier>
+haha, while i get the pun, it's actually very untrue: ARM rotations are quite simple, and you can even combine them with other operations
+
+[12:56:25.000] <bbouvier>
+it's one of these weirdnesses ARM has, the same as every instruction can be conditional
+
+[12:57:08.000] <nbp>
+bbouvier: You need 2 instruction, a right shift, and a or with a left shifted operand.
+
+[12:57:13.000] <nbp>
+I guess
+
+[13:11:18.000] <bbouvier>
+no, actually you can have any MOV be a shift or a rotation at the same time
+
+[18:41:08.000] <lth>
+nbp: ping
+
+[18:41:24.000] <lth>
+nbp: is the PGO thing enabled in the JIT now?
+
+
+2016-04-29
+[08:37:37.000] <nbp>
+lth: not yet, I still have one blocker, and I would to tune it again since we reduce the number of iterations before compiling small functions.
+
+[08:39:47.000] <lth>
+nbp: ok.  then my performance issue is something else :)
+
+[08:41:17.000] <nbp>
+lth: what is your issue?
+
+[08:42:42.000] <lth>
+nbp: a strange slowdown at the introduction of a conditional branch that should really improve performance, and i was just musing that that branch would be rarely taken, and that pgo could explain that.  But it's a microbenchmarks, there are atomics in the neighborhood, and it could equally well be a microarchitectural issue
+
+[08:47:04.000] <nbp>
+lth: rarely taken branch can be compiled with inaccruate type information, so we might bailout due to the lack of type info.
+
+[08:47:28.000] <nbp>
+lth: might be worth to look if you have any bailout in the function.
+
+[08:48:09.000] <lth>
+nbp: right.  in this case the type info should be good - the conditional code is dominated by hot code that should always observe the types - but who knows
+
+[09:21:03.000] <evilpie>
+hey cool, you landed post order wasm
+
+[09:26:08.000] <bbouvier>
+yep
+
+[09:26:21.000] <bbouvier>
+/me painfully rebasing since this morning
+
+[09:26:33.000] <bbouvier>
+but it's for a greater good :}
+
+[12:38:37.000] <bbouvier>
+grr, make check-masm is dependent upon white spaces :(
+
+[14:57:33.000] <bbouvier>
+why would a callq instruction segfault?
+
+[14:57:40.000] <bbouvier>
+if the dest address is valid
+
+[15:00:34.000] <bbouvier>
+mov $addr, eax; callq *eax; <== looks valid, right?
+
+[15:19:51.000] <bbouvier>
+h4writer: ping, not sure you've seen it, but awfy seems to have stopped
+
+[15:20:12.000] <h4writer>
+bbouvier, thanks, I noticed a few minutes ago too
+
+[15:20:23.000] <h4writer>
+bbouvier, pretty sure what is going on
+
+[15:20:34.000] <h4writer>
+bbouvier, gonna fix it soonish
+
+[15:43:48.000] <decoder>
+bbouvier: non-executable memory called?
+
+[15:44:05.000] <nbp>
+bbouvier: freed memory?
+
+[15:44:24.000] <bbouvier>
+found it finally, sp not aligned properly :/
+
+[15:44:29.000] <bbouvier>
+"duh"
+
+[15:57:17.000] <h4writer>
+bbouvier, I think I fixed mozilla and now v8 is going to break :/
+
+[15:59:36.000] <bbouvier>
+h4writer: classic whac a mole
+
+[15:59:41.000] <bbouvier>
+:/
+
+[16:31:54.000] <nbp>
+whac-a-mole sounds a lot like gua-ca-mole, I wonder if this is the outcome of the game.
+
+[16:54:10.000] <nbp>
+h4writer: jandem: Can we make some of our allocation fallible instead of adding  ensureBallast at each loop iteration?
+
+[16:56:51.000] <h4writer>
+nbp, sorry, but I have to run.
+
+[16:57:34.000] <h4writer>
+nbp, imo I don't have a strong preference. As long as we stay consistent
+
+[21:11:43.000] <h4writer>
+nbp, "some of our allocation?". I wasn't in the discussion about making all our allocations "infallible". I.e. removing all our return values. Should we bring them back? Since having some fallible and some infallible is just annoying
+

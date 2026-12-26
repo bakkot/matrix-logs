@@ -1,0 +1,230 @@
+2026-03-19
+[13:50:49.721] <dminor>
+Possibly silly question, I'm working on source phase imports, and I have a number of test failures that are related to GetModuleSource throwing a SyntaxError (e.g. https://github.com/tc39/test262/blob/a6f387de323eb9ae56448bdb71c5d315df631ce4/src/dynamic-import/import-source-source-text-module.case#L8), but I'm unable to find GetModuleSource in either the source phase imports proposal spec text, or the main spec. Has this been renamed or moved?
+
+[17:44:19.895] <guybedford>
+This is from an old version of the spec yes - we changed it to be a slot on the module record instead, and this change was brought to committee and made in https://github.com/tc39/proposal-source-phase-imports/pull/69
+
+[18:04:58.348] <dminor>
+Ok, yes, I do have that part implemented then, but I'm not throwing a SyntaxError. I take it that doing a source phase import on a JavaScript module should not set the [[ModuleSource]] slot for now, and then will end up throwing a SyntaxError because of it being empty? And that the `'<module source>'` bit in test262 should produce something with the [[ModuleSource]] slot set for testing?
+
+[18:06:47.408] <guybedford>
+>  I take it that doing a source phase import on a JavaScript module should not set the [[ModuleSource]] slot for now, and then will end up throwing a SyntaxError because of it being empty?
+
+Exactly
+
+> And that the '<module source>' bit in test262 should produce something with the [[ModuleSource]] slot set for testing?
+
+Can you clarify what you mean by this?
+
+[18:14:31.855] <dminor>
+It's from this part, https://github.com/tc39/test262/blob/a6f387de323eb9ae56448bdb71c5d315df631ce4/INTERPRETING.md?plain=1#L166-L170
+
+[18:16:42.003] <dminor>
+I haven't implemented wasm modules yet, but I can fake something for testing.
+
+[18:18:08.336] <guybedford>
+yeah that makes sense. formally it's supposed to also have AbstractmoduleSource in the prototype chain as well, but I'm not sure if that is currently tested in 262?
+
+[18:18:24.047] <guybedford>
+I can do a correction PR if not, including the correction for the [[ModuleSource]] slot - thanks for pointing these out
+
+[18:27:12.845] <dminor>
+Thanks for the clarifications. There are some tests for AbstractModuleSource itself (accessed through $262.AbstractModuleSource) but as far as I can tell, there's no tests verifying that the prototype is being set for `<module source>` modules correctly.
+
+[18:27:50.506] <guybedford>
+ok I'll arrange a PR for those thanks for confirming
+
+[18:28:14.645] <dminor>
+np!
+
+
+2026-03-20
+[09:48:31.215] <nicolo-ribaudo>
+We did discuss this a while ago, and I though the conclusion was that we cannot test that
+
+[09:48:53.337] <nicolo-ribaudo>
+I mean, we cannot normatively require it, it's just "a suggestion"
+
+[09:49:30.409] <nicolo-ribaudo>
+Because module A could do `import source s from "x"; Object.setPrototypeOf(s, {})`, and then when module B also does `import source s from "x"` it's obviously not going to have AbstractModuleSource on its prototype
+
+[10:47:18.895] <guybedford>
+right, but we can still test a non-normative requirement right? or rather a host requirement as opposed to a spec invariant that is?
+
+[10:57:31.281] <nicolo-ribaudo>
+This is the phrasing in the proposal:
+
+> All Module Source Objects should have a prototype of %AbstractModuleSource%.prototype.
+
+If that "should" means "must" then yes, we can test it, but it's a requirement that hosts cannot respect unless they make module sources have an immutable prototype.
+
+If it means "it is recommended that" then we cannot test it, because an implementation ignoring that recommendation would not be violating the spec
+
+[10:58:17.019] <guybedford>
+sure, that makes sense - in the WPT test cases we test this invariant for Wasm specifically where it's normative in the Wasm ESM Integration spec
+
+[10:58:40.697] <nicolo-ribaudo>
+Yes I think testing on the concrete subclasses makes sense
+
+[10:59:24.568] <nicolo-ribaudo>
+We should also make sure to test this in test262 for JS module sources
+
+[11:33:03.864] <guybedford>
+right, I'll include it in that test rather
+
+[11:47:24.245] <Richard Gibson>
+not only does that not invalidate the ability to test the original prototype, it defines a *new* scenario to be covered by testing
+
+[11:51:39.511] <nicolo-ribaudo>
+But there is no requirement to test
+
+[11:54:16.163] <Richard Gibson>
+maybe I'm misunderstanding the proposal... why would it not be a requirement?
+
+[11:55:16.203] <nicolo-ribaudo>
+The proposal cannot require that those host-provided objects have a specific prototype chain when they go through that AO, because user code might have already manipulated it
+
+[11:55:28.071] <Richard Gibson>
+to allow for a deeper class hierarchy?
+
+[11:56:05.518] <Richard Gibson>
+it can define initial state, though
+
+[11:56:17.972] <nicolo-ribaudo>
+They can for example have WebAssembly.Module as their prototype rather than %AbstractModuleSource%
+
+[11:57:30.630] <Richard Gibson>
+does WebAssembly.Module have that in *its* prototype chain, or is it fully independent?
+
+[11:57:39.402] <nicolo-ribaudo>
+Yes it does
+
+[11:58:11.950] <Richard Gibson>
+but there's no requirement of such? If not, why not?
+
+[11:58:46.860] <nicolo-ribaudo>
+But consider example:
+```js
+Object.setPrototypeOf(WebAssembly.Module.prototype, {});
+Object.setPrototypeOf(WebAssembly.Module, {});
+
+// later, somewhere else
+import source s from "foo.wasm"
+```
+`s` will be born directly without AbstractModuleSource on its prototype
+
+[11:59:27.675] <nicolo-ribaudo>
+So even if the wasm spec defines that WebAssembly.Module inherits from AbstractModuleSource, we cannot require that when instances of it are created they have the correct prototype chain
+
+[12:00:13.020] <nicolo-ribaudo>
+(not sure if that example is correct, assume it does whatever is needed to detach a parent class)
+
+[12:00:48.436] <Richard Gibson>
+so what? That's user code that would only be in a test that's covering its effects. The claim isn't that every new instance has a particular prototype chain, but that every new instance *in an unmodified environment* does
+
+[12:01:17.960] <nicolo-ribaudo>
+Before being able to test something we need to define what normative requirement we are testing
+
+[12:01:37.715] <nicolo-ribaudo>
+Which is what I claim we cannot define here
+
+[12:02:44.150] <Richard Gibson>
+I see no reason why it cannot be defined. If the current text fails to define this, that seems like a problem
+
+[12:10:46.882] <nicolo-ribaudo>
+Even if we define a property about its initial conditions, given that this is a host-defined object the host could create it respecting the initial conditions and then process it before giving it to ECMA-262
+
+[12:11:23.063] <nicolo-ribaudo>
+e.g. Node.js loaders
+
+[12:12:13.456] <Richard Gibson>
+those are also user code that come after "initial conditions"
+
+[12:13:33.136] <Richard Gibson>
+https://tc39.es/proposal-source-phase-imports/#sec-abstract-module-records
+> When set, it [ [[ModuleSource]] ] must have a [[Prototype]] internal slot containing an object whose initial [[Prototype]] is %AbstractModuleSource%.
+
+this is testable
+
+[12:14:05.743] <nicolo-ribaudo>
+Ok I was going through the defnition of Module Source Object, in https://tc39.es/proposal-source-phase-imports/#sec-module-source-objects
+
+[12:14:22.838] <nicolo-ribaudo>
+This is indeed testable but it's too strict and the Wasm integration violates it
+
+[12:14:39.936] <Richard Gibson>
+but apparently too strict if the actual requirement is "in the prototype chain" rather than direct prototype
+
+[12:14:57.402] <Richard Gibson>
+the relaxation is still testable, though
+
+[12:15:35.158] <nicolo-ribaudo>
+Unless "when set" means "at the time this field was first set this condition was true, but even if the field stays set the condition might not hold anymore"
+
+[12:16:20.252] <nicolo-ribaudo>
+I think it's fine to require that it's the direct parent, as we don't know of more relaxed use cases
+
+[12:17:28.292] <Richard Gibson>
+I would rephrase "When set" to "When not \~empty~"
+
+[12:18:00.892] <nicolo-ribaudo>
+I am also reading "when set" as "when not ~empty~", but that's exactly the case where it's too strict
+
+[12:18:21.236] <Richard Gibson>
+it's not too strict
+
+[12:18:21.369] <nicolo-ribaudo>
+Because if user code modifies that object, than the field is not empty but it stays set to an object that does not respect that description
+
+[12:19:44.743] <nicolo-ribaudo>
+It could be "when not ~empty~, [[ModuleSource]] must have a [[Prototype]] slot that **initially contained** an object whose initial [[Prototype]] is %AbstractModuleSource%" (bold the addition)
+
+[12:20:08.940] <Richard Gibson>
+the description is "an object whose **initial** [[Prototype]] is %AbstractModuleSource%". By definition, user code is incapable of violating it (because user code runs after anything specified as "initial"
+
+[12:20:49.149] <nicolo-ribaudo>
+There is a chain of three objects here:
+1. The module source
+2. its prototype
+3. the prototype's prototype
+
+Right now the "initial" requirement is only about 2->3 and not 1->2
+
+[12:21:29.707] <nicolo-ribaudo>
+Ok I think we are coming to an agreement
+
+[12:21:41.121] <Richard Gibson>
+I think so too
+
+[12:22:14.295] <nicolo-ribaudo>
+That requirement should be relaxed to describe the _initial_ state of both links, and then it's actually possible for hosts to respect it and we can test it
+
+
+2026-03-25
+[23:06:50.664] <guybedford>
+already a packed agenda for the module harmony meeting tomorrow, but please still feel free to add any additional agenda items and we can let the optional ones fall out to next time as well
+
+
+2026-03-26
+[16:49:01.337] <Zb Tenerowicz (ZTZ/naugtur)>
+Seems like a memory leak in meet has killed my browser, trying to recover. 
+
+[16:55:36.189] <Zb Tenerowicz (ZTZ/naugtur)>
+guybedford: totally crashed, sorry
+
+[17:03:24.273] <Zb Tenerowicz (ZTZ/naugtur)>
+Lost the local recording to a reboot (partial file was in /tmp) 😔
+
+[17:10:01.357] <Caio Lima>
+BTW, slides of my presentation is here https://docs.google.com/presentation/d/1-AXcjt0W6VFsA10DkBitn2MRRKOUTqrW7fVqiQbA8ZI/edit?slide=id.g3965d76ffd6_0_41#slide=id.g3965d76ffd6_0_41. Also the PR I mentioned is this one https://github.com/tc39/proposal-deferred-reexports/pull/29
+
+[17:10:24.711] <Caio Lima>
+Thanks all for your time and sorry for missing the initial 15 min.
+
+[17:39:42.521] <guybedford>
+Not a major problem, but thank you for trying!
+
+[17:41:38.718] <guybedford>
+nicolo-ribaudo: there are only some very brief notes on the agenda, so it may be better to sync with Caio Lima for a summary of the meeting
+

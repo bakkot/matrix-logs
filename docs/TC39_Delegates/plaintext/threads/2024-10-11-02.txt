@@ -1,0 +1,81 @@
+Thread 2024-10-11-02 in TC39 Delegates
+
+2024-10-11
+[09:01:28.440] <nicolo-ribaudo>
+`Weak{Set,Map}.prototype.clone()` -- does anybody see any obvious problem with the idea?
+
+My use case is that I need an immutable weakset. For `Set` it's easy (just do `new Set(oldSet).add(newElement)`), but for weak collections it's quite complex to do it and it involves manually duplicating the contents in a list of WeakRefs
+
+[09:02:28.076] <nicolo-ribaudo>
+My `ClonableWeakSet` implementation:
+
+```js
+class ClonableWeakSet extends WeakSet {
+  #contents = [];
+    
+  #indexes = new WeakMap();
+
+  #cleanup = new FinalizationRegistry(() => {
+    if (Math.random() < 0.1) this.#compact();
+  });
+
+  #compact() {
+    let oldIndex = 0, newIndex = 0;
+    while (oldIndex < this.#contents.length) {
+      const obj = this.#contents[oldIndex]?.deref();
+      if (obj !== undefined) {
+        this.#contents[newIndex] = this.#contents[oldIndex];
+        this.#indexes.set(obj, newIndex);
+        newIndex++;
+      }
+      oldIndex++;
+    }
+    this.#contents.length = newIndex;
+  }
+
+  add(value) {
+    super.add(value);
+    if (!this.#indexes.has(value)) {
+      this.#indexes.set(value, this.#contents.length);
+      this.#contents.push(new WeakRef(value))
+      this.#cleanup.register(value);
+    }
+    return this;
+  }
+
+  delete(value) {
+    const res = super.delete(value);
+    if (this.#indexes.has(value)) {
+      this.#contents[this.#indexes.get(value)] = null;
+      this.#indexes.delete(value);
+      this.#cleanup.unregister(value);
+    }
+    return res;
+  }
+
+  clone() {
+    const cloned = new ClonableWeakSet();
+    this.#contents.forEach(ref => {
+      const obj = ref.deref();
+      if (obj !== undefined) cloned.add(obj);
+    });
+    return cloned;
+  }
+}
+```
+
+[09:18:41.793] <ljharb>
+how would the values be "cloned"? or would it just put the same === items in both WMs/WSs?
+
+[09:19:02.744] <nicolo-ribaudo>
+Yes, same items
+
+[09:19:49.917] <nicolo-ribaudo>
+It's like doing `new Set(oldSet)`, except that you cannot do this with WeakSets because they are not iterable 
+
+[09:21:38.336] <nicolo-ribaudo>
+And this would be much easier to implement in engines than in userland, because engines can iterate over `WeakSet` contents
+
+[12:18:34.238] <Richard Gibson>
+not all implementations can iterate over WeakSet contents; XS in particular uses an inverted approach that would not support this
+

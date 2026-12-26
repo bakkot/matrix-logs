@@ -1,0 +1,1946 @@
+2017-07-03
+[11:32:58.000] <decoder>
+woh
+
+[11:33:04.000] <decoder>
+I was able to reproduce a [@ js::jit::ExecutableAllocator::reprotectPool] crash
+
+[12:43:52.000] <nbp>
+decoder: under rr / deterministic ?
+
+[12:44:08.000] <decoder>
+nope, in the arm simulator
+
+[12:44:16.000] <decoder>
+maybe that helped making it more deterministic
+
+[12:44:19.000] <decoder>
+or it is arm specific
+
+
+2017-07-04
+[15:39:16.000] <nbp>
+JIT team meeting tomorrow.
+
+[15:54:05.000] <tcampbell>
+oh right, it's already tuesday (monday was a holiday here)
+
+[18:04:34.000] <bbouvier>
+tcampbell, ping, do you know about the JIT frames layouts?
+
+[18:05:06.000] <tcampbell>
+not super well
+
+[18:05:16.000] <tcampbell>
+bbouvier: what's the question?
+
+[18:07:03.000] <bbouvier>
+tcampbell, i don't understand this comment: http://searchfox.org/mozilla-central/source/js/src/jit/JitFrames.cpp#262-263
+
+[18:07:55.000] <bbouvier>
+does it mean that each frame's descriptor describe the previous frame?
+
+[18:08:26.000] <bbouvier>
+thinking about it, it is the case for the frame size (since it is how we get back to the previous frame)
+
+[18:08:33.000] <tcampbell>
+bbouvier: yes, they describe last frame. The entry frame type is thus fake
+
+[18:08:41.000] <bbouvier>
+so it'd make sense that it's true also for the type
+
+[18:09:43.000] <tcampbell>
+current frame knows what type it is implicitly (since you are running your own jit code)
+
+[18:09:57.000] <bbouvier>
+oh then http://searchfox.org/mozilla-central/source/js/src/jit/JitFrameIterator.h#201 returns true, then we're done the next time, makes sense
+
+[18:10:48.000] <tcampbell>
+exactly
+
+[18:10:57.000] <tcampbell>
+I found it very confusing
+
+[18:12:10.000] <bbouvier>
+one of these ionmonkey tricks that make code more confusing and aren't necessarily justified for perf 
+
+[18:12:32.000] <bbouvier>
+(of course, one would have to measure ;))
+
+[18:15:26.000] <tcampbell>
+bbouvier: Oh, I mispoke above. ExitFrame is also virtual. You never write it to a frame, you just initialize the iterator with it
+
+[18:15:47.000] <tcampbell>
+EnterFrame is as you stated
+
+[18:17:10.000] <bbouvier>
+right
+
+
+2017-07-05
+[12:48:20.000] <jandem>
+nbp: nightly is very crashy, https://crash-stats.mozilla.com/report/index/1830d31b-6af8-445b-83f3-d823d0170705
+
+[12:48:23.000] <jandem>
+nbp: didn't you fix this one?
+
+[12:48:29.000] <jandem>
+or is it a regression from that
+
+[12:49:03.000] <nbp>
+jandem: I fixed one which had this signature.
+
+[12:49:05.000] <jandem>
+seems to be recent, past 3 days or so
+
+[12:49:22.000] <nbp>
+jandem: what does about:crashes reports?
+
+[12:49:47.000] <nbp>
+jandem: maybe you are part of the lucky persons who are testing the bytecode cache.
+
+[12:50:01.000] <jandem>
+nbp: i sent the crash url ^
+
+[12:50:23.000] <nbp>
+jandem: can you reproduce it under rr, and investigate?
+
+[12:50:37.000] <nbp>
+jandem: or do you have a url which makes it crash?
+
+[12:51:20.000] <jandem>
+nbp: is it possible your patch made it crash more?
+
+[12:51:32.000] <jandem>
+nbp: it crashes when I load https://jandem.github.io/profileviewer/ and select Browse...
+
+[12:51:41.000] <jandem>
+let me try with a clean profile
+
+[12:52:08.000] <jandem>
+ok another profile crashes too
+
+[12:52:27.000] <nbp>
+jandem: I would not be able to reproduce it because I have a glibc issue which crashes as soon as I open any file-picker.
+
+[12:52:34.000] <jandem>
+ugh ok
+
+[12:52:49.000] <jandem>
+/me ponders how to proceed
+
+[12:53:08.000] <jandem>
+i guess i should debug it, sigh
+
+[12:54:27.000] <nbp>
+jandem: do you have a json file to feed it?
+
+[12:54:44.000] <jandem>
+nbp: the weird thing is that it crashes before i select any file
+
+[12:54:51.000] <jandem>
+nbp: so i think it's chrome code probably
+
+[12:55:40.000] <nbp>
+jandem: what happens if you drag-and-drop a file over the button
+
+[12:57:03.000] <jandem>
+nbp: that works
+
+[12:57:31.000] <nbp>
+jandem: is the parent process crashing, or the content process?
+
+[12:58:13.000] <jandem>
+nbp: the crash report says content, but the whole browser crashes
+
+[13:00:03.000] <nbp>
+I was not able to reproduce either by drag-n-dropping /tmp/ion.json over the button
+
+[13:02:06.000] <jandem>
+nbp: i'm not sure if it's the same crash actually
+
+[13:02:20.000] <jandem>
+now i get https://crash-stats.mozilla.com/report/index/b10e732d-1529-433c-af69-279df0170705
+
+[13:02:30.000] <jandem>
+which might make more sense because there were some OS X malloc changes
+
+[13:03:02.000] <jandem>
+nbp: and the report i sent you first has build id 20170622100314, which is definitely not the build i used
+
+[13:03:05.000] <jandem>
+so maybe a stale report
+
+[13:03:52.000] <nbp>
+jandem: what is your build-id?
+
+[13:04:15.000] <jandem>
+my current build is 2017 07 05 or something
+
+[13:04:24.000] <nbp>
+jandem: sorry, I was looking at the aggregation by build-id without reading your previous comment
+
+[13:04:38.000] <nbp>
+jandem: https://crash-stats.mozilla.com/signature/?product=Firefox&signature=js%3A%3Ajit%3A%3AMBasicBlock%3A%3ANewWithResumePoint&date=%3E%3D2017-01-05T12%3A51%3A08.000Z&date=%3C2017-07-05T12%3A51%3A08.000Z&_columns=date&_columns=product&_columns=version&_columns=build_id&_columns=platform&_columns=reason&_columns=address&_columns=install_time&_sort=-date&page=1#aggregations
+
+[13:05:26.000] <nbp>
+jandem: the last faulty build-id is  20170628075643
+
+[13:06:49.000] <nbp>
+jandem: So I guess the issue is fixed, but not everybody got an updated version.
+
+[13:07:38.000] <nbp>
+jandem: your build id is 20170622100314 based on what is being reported in https://crash-stats.mozilla.com/report/index/1830d31b-6af8-445b-83f3-d823d0170705
+
+[13:08:09.000] <jandem>
+nbp: yeah sorry for the false alarm. Not sure why it decided to submit this report now after I got another crash
+
+[13:08:45.000] <nbp>
+jandem: no problem ;)  I would have honestly not be surprised if we had multiple bugs with the same signature.
+
+[13:10:48.000] <nbp>
+jandem: anyway, if it has been crashy since the last few days, maybe this is due to the activation of the bytecode cache, and there was a bug in necko.
+
+[13:11:08.000] <nbp>
+jandem: which raised almost to the top while being only enabled to 5% of the users.
+
+[13:11:53.000] <nbp>
+jandem: if you can check about:config for script_loader, I might be interested in your crash report.
+
+[13:17:45.000] <jandem>
+no i think this is from the OS X malloc changes
+
+[13:27:10.000] <nbp>
+JIT team meeting in ~33 minutes
+
+[13:36:15.000] <tcampbell>
+nbp: what is status of inline fallback?
+
+[13:36:31.000] <nbp>
+tcampbell: landed & enabled.
+
+[13:38:13.000] <tcampbell>
+Hmm... strange. Need to get a proper capture of my issue and figure out why I'm getting aborts still
+
+[13:39:58.000] <tcampbell>
+One aspect of my Netflix issue is we burn a few hundred ms on page load doing an ion compile that we abort::disable and can't even use
+
+[13:41:58.000] <nbp>
+tcampbell: we cannot survive from a top-level abort.
+
+[13:42:13.000] <nbp>
+tcampbell: and not all abort are caught yet.
+
+[13:42:16.000] <tcampbell>
+(the other more important issue is probably we that we allocate 100k MIR instructions and 5k basic blocks in a single IonBuilder::build call and jank the main thread)
+
+[13:42:36.000] <nbp>
+tcampbell: for example the preliminary objects (which I guess is the one you are seeing) is not caught.
+
+[13:45:41.000] <tcampbell>
+Good to know. Will try to get a clean debug session
+
+[14:03:51.000] <nbp>
+tcampbell: is that your mic which is making such noise?
+
+[14:03:57.000] <nbp>
+tcampbell: can you mute 5 s?
+
+[14:04:09.000] <nbp>
+ok, no more weird sounds
+
+[14:04:17.000] <tcampbell>
+let me reload tab
+
+[14:05:36.000] <tcampbell>
+rebooting to osx..
+
+[14:06:16.000] <nbp>
+tcampbell: this sounded more like a connector issue to me.
+
+[14:07:44.000] <nbp>
+tcampbell: maybe it would be better without the phone-mic
+
+[14:10:20.000] <tcampbell>
+looks like this isn't going to work
+
+[14:10:40.000] <nbp>
+tcampbell: do you want to try another video system?
+
+[14:10:49.000] <tcampbell>
+I tried 3.5mm/USB audio/builtin, windows/osx
+
+[14:10:53.000] <tcampbell>
+sure. vidyo
+
+[14:13:26.000] <nbp>
+tcampbell: your vidyo room
+
+[14:38:40.000] <nbp>
+I think that was our longest jit team meeting
+
+[14:39:14.000] <tcampbell>
+haha
+
+[14:42:03.000] <nbp>
+FYI, the etherpad chat is quite persistent.
+
+[14:42:16.000] <tcampbell>
+ah, fun
+
+[14:43:51.000] <tcampbell>
+hmm.. I should investigate why firefox-based video conferencing sounds like there are chipmunks chewing the inside of my computer
+
+[14:44:56.000] <nbp>
+tcampbell: inside? you mean all over your oom?
+
+[14:45:01.000] <bbouvier>
+could just check the inside of your computer first, for sanity
+
+[14:45:49.000] <tcampbell>
+I mean, there is a bunny behind me, but he wasn't eating the wires this time
+
+[14:47:55.000] <tcampbell>
+and.. now everything is fine
+
+[14:47:58.000] <tcampbell>
+oh well
+
+
+2017-07-06
+[12:06:26.000] <nbp>
+jandem: Bug 1364908 need help for the review?
+
+[12:06:45.000] <jandem>
+nbp: no I'll review it today
+
+[12:06:52.000] <nbp>
+jandem: ok
+
+[12:07:09.000] <jandem>
+nbp: sorry for the delay
+
+[12:07:19.000] <jandem>
+/me blames it on travel and jetlag
+
+[12:07:40.000] <nbp>
+jandem: I guessed so, which is why I have not asked earlier ;)
+
+[12:09:11.000] <jandem>
+nbp: :)
+
+
+2017-07-07
+[17:42:13.000] <nbp>
+jandem: I noticed that I did not attached the test case for arguments[x]. So I decided to add 2 test case for the bounds checks … and I found other bugs, likely in the code that I am adding.
+
+
+2017-07-09
+[09:41:34.000] <arai>
+wow, I didn't know that IonMonkey works on top level scripts :P
+
+[09:42:28.000] <arai>
+at which point does it enter Ion code in that case?
+
+[09:44:52.000] <arai>
+I guess I just totally mis-understand how Ion code is used
+
+[10:34:30.000] <jandem>
+arai: at the loop backedge
+
+[10:34:41.000] <arai>
+oh
+
+[10:35:03.000] <jandem>
+or at the start of the script, with --ion-eager 
+
+[10:35:23.000] <jandem>
+it's necessary for some micro-benchmarks like sunspider bitwise-and 
+
+[10:36:16.000] <arai>
+thanks :)
+
+[10:36:25.000] <arai>
+I was always using function for micro benchmark, because of that mis-understanding
+
+[10:45:22.000] <jandem>
+arai: yeah i also use functions most of the time, because vars in the global scope are much slower
+
+[10:46:21.000] <arai>
+ah, makes sense
+
+
+2017-07-10
+[09:54:46.000] <jandem>
+lth: ping
+
+[12:48:22.000] <jandem>
+nbp: not sure if we should change the title of intermittents - it will break treeherder's intermittent suggestions
+
+[13:10:06.000] <nbp>
+jandem: it got marked as not being able to find any in the last 6 months.  If think this is fine for this particular case.
+
+[13:10:37.000] <nbp>
+jandem: in the worse case they will open a second one, I am not worried.
+
+[13:11:10.000] <jandem>
+nbp: sure
+
+[14:02:08.000] <bbouvier>
+lth, impressive work on integrating cretonne and wasm so fast
+
+[14:09:52.000] <nbp>
+did I miss something?
+
+[14:27:28.000] <lth>
+nbp: not really, i just made a little shim that makes it possible to experiment with cretonne in the js shell
+
+[14:27:46.000] <nbp>
+lth: oh?
+
+[14:27:51.000] <lth>
+nbp: https://github.com/lars-t-hansen/baldrdash
+
+[14:29:23.000] <lth>
+jandem: i can look at that bug, but it probably won't be until mid-august, i'm working pat of this week and next week but my time is pretty much spoken for.  and then i go on pto.
+
+[14:29:57.000] <nbp>
+lth: do we have RISC-V MacroAssembler backend that I am not aware of?
+
+[14:30:09.000] <jandem>
+lth: okay, thanks. Just trying to share the triage load a bit because it can be a lot
+
+[14:30:21.000] <lth>
+nbp: no, the plan of record is to do something serious with x64 for an initial experiment
+
+[14:30:40.000] <nbp>
+cool.
+
+[14:30:57.000] <nbp>
+Who is going to work on this x64 backend, and when is it expected?
+
+[14:31:47.000] <lth>
+nbp: i think that's the subject of a meeting this morning
+
+[14:32:00.000] <nbp>
+should I attend?
+
+[14:33:20.000] <lth>
+nbp: i'll be happy to summarize for you after, to save you time...  otherwise ask sunfish for details i guess
+
+[14:33:46.000] <lth>
+/me offline for a bit, going to the office
+
+
+2017-07-12
+[18:35:19.000] <sstangl>
+bbouvier: hm, the quantum reference laptop just reset itself presumably for windows updates
+
+[18:35:40.000] <sstangl>
+bbouvier: attempting to run "run-task.sh" gives a message that it's already running, but I see no evidence of that. Is there a lock file somewhere I should delete?
+
+[18:48:25.000] <bbouvier>
+sstangl, /tmp/awfy-deamon
+
+[18:48:36.000] <sstangl>
+on a Windows computer, where is that?
+
+[18:48:48.000] <sstangl>
+or I guess in the cygwin root
+
+[18:49:01.000] <bbouvier>
+open cygwin, then do rm -rf /tmp/awfy-deamon
+
+[18:49:09.000] <bbouvier>
+that's indeed the cygwin root
+
+[18:50:05.000] <sstangl>
+ok, it is running now. Thanks!
+
+
+2017-07-17
+[10:49:32.000] <jandem>
+evilpie: found the bug causing the test failure, unrelated to your patch. I'll file a bug
+
+[14:26:36.000] <bbouvier>
+djvj-ic, ping
+
+[14:53:00.000] <evilpie>
+jandem: ARM build is failing
+
+[14:54:04.000] <jandem>
+evilpie: i had to add the argument to the definition in the .cpp file, I fixed it locally
+
+[14:54:12.000] <jandem>
+before i pushed
+
+[15:10:28.000] <bbouvier>
+why is the InlineFrameIterator stored in the FrameIter and not the JitFrameIterator?
+
+[15:10:33.000] <bbouvier>
+jandem, nbp?
+
+[15:10:57.000] <bbouvier>
+also, since JitFrameIterator is in the jit:: namespace, could we get rid of the Jit prefix in the name?
+
+[15:11:00.000] <jandem>
+bbouvier: because not every JitFrameIterator consumer cares about inline frames
+
+[15:11:19.000] <jandem>
+maybe, but it would be more confusing when code wants to use both FrameIterator and JitFrameIterator
+
+[15:13:53.000] <bbouvier>
+jandem, good call for the renaming question
+
+[15:14:16.000] <bbouvier>
+jandem, not sure for the first one, though: it seems nextJitFrame() always tries to create an inlineFrameIterator for jit frames
+
+[15:14:53.000] <bbouvier>
+well, only if isIonScripted()
+
+[15:14:55.000] <jandem>
+bbouvier: but that's FrameIter. There are other places where we use JitFrameIterator and ignore inline frames
+
+[15:16:00.000] <bbouvier>
+jandem, oh that's why, ok
+
+[15:19:18.000] <nbp>
+bbouvier: you mean in terms of file names?
+
+[15:20:05.000] <nbp>
+bbouvier: oh Stack.h impl, yes Jan answer.
+
+[15:20:35.000] <nbp>
+bbouvier: the GC does not care about iterating the inline Frames, it only cares about marking the Jit frames.
+
+[15:20:58.000] <nbp>
+bbouvier: so we do not want to iterate over the inline frames when we are traversing the stack for the GC.
+
+[15:21:24.000] <bbouvier>
+nbp, makes sense too
+
+[15:21:30.000] <nbp>
+bbouvier: on the other hand arguments.caller, or error reporting wants to report any stack frame, including the inline frames.
+
+[15:26:52.000] <bbouvier>
+so would it make sense to hoist the ionInlineFrameNo (unsigned) from Data to the FrameIter itself?
+
+[15:35:06.000] <bbouvier>
+apparently not (one of the FrameIter ctors uses a Data's ionInlineFrameNo)
+
+[15:35:51.000] <jandem>
+bbouvier: Data is used for the debugger, it sometimes want to store a heap allocated frame iterator
+
+[15:36:10.000] <jandem>
+storing an inline frame iterator would be unsafe 
+
+[16:20:34.000] <nbp>
+anybody for a quick review: https://pastebin.mozilla.org/9027359 ?
+
+[16:20:57.000] <nbp>
+bbouvier: maybe ^
+
+[16:21:59.000] <bbouvier>
+looking
+
+[16:22:32.000] <nbp>
+bbouvier: these are reported by OOMTest function from ion/bug1284485.js.
+
+[16:23:00.000] <bbouvier>
+just adding memory reporting, right?
+
+[16:23:05.000] <nbp>
+bbouvier: yes
+
+[16:23:07.000] <bbouvier>
+nbp, ok r=me then
+
+[16:23:37.000] <nbp>
+bbouvier: thanks
+
+
+2017-07-19
+[10:19:23.000] <nbp>
+JIT meeting in less than 4 hours.
+
+[10:19:42.000] <nbp>
+no topic on the agenda => stand-ups only.
+
+[13:50:04.000] <nbp>
+JIT team meeting in 10 minutes
+
+[13:58:37.000] <nbp>
+tcampbell: jandem: meeting?
+
+[14:00:04.000] <tcampbell>
+Signing on..
+
+[14:01:44.000] <jandem>
+nbp: back in 1 minute
+
+[14:01:57.000] <nbp>
+ok
+
+[14:03:30.000] <jandem>
+back
+
+[15:37:00.000] <nbp>
+tcampbell: maybe we should be running branch pruning within IonBuilder then?
+
+[15:37:46.000] <nbp>
+tcampbell: but I am affraid we might produce incorrect code, in terms of what would be needed to recover.
+
+[15:57:24.000] <tcampbell>
+nbp: yeah, I wonder how much that would help. Code is just pretty complex. Would be nice if we could reduce the on-main-thread time
+
+[15:58:08.000] <tcampbell>
+a lot of time seems to go into memory allocations (and lifoalloc cleanup, since in an abort we free on main thread)
+
+[15:58:33.000] <nbp>
+tcampbell: what does the re-looping do? it refines the type, by increasing the type-set or reducing it?
+
+[15:59:13.000] <nbp>
+tcampbell: lifoalloc clean-up?
+
+[15:59:26.000] <nbp>
+tcampbell: is that when aborting the compilation at the end?
+
+[15:59:31.000] <tcampbell>
+yep
+
+[16:00:13.000] <nbp>
+tcampbell: hum … it sounds like 1/ we could make use of the BackupPoint for the reloop-er, and 2/ Make the BackupPoint unwind the LifoAlloc space.
+
+[16:00:31.000] <tcampbell>
+ooh.. 2/ is a good idea
+
+[16:00:51.000] <tcampbell>
+just 1/ didn't look like it would save anything
+
+[16:01:37.000] <nbp>
+tcampbell: I agree, it would just ensure we have a single mechanism for unwinding MIRGraph modifications.
+
+[16:01:57.000] <tcampbell>
+nbp: most of the type updates are just from zero info to a single type value on backedge
+
+[16:02:15.000] <nbp>
+tcampbell: unwinding the LifoAlloc can be something really dangerous, and worth asking fuzzers to double check.
+
+[16:02:44.000] <tcampbell>
+nbp: good point. need to see if helps at all. 
+
+[16:03:26.000] <nbp>
+tcampbell: I guess you can compare with the location of the MIR block you are unwinding too, in the list of chunks of the LifoAlloc/
+
+[16:04:07.000] <tcampbell>
+nbp: it's looking like this is a case that argues in favor of djvj's desire to have per-loop Ion compiles
+
+[16:04:15.000] <nbp>
+tcampbell: I guess we have tons of inner loops too?
+
+[16:04:27.000] <tcampbell>
+yeah, nesting up to 5 deep
+
+[16:04:44.000] <tcampbell>
+a lot of the restarts are caused by code with no initial type info
+
+[16:04:54.000] <nbp>
+tcampbell: would rememberring what the type-sets were improve by not re-looping inner loops?
+
+[16:05:49.000] <tcampbell>
+nbp: I'll investigate that. While some were deep, it seemed a lot were siblings
+
+[16:06:30.000] <nbp>
+tcampbell: maybe you can check that with the script & pc couples of the basic blocks when re-looping.
+
+[16:06:42.000] <tcampbell>
+I should take a look at what the loop tree looks like and see if I can get the LOOPHEAD hit counts
+
+[16:09:00.000] <tcampbell>
+nbp: how crazy is it to try a bailout if chunk of function has not been hit and has a large bytecode size?
+
+[16:11:00.000] <nbp>
+tcampbell: not that much, this is what BranchPruning is doing.
+
+[16:12:48.000] <nbp>
+tcampbell: the problem with that, is that doing it as part of IonBuilder will basically force you to note every operand of the resume points of the block as having removed uses, while branch pruning will only do so for instructions which were actually used.
+
+[16:12:48.000] <tcampbell>
+ah, will look at that pass some
+
+[16:14:00.000] <tcampbell>
+/me makes notes
+
+[16:15:03.000] <nbp>
+tcampbell: "have removed uses" is a MIR node flag, which is used to prevent many destructive optimizations.  When this flag is set, it implies that we removed uses which might observe the value in case of a bailout.
+
+[16:15:49.000] <nbp>
+tcampbell: there is also "implicitly used", which has the same meaning, and should be merge with the previous one.
+
+[16:24:46.000] <tcampbell>
+I notice for speedometer that 20% of MBasicBlocks are thrown away by restartLoops too
+
+[16:26:35.000] <nbp>
+tcampbell: sounds like a really bad waste of memory
+
+[16:26:46.000] <tcampbell>
+yep
+
+[16:27:17.000] <nbp>
+tcampbell: what variables are concerned by the restart loop, mostly the local's of the current script, right?
+
+[16:27:37.000] <tcampbell>
+yep
+
+[16:27:43.000] <nbp>
+tcampbell: could we monitor the type of these values in baseline instead?
+
+[16:28:10.000] <nbp>
+and thus only fail the compilation if we ever have such mismatch type info in IonBuilder?
+
+[16:28:34.000] <nbp>
+/me wish bhackett were on IRC.
+
+[16:29:33.000] <tcampbell>
+nbp: In the netflix case, (unconfirmed) I believe a lot of this code isn't hit yet. We OSR into Ion at one loop and dozens of other loops have never been run and lack type info.
+
+[16:29:49.000] <nbp>
+jandem: ^ what do you think, about monitoring loop-header locals?
+
+[16:31:06.000] <nbp>
+tcampbell: hum … if that's true, then maybe we should just add a bailout on the back-edge if we have a mismatch issue.
+
+[16:31:35.000] <tcampbell>
+for the no-type-info case? not a bad plan
+
+[16:32:26.000] <tcampbell>
+https://perf-html.io/public/7cdc3e62b59ac1e3adb2d4d343144934e1876420/calltree/?hiddenThreads=&range=3.6482_8.9827~5.5594_6.6486~5.6176_6.1902&thread=5&threadOrder=0-2-3-5-1-4 
+
+[16:32:46.000] <tcampbell>
+that is profile of a single invocation of IonCompile on the worst function of netflix
+
+[16:33:03.000] <tcampbell>
+even deleting the memory is 68ms
+
+[16:33:19.000] <tcampbell>
+*62
+
+[16:36:52.000] <nbp>
+tcampbell: http://searchfox.org/mozilla-central/source/js/src/jit/MIRGraph.cpp#208,217-218
+
+[16:37:30.000] <nbp>
+tcampbell: By the way, removeBlock does not delete anything.
+
+[16:37:45.000] <nbp>
+tcampbell: it only unlinks it from the list of basic blocks.
+
+[16:38:05.000] <tcampbell>
+nbp: sorry, meant scopedjsdeleteptr
+
+[16:38:10.000] <tcampbell>
+uses 62ms
+
+[16:40:31.000] <nbp>
+I guess the problem of removeBlock is that we mutate tons of small pointers across tons of pages.
+
+[16:41:14.000] <nbp>
+tcampbell: maybe we should try to double the allocation size of LifoAlloc blocks when requesting more.
+
+[16:41:47.000] <nbp>
+tcampbell: thus decommitting of pages won't take as much as long as there is some contiguous region of memory that can be mapped.
+
+[16:43:11.000] <nbp>
+tcampbell: another option, would be to off-load the block relation vectors.  Such that mutating the inline list of blocks does not involve touching hundreds of pages.
+
+[16:43:54.000] <tcampbell>
+"block relation vectors"?
+
+[16:45:09.000] <tcampbell>
+isn't the block left in place so we don't do big mutations? (I'm not following what field you are talking about)
+
+[16:45:14.000] <nbp>
+tcampbell: predecessors, and sucessors.
+
+[16:45:19.000] <tcampbell>
+oh
+
+[16:45:33.000] <nbp>
+and the inline list prev & next pointers.
+
+[16:46:22.000] <nbp>
+tcampbell: I am talking of TLB misses.
+
+[16:46:29.000] <tcampbell>
+got it
+
+[16:54:41.000] <jandem>
+nbp, tcampbell: I think monitoring will add too much overhead to baseline. we could teach IonBuilder to not compile code we know is going to bail immediately
+
+[16:54:48.000] <jandem>
+we also used to cap the script size more, but that was relaxed for some large asm.js functions - now with wasm it's probably ok to add some kind of hard limit again
+
+[16:55:40.000] <nbp>
+jandem: wouldn't that slow-down netflix, as they statically inline functions?
+
+[16:56:21.000] <jandem>
+i think that will be less than the IonBuilder slowdown we experience now
+
+[16:56:43.000] <jandem>
+if we can fix that and stay in Ion, that's even better of course
+
+[16:57:32.000] <nbp>
+tcampbell: could we use code-coverage counters to know if the loop-body got ever used?
+
+[16:58:17.000] <jandem>
+usually empty typesets for getprop/call etc are also a good indication of "never executed and is going to bail immediately"
+
+[16:59:01.000] <tcampbell>
+nbp: looking at that now. Am considering an experiment where big loops with no typesets are pruned into a bailout.
+
+[17:53:30.000] <bbouvier>
+nbp++
+
+[17:54:31.000] <nbp>
+for the email I presume.
+
+
+2017-07-20
+[16:05:55.000] <jandem>
+bbouvier: ah AVX is disabled? I didn't know
+
+[16:06:11.000] <bbouvier>
+jandem, at least it was disabled a few months ago, let me check
+
+[16:07:12.000] <bbouvier>
+http://searchfox.org/mozilla-central/source/js/src/shell/js.cpp#8426-8427
+
+[16:07:20.000] <bbouvier>
+it needs to be explicitly set, apparently
+
+[16:07:24.000] <jandem>
+interesting
+
+[16:07:39.000] <jandem>
+ok maybe worth suggesting to try that on the benchmark :)
+
+[16:08:32.000] <nbp>
+Hum … would it be interesting to use pref-flip experiments for checking these kind of things among our users?
+
+[16:09:15.000] <nbp>
+instead of only looking at benchmarks.  I guess we could do that same with other heuristics of the JIT.
+
+[16:09:27.000] <jandem>
+the difference is likely pretty small so it seems difficult to get useful data out of this
+
+[16:09:40.000] <jandem>
+i mean i don't expect AVX will have a measurable impact on page load or something
+
+[16:09:41.000] <bbouvier>
+pretty hard to make an apple-to-apple experiment, though
+
+[16:12:31.000] <nbp>
+I guess the problem is how to avoid diverging measured data.
+
+[16:13:27.000] <nbp>
+so we would have to normalize the function cost, maybe measuring the time taken to evaluate a basic block.
+
+[16:14:25.000] <nbp>
+this might be speard out in terms of quantity of code, but this would be finite, and we should be able to compare the probabilities of getting executions in some ranges.
+
+
+2017-07-21
+[00:53:01.000] <sfink>
+can someone help me understand how I broke ionmonkey?
+
+[09:57:03.000] <nbp>
+sfink: can you describe your issue.
+
+[12:19:29.000] <nbp>
+tcampbell: I will try to do the LifoAlloc larger blocks allocations policy on repeated allocs.
+
+[12:20:01.000] <nbp>
+tcampbell: do you have a synthesized test case where the LifoAlloc new/free is part of the issue?
+
+[13:43:02.000] <tcampbell>
+nbp: no didn't have synthetic tests
+
+[14:01:26.000] <nbp>
+jandem: Are Bug 1382973 review urgent, or can I dispatch them over multiple days?
+
+[14:02:18.000] <jandem>
+nbp: not very urgent.. But except for the first 2 patches it's very simple
+
+[14:02:30.000] <nbp>
+by the way, thanks for making small topic-focus modifications :)
+
+[14:03:50.000] <nbp>
+jandem: Do you have a test case which highlight the LifoAlloc free cost?
+
+[14:05:07.000] <jandem>
+nbp: no but I've seen it in profiles
+
+[14:05:41.000] <jandem>
+I think we can do much better. The BytecodeAnalysis I'm removing allocated at least 4 * script->length
+
+[14:05:53.000] <jandem>
+easily > 50 KB when we inline a lot
+
+[14:34:07.000] <tcampbell>
+jandem: was that bytecodeanalysis inside controlflowgenerator?
+
+[14:41:34.000] <jandem>
+tcampbell: both inside CFG and IonBuilder
+
+[14:41:44.000] <jandem>
+tcampbell: https://bugzilla.mozilla.org/show_bug.cgi?id=1382973
+
+[14:43:02.000] <tcampbell>
+ah, yep. I had that on my todo list as well. Didn't realize it got so big
+
+[14:43:35.000] <tcampbell>
+you have a move comprehensive solution than I had planned
+
+[14:43:40.000] <tcampbell>
+:)
+
+[14:50:02.000] <jandem>
+tcampbell: :) - btw pretty silly CFG used its own BytecodeAnalysis since we could just have reused the BytecodeAnalysis& from the builder
+
+[14:50:17.000] <tcampbell>
+yeah, that was what my fix was
+
+[14:50:48.000] <jandem>
+makes sense, i don't know how i missed that when i reviewed the CFG code
+
+[14:51:24.000] <jandem>
+tcampbell: did you see the analysis in profiles?
+
+[14:52:02.000] <jandem>
+I think there's still a lot of other low-hanging fruit under IonBuilder
+
+[14:52:51.000] <tcampbell>
+not specifically. It was just looking at low-hanging fruit of IonBuilder since my netflix problem is all that
+
+[14:54:35.000] <tcampbell>
+which largely seems to be allocation costs.  There were a few good ideas from nbp yesterday to try to reduce the number of restarts since they were burning memory
+
+[14:55:00.000] <tcampbell>
+jandem: I noticed for speedometer that 20% of 
+
+[14:55:21.000] <tcampbell>
+MBasicBlock over the whole benchmark are killed by restartLoop
+
+[14:57:46.000] <jandem>
+tcampbell: that's pretty terrible
+
+[14:58:14.000] <tcampbell>
+for my degenerate netflix case it is 95% (and about 200MB)
+
+[14:59:55.000] <tcampbell>
+I'll create some microbenchmarks that show this behavior so it is easier to play with
+
+[15:08:08.000] <jandem>
+tcampbell: especially in larger scripts we should try to just not compile code we know will bail immediately. It's silly to have an empty type barrier followed by hundreds of blocks :)
+
+[15:08:36.000] <tcampbell>
+indeed
+
+[15:09:41.000] <jandem>
+for what it's worth JaegerMonkey could compile large scripts in chunks, this helped on large emscripten-style functions. It's less of an issue now because that kind of thing now runs in asm.js/wasm
+
+[15:10:45.000] <jandem>
+when we replaced JM with Ion I tried to implement chunked compilation in Ion, it was fun and even worked, but got complicated and it never landed (and I'm glad)
+
+[15:10:59.000] <tcampbell>
+ah
+
+
+2017-07-24
+[10:14:04.000] <bbouvier>
+jandem, ping
+
+[10:15:42.000] <bbouvier>
+jandem, i don't think we can store SP when entering wasm, because we could have a jit -> wasm -> jit -> wasm sequence, for instance
+
+[10:15:52.000] <bbouvier>
+so the second SP at entry would clobber the first one
+
+[10:16:14.000] <bbouvier>
+(the sequence could fit under one single JitActivation)
+
+[10:23:20.000] <bbouvier>
+to answer "Is the alternative to have the wasm and jit iterators completely independent but to interleave their frames somehow?", yes, that's the idea
+
+[10:23:46.000] <bbouvier>
+probably only the FrameIter would care about the distinction; other users can keep on using the filtering iter that filters wasm frames out
+
+[10:48:25.000] <jandem>
+bbouvier: ok but it would be unfortunate to make JItFrameIterator a lot slower
+
+[10:51:35.000] <jandem>
+bbouvier: what if we treat a sequence of wasm frames as a single jit frame, but use a size of 0
+
+[10:51:47.000] <jandem>
+bbouvier: so the iterator can use a WasmFrameIterator when it sees JitFrame_Wasm
+
+[10:52:02.000] <jandem>
+bbouvier: which could tell it where to resume
+
+[11:00:02.000] <bbouvier>
+jandem, i don't understand, this means that the JitFrameIterator still has to unwind all the wasm frames (if it uses a wasm::FrameIterator), right?
+
+[11:00:09.000] <bbouvier>
+jandem, so how does it make faster?
+
+[11:00:28.000] <jandem>
+bbouvier: i was hoping it would make things faster when there are no wasm frames
+
+[11:00:43.000] <jandem>
+bbouvier: because we don't have to check "is there a wasm frame here"
+
+[11:00:49.000] <jandem>
+bbouvier: but maybe i misunderstood
+
+[11:02:33.000] <bbouvier>
+jandem, when there are no wasm frames, the JitFrameIterator would behave the same
+
+[11:02:59.000] <bbouvier>
+the difference is when we cross a boundary (so when the prevType is FrameType_wasm, we'd switch to a wasm::FrameIterator at this time)
+
+[11:03:22.000] <bbouvier>
+(or on new TBI wasm entries, when the previous caller is a JitFrame)
+
+[11:03:34.000] <bbouvier>
+but i don't think it would hurt the general case of just iterating Jit frames and there's no wasm frames
+
+[11:03:52.000] <bbouvier>
+jandem, what did you have in mind, with the 0 size? (how can we skip the entire wasm frames in that case?)
+
+[11:03:54.000] <jandem>
+bbouvier: okay, i was thinking you'd have 2 iterators and check "JitSp < WasmSp" or something
+
+[11:04:11.000] <jandem>
+bbouvier: but a wasm frame type sounds great
+
+[11:04:43.000] <jandem>
+bbouvier: my idea was roughly what you just mentioned - being able to ignore the wasm frame iterator when we see no JitFrame_Wasm
+
+[11:05:19.000] <jandem>
+bbouvier: as for the sp being clobbered by a second call, you could store the old sp in the frame and restore it on return
+
+[13:16:44.000] <bbouvier>
+jandem, good, so it sounds we have an agreement here :)
+
+[13:16:46.000] <bbouvier>
+i
+
+[13:16:50.000] <bbouvier>
+i'll work on this plan then
+
+[13:19:31.000] <jandem>
+bbouvier: cool :)
+
+[15:17:24.000] <nbp>
+bhackett: did you found a gaz station with a good Wifi in the middle of the pacific ocean?
+
+[15:17:50.000] <bhackett>
+nbp: I’m back in the US now
+
+[15:18:15.000] <bhackett>
+nbp: I got back a couple of weeks ago but adjusting back to life here has taken a little while
+
+[15:19:05.000] <bhackett>
+there actually were a couple places with decent WiFi in polynesia but they were pretty far apart
+
+[16:31:54.000] <nbp>
+jandem: looking at argument[x], I tried other way of writting code using argument[x], and it sounds to me that unrolling the code in such cases is probably the best idea.  And if the loop body is too large, then argument[x] performance probably does not matter.
+
+[16:33:00.000] <jandem>
+nbp: unrolling what code?
+
+[16:33:16.000] <nbp>
+jandem: loop having arguments[x] in their body
+
+[16:33:30.000] <jandem>
+nbp: i think the patch was an improvement on react-redux btw
+
+[16:33:50.000] <nbp>
+oh good to know :)
+
+[16:34:05.000] <jandem>
+nbp: would it help to optimize the < 2 or <= 2 cases with an if-else?
+
+[16:34:11.000] <nbp>
+I thought this was meant to optiomize Object.assign.
+
+[16:34:27.000] <nbp>
+jandem: it would definitely help to handle == 1.
+
+[16:34:41.000] <jandem>
+I ported Object.assign to C++ :)
+
+[16:35:18.000] <jandem>
+nbp: is that also the bitcoin case?
+
+[16:35:34.000] <nbp>
+the bitcoin case has 4 arguments.
+
+[16:36:17.000] <jandem>
+do you know why we're slower there?
+
+[16:40:55.000] <nbp>
+I don't know yet why, but unrolling the loop by hand makes us way way faster, which is totally weird.  I suppose that might be the branch predictor which does not like the switch-case.
+
+[16:42:18.000] <nbp>
+I tried with the "i" variable which is supposed to be in a register instead of being naked-in the switch case as a constant, but this did not change the result.
+
+[16:44:16.000] <nbp>
+oh … we are faster, because we LICM the LoadElementFromState out-side the loop of the harness function :/
+
+[16:50:21.000] <nbp>
+jandem: ok, unrolling the loop is faster up 7 elements, which should be enough to handle most vector-ish code that we have in octane raytrace.
+
+[16:51:20.000] <nbp>
+jandem: which means that we could do even more recover on bailout optimization on octane raytrace, and killing this benchmark even more than it is today.
+
+[16:54:10.000] <jandem>
+nbp: ah i see
+
+[17:16:46.000] <nbp>
+jandem: do we know if loop unrolling would give us any benefits on speedometer?
+
+[17:17:50.000] <nbp>
+I guess I could just try to enable it if a loop body contains a LoadElementFromState …
+
+[17:18:33.000] <nbp>
+bhackett: do you recall why the Loop Unroller is disbaled?
+
+[17:18:52.000] <bhackett>
+nbp: I don’t think I saw it speed anything up
+
+[17:19:06.000] <bhackett>
+nbp: to be effective we need to consolidate the loop tests
+
+[17:19:18.000] <bhackett>
+and I don’t think that optimization is in place
+
+[17:22:09.000] <jandem>
+nbp: I doubt that kind of thing helps speedometer much
+
+[17:22:44.000] <jandem>
+we're pretty fast when we're in JIT code, perf issues are mostly when we're not in JIT code
+
+[17:44:47.000] <nbp>
+jandem: ok, I will open a follow-up bug to fix this regression, but leave it as-is for the moment then.
+
+[18:08:11.000] <jandem>
+nbp: the bitcoin regression is still unfortunate..
+
+
+2017-07-25
+[08:56:11.000] <jandem>
+tcampbell+++
+
+[08:56:44.000] <jandem>
+I've seen that hang a few times on netflix, to the point where i just close the tab and reload
+
+[08:57:03.000] <jandem>
+not reliably enough to profile but once every other week or so
+
+[14:27:40.000] <bbouvier>
+jandem, ping, API design question :)
+
+[14:27:45.000] <bbouvier>
+jandem, what do you think of https://colle.delire.party/?c30d15fd723dcb6d#6xnJwQ7Ol4K79V2qm5rjJSnsJAIOT5jvEA3b3jGN6Uc= ?
+
+[14:28:03.000] <bbouvier>
+with CodeSegmentIter being the new frame iterator that knows how to switch from wasm frames to JIT frames
+
+[14:28:13.000] <bbouvier>
+JitSegmentIter would be the one that just skips all the wasm frames by default
+
+[14:28:31.000] <bbouvier>
+and I was wondering if the implicit conversion to JitFrameIterator& was just crazy or a good idea
+
+[14:29:10.000] <bbouvier>
+other alternatives: 1. implement a jitFrame() method that returns a reference to the underlying JitFrameIterator
+
+[14:29:37.000] <bbouvier>
+2. return a ref to the JitFrameIterator by overloading operator* and operator->
+
+[14:29:49.000] <bbouvier>
+(these are disjoint alternatives, to be clear)
+
+[14:32:05.000] <jandem>
+bbouvier: looking
+
+[14:33:20.000] <bbouvier>
+(asJit() is inherited from the parent, and just returns the JitFrameIterator from the mozilla::Variant<JitFrameIter, wasmFrameIter>)
+
+[14:33:27.000] <jandem>
+I think I prefer one of the alternatives, I like the explicitness in (1) but if it becomes cumbersome operator-> makes sense
+
+[14:35:51.000] <bbouvier>
+yeah, i liked (1) better too, it's just a bit weird (if you want to get the jit frames, you now have to use JitSegmentIter and call jitFrame() to get the JitFrameIterator), but not very cumbersome (it's pretty mechanical)
+
+[14:39:03.000] <bbouvier>
+nbp, tcampbell, ^ opinions? since you'll probably have to use it at some point
+
+[14:39:14.000] <nbp>
+/me reads
+
+[14:40:16.000] <nbp>
+bbouvier: CodeSegment really feels like you are iterating over the code segments of the binary, not over the frames.
+
+[14:40:35.000] <bbouvier>
+nbp, think of a segment as a union of frames of the same type
+
+[14:40:47.000] <bbouvier>
+nbp, but the name is definitely not ideal, so happy to change it to something more eloquent
+
+[14:40:57.000] <nbp>
+bbouvier: that is not the first thing that come to my mind, unfortunately.
+
+[14:41:10.000] <tcampbell>
+/me agrees with nbp
+
+[14:41:20.000] <nbp>
+bbouvier: set of frames => Stack?
+
+[14:41:31.000] <bbouvier>
+FrameGroup? FrameStack?
+
+[14:41:48.000] <tcampbell>
+I like framegroup
+
+[14:42:51.000] <nbp>
+bbouvier: apart from the naming, this follow the current establish idioms, this sounds fine to me.
+
+[14:43:06.000] <bbouvier>
+and then we'd have the one that only keeps Jit frames, so it would be {JitGroup / JitStack}Iter
+
+[14:43:21.000] <jandem>
++1 for group
+
+[14:44:34.000] <bbouvier>
+nbp, oh, the question was about what's the preferred API: 1) implicit conversion of JitGroupIter to JitFrameIter 2) an explicit jitFrame() method that returns a ref to JitFrameIter or 3) operator* / operator-> to a JitFrameIter*
+
+[14:46:14.000] <tcampbell>
+I'd agree with 2) since I never found the whole activation vs jitframe vs ioninlineframe thing very obvious when I started
+
+[14:46:27.000] <nbp>
+bbouvier: ^ (2) sounds better.  This is verbose :/ but we can follow the names in search fox :P
+
+[14:46:44.000] <jandem>
+btw JitGroupIter suggests it only iterates over the groups, not the "grouped" frames
+
+[14:48:06.000] <bbouvier>
+jandem, would JitFrameGroupIter be better? it's a bit verbose, but everybody autocompletes anyways
+
+[14:48:44.000] <nbp>
+bbouvier: autocompletion?  The thing I should have configured 10 years ago in my editor?
+
+[14:48:48.000] <tcampbell>
+what is the use case for only iterating the jit frames? gc?
+
+[14:48:55.000] <nbp>
+bbouvier: I am fine with the verbose one.
+
+[14:49:21.000] <bbouvier>
+tcampbell, there are many use cases i didn't know two days ago :) search for the JitFrameIterator ctors in searchfox, you'd be surprised
+
+[14:50:02.000] <jandem>
+yes the more verbose one seems ok
+
+[14:50:37.000] <jandem>
+the current JitFrameIterator name is also not very short :)
+
+[14:50:47.000] <tcampbell>
+/me wonders if something like ZoneSelection::WithAtoms approach makes any sense here
+
+[14:51:31.000] <bbouvier>
+ha right, there's also the debate of keeping it named Iterator vs Iter, but that's probably bikeshedding at this point
+
+[14:51:48.000] <bbouvier>
+we have js::FrameIter, but jit::JitFrameIterator and wasm::FrameIterator
+
+[14:52:36.000] <tcampbell>
+I mean, now would seem the time to build that bikeshed
+
+[14:53:03.000] <jandem>
+yeah while we're on it :P
+
+[14:53:45.000] <nbp>
+I vote for whatever clean-up patch came first :P
+
+[14:53:56.000] <bbouvier>
+interestingly, if we use FrameIterator, this might name-clash with wasm::FrameIterator in files using namespace wasm
+
+[14:54:57.000] <nbp>
+I am not sure jit::FrameIter and wasm::FrameIter would be easy to disambiguate in my mind.
+
+[14:55:15.000] <jandem>
+yeah i don't think namespaces are great for this
+
+[14:56:25.000] <bbouvier>
+what about FrameIter, JitFrameIter, WasmFrameIter, and use Iter (not Iterator) in general?
+
+[14:56:35.000] <bbouvier>
+the other one works for me too, and i'm happy writing the renaming patches
+
+[14:56:47.000] <tcampbell>
++1
+
+[14:56:58.000] <nbp>
+bbouvier: I have no strong opignion
+
+[14:57:24.000] <jandem>
+is this for the "outer" iterators or would JitFrameIter/WasmFrameIter be the inner ones?
+
+[14:57:32.000] <jandem>
+but SGTM
+
+[14:57:56.000] <bbouvier>
+jandem, the outer would be FrameGroupIter and JitFrameGroupIter, the inner ones would be JitFrameIter, WasmFrameIter
+
+[14:58:16.000] <jandem>
+ok makes sense
+
+[14:58:39.000] <nbp>
+FrameGroupIter is the one which includes the Interpreter?
+
+[14:58:40.000] <tcampbell>
+so we have Activation -> FrameGroup -> Frame ?
+
+[15:00:02.000] <tcampbell>
+/me has confused themselves
+
+[15:02:05.000] <bbouvier>
+FrameGroupIter would be for emitted code only, so AOT and JIT only
+
+[15:02:12.000] <bbouvier>
+i realize the name doesn't reflect that
+
+[15:02:23.000] <bbouvier>
+/me going to a meeting, but happy to discuss it more thereafter
+
+[15:16:56.000] <jandem>
+yeah JitActivation -> FrameGroup (contiguous group of JIT or wasm/asm.js frames) -> Frame
+
+[15:27:30.000] <jandem>
+we should try http://derevenets.com/ on our JIT code :D
+
+[15:32:17.000] <tcampbell>
+heh
+
+[15:33:06.000] <tcampbell>
+I would expect baseline to make it very sad
+
+[15:33:40.000] <tcampbell>
+so many direct jmps
+
+[15:35:49.000] <tcampbell>
+jandem: any thoughts why CycleCollector::MarkRoots would take 10s to scan JS? https://perfht.ml/2vXcsVI
+
+[15:36:41.000] <tcampbell>
+it seems strange
+
+[15:39:11.000] <jandem>
+tcampbell: oh that's the IdleCCSlice that shows up under Markers?
+
+[15:39:15.000] <tcampbell>
+yeah
+
+[15:39:29.000] <tcampbell>
+gave a slow script dialog
+
+[15:39:48.000] <jandem>
+that's a lot of time. Maybe smaug or mccr8 knows
+
+[15:40:33.000] <tcampbell>
+yeah
+
+[16:09:58.000] <bbouvier>
+so, back to the naming discussions
+
+[16:10:39.000] <bbouvier>
+i think we'd have {Activation -> FrameGroup -> JitFrameGroup -> JitFrame}Iter if what you want is a JitFrameIterator
+
+[16:11:20.000] <bbouvier>
+the JitFrameGroup  filters wasm frames out of FrameGroup
+
+[16:11:34.000] <bbouvier>
+tcampbell, jandem, does it make sense? ^
+
+[16:12:50.000] <bbouvier>
+luke had a good point: in the future, JitActivation might be used for both JS jitted code and wasm code (which is also kinda jitted, and will be more and more over time)
+
+[16:13:03.000] <tcampbell>
+makes enough sense to me
+
+[16:13:17.000] <bbouvier>
+so it's a bit unfortunate that Jit means "generated code" for an Activation, and "JS generated code" at the lower levels
+
+[16:14:39.000] <bbouvier>
+maybe we'd want another prefix then?
+
+[16:16:59.000] <bbouvier>
+ah, and there's also the issue that FrameGroup doesn't say it doesn't include interpreter frames
+
+[16:18:08.000] <bbouvier>
+JitFrameGroup (in place of FrameGroup), then JSJitFrameGroup (in place of JitFrameGroup, that filters out wasm frames)?
+
+[16:18:16.000] <bbouvier>
+tcampbell, jandem, nbp ^?
+
+[16:24:49.000] <nbp>
+bbouvier: s/JS/Scripted/ ?
+
+[16:25:05.000] <nbp>
+oh, that filter out wasm :/
+
+[16:25:24.000] <nbp>
+I thought this was the filter out of self-hosted that we have in Stack.h
+
+[16:25:31.000] <bbouvier>
+wasm doesn't have scripts, so
+
+[16:25:36.000] <bbouvier>
+but all the JIT frames don't have a script either
+
+[16:26:14.000] <nbp>
+bbouvier: AOTFrameGroup?
+
+[16:27:24.000] <nbp>
+bbouvier: what distinguish the frame group are the ABI, so we could have a CDeclFrameGroup ?
+
+[16:27:35.000] <bbouvier>
+nbp, i don't think we'll need a FrameGroup that filters out wasm frames (+ wasm is likely to become more and more JIT-like in the future)
+
+[16:27:52.000] <bbouvier>
+sorry, that filters out *JS* frames
+
+[16:28:10.000] <nbp>
+JS as JSScript?
+
+[16:29:15.000] <nbp>
+or does that include the trampoline (in which case this is the ABI)
+
+[16:31:41.000] <bbouvier>
+nbp, not sure to understand your question
+
+[16:32:06.000] <bbouvier>
+nbp, note we *won't* need an AOTFrameGroup, so i was rather asking for a better name for the general FrameGroupIter
+
+[16:32:13.000] <nbp>
+bbouvier: JitFrameGroup sounds fine to distinguish the JIT-ABI.
+
+[16:32:43.000] <bbouvier>
+something that says it's only for generated code (i.e. not the interpreter) and a prefix/word to say (only JS JIT code vs "JS and wasm")
+
+[16:32:44.000] <nbp>
+bbouvier: I don't see the need for JS prefix.
+
+[16:33:18.000] <bbouvier>
+nbp, yeah, the worry is that JitActivation will be used (at some point) for both wasm and regular JIT, so this is misleading 
+
+[16:33:21.000] <nbp>
+bbouvier: Why not moving it as part of the FrameGroup then?
+
+[16:33:49.000] <nbp>
+^ moving the way to distinguish between Jit / Wasm / Interp
+
+[16:34:26.000] <bbouvier>
+nbp, only the current FrameIter (to be kept) is interested about the interpreter
+
+[16:40:25.000] <bbouvier>
+i'm considering even longer names, like GeneratedCodeFrameIter (for both jit and wasm), then JitCodeFrameIter (for the one that filters wasm out), and GeneratedCodeActivation
+
+[16:40:40.000] <bbouvier>
+moreover, GeneratedCode acronym would be GC, what could possibly go wrong
+
+[16:43:54.000] <bbouvier>
+(another random idea: what's common to both jit and wasm is the "monkey" name, so MonkeyActivation / MonkeyFrameIter)
+
+
+2017-07-26
+[10:54:22.000] <bbouvier>
+why do we store stack here? http://searchfox.org/mozilla-central/source/js/src/jit/BaselineDebugModeOSR.h#90
+
+[10:54:35.000] <bbouvier>
+it's always referring to the cx->liveVolatileJitFrameIterators_
+
+[15:37:01.000] <bbouvier>
+shu`tc39, in the worst case, what does the assertion in bug 1370886 expose? (a release manager asked me if it had chances to be fixed this week, so trying to evalute if it's high priority)
+
+[15:37:52.000] <shu`tc39>
+bbouvier: at worst, without the crashing assert, probably reading arbitrary memory
+
+[15:38:06.000] <shu`tc39>
+bbouvier: BUT, that extra column info as a parameter is only exposed in the shell
+
+[15:38:22.000] <shu`tc39>
+bbouvier: so in practice in the browser, nothing bad
+
+[15:40:36.000] <bbouvier>
+shu`tc39, okay, so i assume it can be delayed to next release
+
+[15:40:38.000] <bbouvier>
+thanks!
+
+[15:40:44.000] <shu`tc39>
+bbouvier: you bet
+
+
+2017-07-27
+[09:47:43.000] <nbp>
+tcampbell: FYI, Bug 1383972 stack trace is a good sign, as we move later in the pipeline, meaning that we are less likely to find many more of these allocation failures :)
+
+[10:55:54.000] <jandem>
+nbp: ping
+
+[12:09:11.000] <nbp>
+jandem: pong
+
+[12:18:37.000] <jandem>
+nbp: what do you think about removing this heuristic? http://searchfox.org/mozilla-central/rev/ad093e98f42338effe2e2513e26c3a311dd96422/js/src/jit/IonBuilder.cpp#4068-4096
+
+[12:18:55.000] <jandem>
+nbp: I think it's working against us in a lot of cases
+
+[12:19:16.000] <jandem>
+nbp: it's annoying because there are cases like the one in the comment where it does help :/
+
+[12:21:57.000] <nbp>
+hum … I wonder if we should not have external and consistent inlining rules.
+
+[12:22:39.000] <nbp>
+For example, today IonBuilder decides what is inlined into what.  This comment feels legitimate, in the sense that we know it makes more sense to inline under loops.
+
+[12:22:50.000] <jandem>
+this heuristic is causing a regression with an inlining patch i have
+
+[12:23:08.000] <jandem>
+because it affects branch pruning, which affects bailouts, which affects IonBuilder, which affects this heuristic :(
+
+[12:23:11.000] <nbp>
+but it makes no sense if we never bailed out of any of these function to refuse inlining them.
+
+[12:23:52.000] <jandem>
+but it's not about bailing but about non-inlined calls under a loop
+
+[12:24:12.000] <jandem>
+angular has this equals() function that we really need to inline as much as possible
+
+[12:24:20.000] <jandem>
+but it has a loop somewhere so this heuristic kicks in
+
+[12:24:27.000] <jandem>
+but it makes no sense in this case
+
+[12:24:33.000] <nbp>
+the problem with inlining is that the more we inling, the costlier the bailout becomes.
+
+[12:25:15.000] <nbp>
+I wonder if we should have some bailout frequency attached to the scripts, as a way to decide if we should inline it or not.
+
+[12:25:40.000] <jandem>
+ok but that's unrelated to the issue here, I just want to remove the special-case for loops
+
+[12:25:50.000] <nbp>
+(aka Bug 825268)
+
+[12:26:23.000] <nbp>
+yes, this is unrelated but this is the whole heurisitic issues :/
+
+[12:26:49.000] <jandem>
+i think i originally added it for octane deltablue
+
+[12:26:57.000] <jandem>
+but commenting out this code doesn't regress any shell benchmark
+
+[12:27:02.000] <jandem>
+or speedometer
+
+[12:27:30.000] <jandem>
+an alternative is to use maxInliningDepth - 1 for functions with loops
+
+[12:27:35.000] <jandem>
+so we can always inline one level more
+
+[12:28:42.000] <nbp>
+https://bugzilla.mozilla.org/show_bug.cgi?id=1142669#c3 (richards)
+
+[12:29:18.000] <jandem>
+i don't see any changes there
+
+[12:29:58.000] <nbp>
+adding more inline depth sounds logical, but I can see a pathological case where each function contains a loop.
+
+[12:31:01.000] <jandem>
+yeah instead of adding more depth it would be safer to -1 the max depth for functions with loops
+
+[12:32:07.000] <nbp>
+jandem: Do you have a specific example?
+
+[12:33:24.000] <nbp>
+jandem: The current heuristic prevent the inlining of the loop if we are going to prevent the inlining of the function in it.
+
+[12:34:04.000] <nbp>
+The problem this heuristic is trying to solve, is to make sure that we do not regress due to other inlining heurisitics.
+
+[12:35:09.000] <nbp>
+What if … (hypothesis phase) … we were to define that functions are "always inlined" in a given set of parent scripts?
+
+[12:35:33.000] <nbp>
+s/parent scripts/caller scripts/
+
+[12:36:02.000] <jandem>
+nbp: this one is the problem here: https://github.com/WebKit/webkit/blob/master/PerformanceTests/Speedometer/resources/todomvc/architecture-examples/angularjs/node_modules/angular/angular.js#L1013-L1053
+
+[12:36:12.000] <nbp>
+Thus instead of making random inlinind trees, we would chunk it, and inline the entire set of functions which are inlined under f()
+
+[12:36:27.000] <jandem>
+nbp: we want to inline this function because then we can eliminate a lot of these checks
+
+[12:36:40.000] <jandem>
+nbp: but it contains some loops that are much less important
+
+[12:36:50.000] <jandem>
+but the loops still mess with the inlining
+
+[12:37:13.000] <evilpie>
+jandem: I don't really understand ForAllResult::EMPTY
+
+[12:37:21.000] <nbp>
+I see the perfect branch pruning candidate.
+
+[12:37:42.000] <jandem>
+nbp: also the loops are for cases that may not even be relevant for most callers, for instance if o1 === o2 is hot we don't care about the loops
+
+[12:38:12.000] <evilpie>
+why can we make any decision in that case? i.e. in IsTypedArrayHelper. Because we would recompile before ever hitting this condition?
+
+[12:38:35.000] <jandem>
+evilpie: we could make a decision, but we'll never reach that code 
+
+[12:38:43.000] <jandem>
+because the typeset is empty
+
+[12:38:52.000] <jandem>
+so we usually don't bother
+
+[12:39:06.000] <nbp>
+/me wonders …
+
+[12:39:35.000] <nbp>
+jandem: I've got a crazy idea.
+
+[12:40:41.000] <nbp>
+jandem: when we inline, we have all code coverage info, would it make sense to deliberately fallback at some baseline PC, and return in Ion for the execution of the removed branches?
+
+[12:40:56.000] <evilpie>
+Okay, yaay I actually understand something
+
+[12:41:51.000] <jandem>
+nbp: not sure i understand how it's related to the loop-inlining
+
+[12:41:52.000] <nbp>
+jandem: so instead of doing a bailout first run, we would make a resume-in-baseline MIR, which reconstruct the inline frame and put back the return value in Ion.
+
+[12:42:39.000] <nbp>
+jandem: it is related to this specific example, where we could inline the    if (o1 === o2) return true;    branch, and fallback into baseline for any other unfrequently visited branches.
+
+[12:42:41.000] <jandem>
+nbp: like bailout + OSR for the return value?
+
+[12:42:46.000] <nbp>
+yes
+
+[12:43:13.000] <jandem>
+btw i don't think o1 === o2 is super hot, it's just an example of how the current heuristic makes us slow
+
+[12:43:14.000] <nbp>
+but without the bailout
+
+[12:43:22.000] <jandem>
+*can make us slow
+
+[12:49:59.000] <nbp>
+jandem: what is the meaning of "maxInliningDepth" on BaselineScript?
+
+[12:50:12.000] <nbp>
+jandem: is that the quantity of script that we are able to inline?
+
+[12:50:28.000] <nbp>
+^ I mean the depth that we are able to inline
+
+[12:50:48.000] <jandem>
+nbp: we can inline that script as long as inliningDepth_ < that value
+
+[12:55:28.000] <nbp>
+ok, so the maxInliningDepth is use to prevent the compilation if we already compiled a script with a larger inlining depth.
+
+[12:55:52.000] <jandem>
+right
+
+[12:58:04.000] <nbp>
+That's weird, we distinguish the small/large inlining depth, but we only store a global inlining depth on the BaselineScript.
+
+[12:59:25.000] <jandem>
+nbp: yes that's also a bit weird
+
+[12:59:32.000] <nbp>
+http://searchfox.org/mozilla-central/rev/ad093e98f42338effe2e2513e26c3a311dd96422/js/src/jit/IonBuilder.cpp#4058-4062 This does not make sense
+
+[13:05:25.000] <nbp>
+So you suggest to use a lesser max-inlining-depth if the outer function contains a loop such that we can inline these function calls in functions which are not containing any loop?
+
+[13:06:06.000] <jandem>
+my idea was to do maxInliningDepth-- if targetScript->hasLoops()
+
+[13:06:16.000] <jandem>
+but that does regress richards and deltablue
+
+[13:06:26.000] <jandem>
+so i don't know. I'm considering just killing this heuristic
+
+[13:07:37.000] <nbp>
+The problem then becomes that if we do not fully inline, we might end-up with an accessor being compiled with an inlined function which contains a loop and which already got compiled.
+
+[13:08:16.000] <jandem>
+sure there's the case in the comment that would be slower
+
+[13:08:25.000] <jandem>
+unfortunately it's hard to find the perfect heuristic for this
+
+[13:09:00.000] <nbp>
+This heuristic cover 2 things: 1/ Inform of the inlining depth required for inlining. 2/ Favor usage of calls into existing Ion-compiled function
+
+[13:11:23.000] <nbp>
+What might be interesting to try is to bump the inlingDepth such that we can inline this function.
+
+[13:11:50.000] <jandem>
+hm?
+
+[13:11:54.000] <nbp>
+but penalize deeper inlining
+
+[13:12:11.000] <nbp>
+^… not exactly.
+
+[13:12:29.000] <jandem>
+i'm worried to bump the inlining depth more, 10 for small functions is already pretty extreme
+
+[13:12:30.000] <nbp>
+penalize inlining of function which were not inlined in the previous Ion compilation
+
+[13:14:11.000] <nbp>
+so for example  "a calls b, b calls, c, (and so on …)", if we Ion compile from "f" to "i" in 1 IonBuilder.  Then compile "a", if we inline "f", we should at least go to "i" but not futher.
+
+[13:14:51.000] <nbp>
+or we could go futher, basically segmentting the inlining decision.
+
+[13:15:12.000] <nbp>
+but going futher would be a higher penalty
+
+[13:16:11.000] <nbp>
+jandem: Does that sounds legitimate to you?
+
+[13:17:02.000] <nbp>
+/me wonders …
+
+[13:17:21.000] <jandem>
+nbp: i don't know. When we inline f it's easy to have more information than when we compiled just f, so we can inline deeper
+
+[13:17:36.000] <nbp>
+/me wish we never resetted the warm-up counter!
+
+[13:17:37.000] <jandem>
+i think all of these heuristics (like the current one for loops) are complicated and can easily backfire
+
+[13:18:05.000] <jandem>
+nbp: you know about http://searchfox.org/mozilla-central/source/js/src/jit/IonBuilder.cpp#4014 ?
+
+[13:18:34.000] <jandem>
+nbp: anyway right now i have a regression - https://bugzilla.mozilla.org/show_bug.cgi?id=1384042#c3
+
+[13:18:38.000] <jandem>
+and i have a lot on my plate atm
+
+[13:18:46.000] <jandem>
+so i guess I'll just back out, yay heuristics 
+
+[13:20:20.000] <nbp>
+"yay heuristics", I cannot agree more.
+
+[13:21:34.000] <jandem>
+nbp: i think the problem is that the current heuristic for loops works well when the code is mostly static, like richards/deltablue
+
+[13:21:49.000] <jandem>
+but it breaks down when it's polymorphic
+
+[13:21:58.000] <jandem>
+because only in some cases the loop + callees are relevant
+
+[13:22:10.000] <jandem>
+and in other cases we just restrict inlining for no good reason
+
+[13:23:06.000] <nbp>
+jandem: I guess the problem is how frequent is the loop in the body of the function that we attempt to inline
+
+[13:23:27.000] <nbp>
+jandem: entry vs loop counters.
+
+[13:24:16.000] <nbp>
+jandem: I guess that's the kind of information that we can get with code coverage.
+
+[13:24:58.000] <nbp>
+jandem: we could iterate over the bytecode and look at the counter of the entry block, and the counters of the back edges.
+
+[13:25:30.000] <jandem>
+nbp: the current heuristic is broken also because: having a non-inlined call in the loop is slower, sure, but inlining the loop might make other parts of it faster because we know more about the loop-function's arguments
+
+[13:25:52.000] <nbp>
+true
+
+[13:26:33.000] <nbp>
+I had some code to inline functions with loops when we have a Function given as argument.
+
+[13:27:02.000] <jandem>
+yeah that was replaced by the current heuristic i think
+
+[13:27:36.000] <jandem>
+but an example is an ArraySum function that takes an array of int32 or an array of double
+
+[13:27:54.000] <jandem>
+even if it contains some non-inlined call it would be better to inline it so we can specialize for the array type
+
+[13:29:51.000] <nbp>
+unless we could specialize the compilation based on their type-sets.
+
+[13:32:27.000] <nbp>
+jandem: I like the fact that this heuristic will prevent inlining for things that we already have an Ion compiled script for.
+
+[13:32:33.000] <jandem>
+nbp: I've tried inlining Object.prototype.toString but it didn't work often on Angular (the isDate etc calls in equals use it), I think because we don't inline equals due to this loop heuristic
+
+[13:33:01.000] <jandem>
+nbp: so if we inline equals() in more places, then we can nop isDate and prune branches, ...
+
+[13:33:23.000] <nbp>
+jandem: For scripts that we already have a top-level Ion compilation for. (which have an ionScript_)
+
+[13:34:13.000] <jandem>
+nbp: that's interesting, my 4th tier WIP checked that - don't inline a 4th tier Ion-function into a 3rd tier Ion function
+
+[13:34:54.000] <jandem>
+nbp: but for current Ion doing that can easily fail when you have a small function that's called in a lot of places
+
+[13:35:06.000] <jandem>
+nbp: like function eq(a, b) { return a === b; }
+
+[13:35:14.000] <jandem>
+if we call this in 100 places it will have an IonScript
+
+[13:35:17.000] <nbp>
+jandem: indeed.
+
+[13:36:13.000] <nbp>
+jandem: maybe we could compute an "inling cost" based on the result of the last Ion compilation, and decide wether to inling based on this inlining cost?
+
+[13:36:41.000] <nbp>
+jandem: and then inlining it, as it got inlined previously.
+
+[13:36:56.000] <nbp>
+s/inlined previously/compiled previously/
+
+[13:38:08.000] <nbp>
+jandem: thus the inlining cost of "eq" should be small, and easily inlined.
+
+[13:38:40.000] <nbp>
+jandem: What do you think about the idea of falling back to baseline?
+
+[13:39:10.000] <nbp>
+as a way to not bailout on small script count of inlined functions.
+
+[13:39:27.000] <nbp>
+oh … I have a bug to fix on branch pruning …
+
+[13:40:23.000] <jandem>
+nbp: I'm not sure yet without knowing more about the implementation 
+
+[13:41:19.000] <jandem>
+nbp: but to take a step back, I'm not convinced the f -> g loop-inlining problem we're trying to solve with the current heuristic is a bigger problem in practice than the issues we see now with equals()
+
+[13:42:47.000] <nbp>
+jandem: I agree, but the ability to make it costlier to inlined through already Ion compiled function is appealing.  Otherwise we might compiled every other functions.
+
+[13:44:01.000] <nbp>
+s/might compiled/might compile/
+
+[13:44:28.000] <jandem>
+nbp: you mean something like if (target->hasLoops() && target->hasIoScript()) minWarmupCount += x; ?
+
+[13:45:00.000] <jandem>
+(too bad we have ionCompiledOrInlined override the warm up count)
+
+[13:45:24.000] <nbp>
+code coverage counters are not reseted ;)
+
+[13:45:37.000] <nbp>
+just not incremented for a while :/
+
+[13:46:03.000] <jandem>
+ok so what if we used the count of the first block
+
+[13:46:18.000] <jandem>
+that would also prevent inlining of a function that had a long-running loop + OSR, but cold entry point
+
+[13:47:21.000] <nbp>
+we can also see that better from the caller script, which should also have a block counter.
+
+[13:48:15.000] <nbp>
+current->getHitCount()  http://searchfox.org/mozilla-central/source/js/src/jit/MIRGraph.h#647
+
+[13:49:25.000] <nbp>
+I am thinking of adding that as a better heuristic for inlining than any of our warm-up counters.
+
+[13:50:15.000] <jandem>
+nbp: yeah and then we can maybe remove the IonCompiledOrInlined check
+
+[13:50:23.000] <nbp>
+if (current->getHitCount() > minHitCountForInlining && target->warmUpCounter() > minWarmUpForInlining) …
+
+
+2017-07-28
+[16:15:38.000] <nbp>
+tcampbell: I mentioned previously that BranchPruning was relying on the fact that we had all the Phi, even the redundant one.
+
+[16:16:12.000] <nbp>
+tcampbell: While this is true, this is not necessary as only the non redundant one are interesting for branch pruning.
+
+[16:16:24.000] <tcampbell>
+ah, interesting
+
+[16:16:51.000] <nbp>
+tcampbell: the problem is best describe in the big comment of the first function of IonAnalysis.cpp
+
+[16:18:02.000] <tcampbell>
+ohh.. I read that comment the other day but didn't really pick up on the context
+
+[16:28:11.000] <nbp>
+/me wish we had a different graph representation, to make n·log n algorithms possible.
+
+[21:00:10.000] <sstangl>
+jandem: it looks like we have a community volunteer in 1376948
+
+
+2017-07-31
+[10:14:18.000] <nbp>
+tcampbell: I expect to take a few days off starting tomorrow or wednesday, I'll let you in charge of the Jit team meeting ;)
+
+[13:19:10.000] <tcampbell>
+Sounds good.
+

@@ -1,0 +1,987 @@
+2025-05-01
+[18:57:26.768] <jschoi>
+I’m working on [#3581](https://github.com/tc39/ecma262/pull/3581) (Array.fromAsync).
+ I’m figuring out the last two esmeta errors in [this job](https://github.com/tc39/ecma262/actions/runs/14781083646/job/41499977134?pr=3581). 
+
+It looks like Array.from’s iteration machinery has changed a lot since I last checked. Now Array.from uses a new IteratorStepValue operation. 
+
+There’s no analogous AsyncIteratorStepValue operation yet, is there?
+
+[19:03:49.924] <bakkot>
+Correct
+
+[19:03:55.128] <jschoi>
+Would it be worth for the Array.fromAsync pull request to define new AsyncIteratorStepValue, AsyncIteratorStep, and AsyncIteratorNext operations, to match Array.from’s algorithm?
+
+[19:04:07.239] <bakkot>
+No, probably not until there's more stuff which uses it
+
+[19:05:53.805] <bakkot>
+You can use the underlying operations, though
+
+[19:06:32.107] <bakkot>
+IteratorNext works fine on async iterators I think
+
+[19:06:57.067] <bakkot>
+and then after awaiting the result you can use IteratorComplete and IteratorValue
+
+[19:08:23.861] <bakkot>
+which I guess is pretty much what you're doing already, except manually calling .next instead of using IteratorNext, which is fine
+
+[19:08:47.583] <bakkot>
+don't worry too much about esmeta errors; if they don't look like actual errors you can ignore them
+
+[19:09:24.650] <bakkot>
+it isn't capable of handling everything in the spec and there's a file we can use to mark things as expected errors if we decide it's an esmeta bug
+
+[19:10:28.991] <bakkot>
+in this specific case, yes, it looks like it's because of not recognizing the new IfAbruptCloseAsyncIterator macro, which makes sense; macros are hard to typecheck and we don't have any explicit marking for them
+
+[19:29:07.148] <jschoi>
+Thank you very much for your great help.
+
+
+2025-05-03
+[17:22:42.260] <Jack Works>
+Is the content I added implicitly given somewhere? Or is it a mistake? (CompileAtom is not explicitly defined for production `Atom :: \ AtomEscape`, but is defined for `AtomEscape`)
+
+[17:27:00.937] <nicolo-ribaudo>
+https://tc39.es/ecma262/#sec-algorithm-conventions-syntax-directed-operations
+
+> Unless explicitly specified otherwise, all chain productions have an implicit definition for every operation that might be applied to that production's left-hand side nonterminal. The implicit definition simply reapplies the same operation with the same parameters, if any, to the chain production's sole right-hand side nonterminal and then returns the result.
+
+
+2025-05-04
+[15:37:09.833] <Jack Works>
+Is this correct? For RegExp: `/[\p{Hex}]/u`:
+
+https://tc39.es/ecma262/#sec-compiletocharset
+
+For production ` UnicodePropertyValueExpression :: LoneUnicodePropertyNameOrValue`, `s` is `Hex`, in step 2 it calls `UnicodeMatchPropertyValue(General_Category, s)`
+
+`UnicodeMatchPropertyValue` (https://tc39.es/ecma262/#sec-runtime-semantics-unicodematchpropertyvalue-p-v)
+2. Assert: `v` (in this case, `Hex`) is a property value or property value alias for the Unicode property `p` (in this case, General_Category) listed in PropertyValueAliases.txt.
+
+https://unicode.org/Public/UCD/latest/ucd/PropertyValueAliases.txt
+
+And in https://unicode.org/Public/UCD/latest/ucd/PropertyValueAliases.txt , there is no entry starts with `gc ; Hex` so this assert should fail.
+
+Did I miss something? Thanks!
+
+[16:06:13.933] <bakkot>
+yeah that looks like a bug
+
+[16:06:52.918] <bakkot>
+you should open an issue and cc `@mathiasbynens`
+
+[16:28:51.800] <Jack Works>
+https://github.com/tc39/ecma262/issues/3586
+
+[16:59:18.932] <jmdyck>
+Doesn't that fail the early error?
+
+[17:00:21.659] <jmdyck>
+(The one that says it's a Syntax Error if that Assert would fail.)
+
+[17:01:27.408] <jmdyck>
+Or am I missing the crux of the example?
+
+[17:04:38.803] <bakkot>
+`/[\p{Hex}]/u` is intended to be legal, I am pretty sure
+
+[17:04:42.514] <bakkot>
+certainly it is treated as such in actual implementations
+
+[17:06:28.618] <jmdyck>
+oh, actually, that early error rule passes, because "Hex" appears in Table 70.
+
+[17:45:13.214] <Richard Gibson>
+PR to fix: https://github.com/tc39/ecma262/pull/3587
+
+
+2025-05-05
+[20:15:43.660] <jschoi>
+With regards to the Stage 4 criterion “pull request has been sent to tc39/ecma262 or tc39/ecma402, as appropriate, with the integrated spec text”, is Stage 4 for Array.fromAsync blocked by [#2942](https://github.com/tc39/ecma262/pull/2942) merging into main because its pull request ([#3581](https://github.com/tc39/ecma262/pull/3581)) is based on #2942?
+
+This is assuming that the editors sign off on #3581, which is blocking both Stage 3 and Stage 4.
+
+[20:20:33.703] <bakkot>
+No
+
+[20:20:53.503] <bakkot>
+Or rather, to be precise, it is blocked from merging into main, but that's fine
+
+[20:21:41.097] <jschoi>
+Excellent, thank you. It sounds like I can request Stage 4 for Array.fromAsync at this month’s plenary, assuming that #3581 gets editor sign-off.
+
+[20:22:44.437] <bakkot>
+Yes, and also you should add it to the agenda when you're ready without first waiting for the editors; editors generally prioritize reviewing things which are on the agenda
+
+
+2025-05-06
+[04:23:44.661] <Jack Works>
+Is this an Annex B only test?
+
+https://github.com/tc39/test262/blob/93d63969bccbf8b4471b7c7fadc875099b7668d3/test/language/literals/regexp/S7.8.5_A1.4_T2.js#L4
+
+It constructed a RegExp like this:
+`new RegExp('\\' + String.fromCodePoint(8204))`
+
+It parsed as IdentityEscape. In the main spec it is `[~UnicodeMode] SourceCharacter but not UnicodeIDContinue`, (btw 8204 is a UnicodeIDContinue), but in annex B it is
+
+```
+[~NamedCaptureGroups] SourceCharacter but not c
+[+NamedCaptureGroups] SourceCharacter but not one of c or k
+````
+
+[04:27:35.494] <Jack Works>
+(also for language/literals/regexp/S7.8.5_A2.4_T2.js)
+
+
+2025-05-07
+[09:02:30.685] <Jack Works>
+```
+CharacterClassEscape[UnicodeMode] :: 
+[+UnicodeMode] p{ UnicodePropertyValueExpression }
+[+UnicodeMode] P{ UnicodePropertyValueExpression } 
+```
+
+Is it missing a [+UnicodeSetsMode] version of those 2 production? otherwise I cannot find a way to parse `/^\p{Basic_Emoji}+$/v`
+
+[10:26:20.323] <jmdyck>
+In the spec, `+UnicodeSetsMode` only occurs in conjunction with `+UnicodeMode`. (i.e., roughly, `+USM` implies `+UM`, or `+USM` is a subset of `+UM`), so any RHS guarded by `[+UM]` 'succeeds' for all cases of `+USM`.
+
+[10:26:51.212] <jmdyck>
+I think.
+
+[11:08:18.340] <Jack Works>
+oh, I checked all Pattern, all Pattern[+USM] is also marked as [+UM]
+
+[11:29:13.221] <jmdyck>
+yup
+
+[17:25:47.522] <bakkot>
+I want to make a proposal for a method for finding the item in an iterable which has the largest value according to some function, for example "find the person with the largest age" or whatever. This comes up a lot IME, enough to be worth having in the standard library even though it's like a four or five lines to do with a loop or `.reduce`.
+
+There's two natural ways to do this: either take a function from input items to a number, or take a comparator. both work, first is often more convenient, second is strictly more general.
+
+Thoughts? We could in principle support both. (Even in the same function, just by switching on `callback.length === 1`, but... not that option.)
+
+[17:28:13.403] <bakkot>
+I suppose one way to solve the dilemma is to have a function which lifts a `T -> number` mapper to a `(T, T) -> { -1, 0, 1 }` comparator, and expect people to use that, as in `people.maxByComparator(Compare.by(person -> person.age))`.
+
+[17:28:23.027] <bakkot>
+(java calls the latter operation `Comparator.comparing`)
+
+[17:35:55.695] <Michael Ficarra>
+Isn't this the same API design question we had with `uniqueBy`? You can either give a mapper or a comparator, and we probably just want both.
+
+[17:36:23.108] <Michael Ficarra>
+wouldn't this be less efficient?
+
+[17:36:55.073] <bakkot>
+Pretty similar, yeah, although the "comparator" for uniqueBy is not a comparator in the sense of "a function which can be passed to `.sort`", whereas it is here
+
+[17:37:43.416] <bakkot>
+same big-O, but requires computing 2x as many calls of the `T -> number` function, yes
+
+[17:39:58.017] <bakkot>
+I actually am kind of coming around to the idea of switching on the `.length` of the callback
+
+[18:07:59.209] <Ashley Claymore>
+A comparator for unique has to compare against all previous unique values. O(N^2)
+A comparator for largest only has to compare against the current winner. O(N)
+
+[18:08:47.338] <Ashley Claymore>
+This does sound useful. I currently reach for `.sort(c).at(-1)` when in a pinch 
+
+[18:10:15.541] <eemeli>
+Effectively, this would be sugar for something like this, yes?
+
+```
+people.reduce((acc, person) => person.age > acc.age ? person : acc)
+```
+
+[18:17:47.739] <eemeli>
+Isn't that good enough for this use case?
+
+[18:23:00.146] <bakkot>
+I mean, isn't a for loop good enough for this use case?
+
+[18:23:17.823] <Ashley Claymore>
+Reduce has the "empty list" exception which is annoying IMO
+
+[18:23:39.017] <Ashley Claymore>
+for a winner like method I'd rather an empty set returns undefined as the winner 
+
+[18:25:26.155] <bakkot>
+`reduce` is basically the same kind of hammer as a for loop. Personally I like it when the language provides common, simple operations even when they're already achievable with the language's existing general purpose tools.
+
+[18:25:41.578] <bakkot>
+ehhhhh no I was definitely planning on proposing this where it's an exception if you call it on an empty list
+
+[18:25:51.317] <Ashley Claymore>
+https://es.discourse.group/t/array-prototype-winner/1015/
+
+[18:26:10.531] <bakkot>
+("winner" is a terrible name)
+
+[18:27:05.384] <Ashley Claymore>
+Only a weakly held opinion. I'd be curious what other languages do (the ones that can't return a fancy maybe type)
+
+[18:28:54.922] <Ashley Claymore>
+Passing an initial value to reduce to avoid the throw is annoying because you can't easily pass `undefined` as that will get passed as an argument, so now need to handle that extra case on the comparator 
+
+[18:29:06.643] <eemeli>
+You can avoid this by passing a sentinel value as the second argument, e.g. `{ age: -Infinity }` in the example case.
+
+[18:29:32.529] <Ashley Claymore>
+Sure, now do that with a complex type with more than one prop :)
+
+[18:31:06.673] <Ashley Claymore>
+Returning undefined I can always `?? error()` to get back to the exception behavior. Going from exception to undefined is more work 
+
+[18:32:11.687] <eemeli>
+```
+people.reduce((acc, person) => person.age > acc?.age ?? -Infinity ? person : acc, null)
+```
+
+[18:32:47.121] <bakkot>
+python's `max` has an optional `default` argument to use in case of empty list, and throws if the list is empty and no default is provided
+
+[18:32:51.212] <bakkot>
+which seems pretty reasonable
+
+[18:33:27.120] <bakkot>
+other languages return fancy maybe types
+
+[18:33:39.244] <bakkot>
+https://docs.oracle.com/javase/8/docs/api/java/util/stream/Stream.html#max-java.util.Comparator-
+
+[18:34:17.291] <bakkot>
+https://docs.rs/itertools/latest/itertools/fn.max.html
+
+[18:34:30.248] <Ashley Claymore>
+a default that is only used for empty sounds good, that isn't passed to the comparator 
+
+[18:35:31.253] <Michael Ficarra>
+god this language could've been so much better if we had a built-in Maybe in the early days
+
+[18:35:55.174] <eemeli>
+Or allowed any breaking changes ever.
+
+[18:35:56.104] <Ashley Claymore>
+And monoid protocols
+
+[20:05:43.103] <JaseW>
+So Rust has both `max` and `max_by` methods on iterators where the later takes a comparator function and the former only works with values that implement “Order”, so mainly numbers etc 
+
+In Rust’s case they return an Option type then None if the list is empty, so `undefined` in the js equivalent.
+
+https://doc.rust-lang.org/std/iter/trait.Iterator.html#method.max_by
+
+That being said, Option is a fancy return type, so doesn’t help here. But I do like the max and max_by names better.
+
+[20:09:40.892] <Ashley Claymore>
+Maybe empty vs unary arrays are the true JS option type, as you can't `null.map`.
+I tried that in a codebase once when I was in my wild youth phase 
+
+[20:23:59.270] <bakkot>
+`max` and `max_by` are the right names but rust has them exactly backwards :(
+
+[20:24:35.119] <bakkot>
+`sort` takes a comparator, `sortBy` would take a `T -> number`
+
+[20:24:39.775] <bakkot>
+ditto `max` and `maxBy`
+
+[20:25:10.054] <bakkot>
+I guess the `T -> number` one is called `max_by_key` in rust
+
+[20:26:09.163] <bakkot>
+but yeah I think the natural naming is `max` taking an optional comparator and `maxBy` taking a mandatory `T -> number`
+
+[22:41:38.096] <TabAtkins>
+This is it, yes. Both variants are needed, and this is the right naming/assignment.
+
+[22:46:36.516] <Michael Ficarra>
+@bakkot:matrix.org throwing or returning a special value for empty iterators?
+
+[23:02:01.696] <bakkot>
+Michael Ficarra throwing but with an optional second `default` argument to return in that case, like python does
+
+[23:03:06.568] <bakkot>
+though I guess that's annoying in the specific case that you want to use the default comparator but provide a default
+
+[23:03:10.822] <bakkot>
+oh well I guess
+
+[23:03:18.628] <Michael Ficarra>
+yeah I think that's what I would do as well
+
+[23:03:33.694] <Michael Ficarra>
+still not 100% convinced it's needed, but if we do have it, that's how I would do it
+
+[23:06:49.157] <Michael Ficarra>
+I definitely want `unique`/`uniqueBy` more
+
+[23:07:58.061] <bakkot>
+I forget: given that we have no array prototype methods, how would those work? on iterator.prototype but returning array?
+
+[23:08:41.037] <bakkot>
+I guess they could return an iterator, ok
+
+[23:09:08.618] <bakkot>
+just kind of weird to have an iterator that uses O(all previous items) memory
+
+[23:31:24.875] <Michael Ficarra>
+yeah that was the feedback I got at the last presentation
+
+[23:31:38.806] <Michael Ficarra>
+it's weird but I don't think it's *surprising* if you consider for even a second what it's doing
+
+[23:32:50.440] <Michael Ficarra>
+and I don't think that's fatal to the proposal
+
+
+2025-05-11
+[11:40:47.817] <Michael Ficarra>
+bakkot if we have max on iterators, we should also have min and minmax
+
+[13:20:40.941] <Ashley Claymore>
+I think TabAtkins suggested the idea of having a general comparator inverter  
+
+[14:24:08.718] <bakkot>
+min yes, minmax no
+
+[21:15:43.164] <Michael Ficarra>
+why not minmax?
+
+[21:38:31.012] <bakkot>
+just doesn't come up enough to be worth it IME
+
+
+2025-05-12
+[01:59:00.084] <jschoi>
+`std::minmax` seems common enough in C++, though I haven’t had time to dig into specific reasons why people have been using it: 
+https://github.com/search?q=std%3A%3Aminmax+language%3AC%2B%2B+&type=code
+https://sourcegraph.com/search?q=context:global+std::minmax&patternType=keyword&sm=0
+
+[03:33:51.979] <bakkot>
+two orders of magnitude less results than `std::max` though
+
+
+2025-05-13
+[07:24:38.120] <nicolo-ribaudo>
+Aapo Alasuutari Regarding https://github.com/Igalia/webengineshackfest/issues/48, I suggest getting in touch with TC53 if you haven't yet (even though that's not about a subset of JS, if you are working on embedded devices it's very relevant)
+
+[21:00:47.889] <Aapo Alasuutari>
+> <@nicolo-ribaudo:matrix.org> Aapo Alasuutari Regarding https://github.com/Igalia/webengineshackfest/issues/48, I suggest getting in touch with TC53 if you haven't yet (even though that's not about a subset of JS, if you are working on embedded devices it's very relevant)
+
+Hoo, interesting. I was not aware of this.
+
+
+2025-05-15
+[03:14:41.288] <Domenic>
+I guess ES does not really have any "ASCII whitespace tests"? Anyway, people might find the fact that the web platform has multiple definitions of ASCII whitespace interesting. https://github.com/whatwg/infra/issues/670 plus, previously, https://github.com/whatwg/infra/pull/649
+
+[03:42:39.237] <Meghan Denny>
+there's https://tc39.es/ecma262/#sec-white-space / https://tc39.es/ecma262/#prod-WhiteSpace
+
+[03:47:06.746] <Domenic>
+Yeah, not ASCII-restricted though
+
+[04:31:57.678] <ljharb>
+i would assume that anything that `/\s/` matches is considered whitespace. any other definition would be very surprising
+
+[04:47:39.840] <Richard Gibson>
+well, the behavior of `\s` is based on General Category "Space_Separator" plus select additions and _not_ on property White_Space—as a result, U+0085 NEXT LINE (which has property White_Space) is not matched by it (regardless of flags), while U+FEFF ZERO WIDTH NO-BREAK SPACE (which does not have property White_Space) _is_ matched by it. See also https://github.com/tc39/ecma262/pull/3303 , which was unfortunately closed
+
+[04:54:31.389] <ljharb>
+i'm just saying that "\s" literally means "whitespace", so regardless of specs or standards or web reality, it'll be surprising if that doesn't hold
+
+[04:54:44.809] <ljharb>
+unicode nonsense doesn't change that either way :-)
+
+[04:54:49.843] <Domenic>
+ASCII whitespace is a useful thing to have in specs when attempting to parse data formats, etc. JSON has its own definition (which does not match JS's `\s` or `White_Space`).
+
+[04:55:33.979] <ljharb>
+sure, JSON is its own unique thing. we changed JS a number of years ago to include 2 more newline characters so it'd match JSON, as i recall
+
+[04:56:03.594] <ljharb>
+i think that regardless of what the current reality is, we should be striving to make there be a single definition of "whitespace", and for all things to match it
+
+[04:57:10.504] <ljharb>
+in particular, at least, i hope nobody would ever add an *additional* definition of "whitespace" :-)
+
+[04:57:11.793] <Domenic>
+I don't agree; I think it's useful for there to be separate definitions for whitespace and ASCII whitespace.
+
+[04:57:29.792] <Domenic>
+This is similar to how both lowercasing and ASCII lowercasing are useful operations, for example.
+
+[04:57:37.272] <ljharb>
+if the latter is a subset of the former, it might be fine, sure
+
+[04:58:12.925] <ljharb>
+i'm saying the ideal is one definition; more than one is fine, but we should be striving to minimize that. if we end up with two that's pretty decent.
+
+[05:00:45.610] <bakkot>
+the base64 proposal is the first place to my knowledge that introduces "ASCII whitespace" to JS https://tc39.es/proposal-arraybuffer-base64/spec/#sec-skipasciiwhitespace
+
+[05:01:02.822] <bakkot>
+it does not include vertical tab
+
+[05:01:49.619] <bakkot>
+it does include form feed
+
+[05:02:46.625] <bakkot>
+this matches the infra definition, which is probably where I copied it from
+
+[05:07:17.111] <bakkot>
+ah, yes, because that's what btoa uses https://infra.spec.whatwg.org/#forgiving-base64-decode
+
+[05:08:20.509] <bakkot>
+including excluding vertical tab https://github.com/tc39/proposal-arraybuffer-base64/issues/5#issuecomment-1783929861
+
+
+2025-05-17
+[04:18:04.387] <Michael Ficarra>
+what ever happened to comprehensions?
+
+[04:18:22.784] <Michael Ficarra>
+everything else in Brendan's slide here made it in
+
+[04:30:38.887] <shu>
+the story i heard was, dherman wrote on the whiteboard, side by side, nested comprehensions and nested for loops
+
+[04:30:48.006] <shu>
+everyone was so viscerally disgusted by the comprehensions the feature was dropped
+
+[04:31:11.042] <shu>
+which seems fine to me
+
+[04:41:33.883] <shu>
+having tried to understand a few python programs with nested comprehensions, i don't disagree
+
+[04:52:06.374] <bakkot>
+... incomprehensions
+
+[16:09:47.920] <TabAtkins>
+If you nest a comprehension, Python actually calls your work and gets you fired.
+
+[16:11:18.151] <TabAtkins>
+chained comprehensions (`[y for x in xs for y in x.ys]`) is on thin ice
+
+
+2025-05-18
+[14:28:49.907] <shu>
+i hear guido himself writes you unsolicited feedback regardless of what company you're at
+
+
+2025-05-19
+[06:54:28.060] <rkirsling>
+"this is so not zen"
+
+[08:03:43.871] <Domenic>
+The version I heard was that the comparison was between comprehensions and arrow functions, and people felt comprehensions didn't really add much once you had arrow functions and map/filter/etc.
+
+[08:04:24.916] <Domenic>
+I think it was https://github.com/dherman/sudoku
+
+[08:40:01.070] <rkirsling>
+that would make sense
+
+[08:40:11.953] <rkirsling>
+Python picked a weird horse in that race
+
+[13:02:28.782] <TabAtkins>
+Given the limited power of lambdas in Python, I think they made the right one for them
+
+[14:27:57.880] <rkirsling>
+ah I'd always viewed it as "they made lambdas intentionally cumbersome such that comprehensions would be 'the one obvious way to do it'"
+
+[14:28:16.490] <rkirsling>
+not sure if that's a post-hoc rationalization though
+
+[14:29:35.441] <jmdyck>
+I think Python lambdas long predate comprehensions.
+
+[14:32:44.358] <rkirsling>
+I think either not existing must be prior to Python's popularity but I don't see a justification for making lambdas deliberately hard to use otherwise
+
+[14:32:54.307] <jmdyck>
+lambdas were 1.0, comprehensions were 2.0
+
+[14:33:03.142] <annevk>
+Whenever I write Python I tend to avoid lambdas and comprehensions, though I won't rewrite them away after some copypasta. Certainly aspects of the language I like less. (Though the 2 to 3 switch I still dislike the most of all things Python ever did.)
+
+[16:16:03.578] <James M Snell>
+Hey all... trying to decide if a new proposal is worthwhile... Node.js recently received a request to add APIs to the `Buffer` interface that would allow a `Buffer` to maintain an internal position for relative writes.. for instance, the following code:
+
+```
+const buf = Buffer.alloc(10);
+let pos = 0;
+buf.writeInt8(1, pos++);
+buf.writeInt8(2, pos++);
+// ..
+```
+
+would become
+
+```
+const buf = Buffer.alloc(10);
+buf.writeInt8(1);
+buf.writeInt8(2);
+// ..
+```
+
+Or something similar, with the `pos` identifying the offset being held by an internal slot.
+
+There is, however, a preference within Node.js to avoid adding further to the `Buffer` API and we would instead prefer to see a mechanism added to the standard `DataView` for this purpose. The proposal would be to add a new `[[WriteOffset]]` internal slot and variations on the `setXXXXX` and `getXXXX` APIs that make use of it... for instance:
+
+```
+const dv = new DataView(new ArrayBuffer(10));
+dv.writeInt8(1);
+dv.writeInt8(2);
+// ...
+```
+
+
+
+    [thread: 9 messages, see threads/2025-05-19-01.txt]
+
+[17:17:03.943] <Michael Ficarra>
+I was just gonna say "this sounds like they were inspired by Java's ByteBuffer", then I open the issue and that's exactly what they said
+
+[17:23:11.708] <Michael Ficarra>
+I'd say they should use DataView and if they're concerned about the bookkeeping being messy, they should separate their business logic from the code that's responsible for serialisation to a bytestring so they're not interleaved
+
+[17:36:19.320] <nicolo-ribaudo>
+That seems similar to how RegExp has .lastIndex, do we consider it something good or a mistake?
+
+[17:39:02.716] <bakkot>
+I definitely consider it a mistake
+
+[17:39:22.832] <bakkot>
+but a wrapper class which took a regexp and also kept an index would be fine
+
+[17:40:08.553] <bakkot>
+similarly, I don't think DataView should have an offset, but I would be fine with having a different class which kept an offset
+
+[17:41:09.758] <shu>
+we shouldn't retrofit DataView
+
+[17:41:17.761] <bakkot>
+> Claude, please write me a wrapper for DataView in JS which keeps an internal offset which is updated when calling read/write methods, like Java's ByteBuffer. Also add a method for reading/writing TypedArrays (writing should use a wrapper TypedArray, with appropriate offsets, so that you can `.set`  the entire argument instead of needing to write individual values).
+
+https://gist.github.com/bakkot/6726adcf9ed361790d1063b41dbf4148
+
+[17:41:30.512] <shu>
+this seems perfectly fine to be done in userland?
+
+[17:41:39.979] <shu>
+not sure why it warrants a built-in
+
+[17:41:43.641] <bakkot>
+that said I don't think this is worth adding to the language; the current state of things is fine and it's not hard to do
+
+[17:43:12.319] <shu>
+not even done in userland, actually, Node can ship a thing if it thinks it's useful
+
+[17:43:28.013] <shu>
+(unless it also doesn't want to do so unilaterally anymore due to other server runtimes. not sure what the situation is)
+
+[18:21:31.858] <kriskowal>
+DataViewWithCursor is certainly useful and I’ve written one at least twice, for whichever methods the format demanded, most notably Zip. Same taste as bakkot for read/write methods, plus `seek` to rhyme with files. Agree with shu it’s not particularly important for it to be in the language. Not particularly important that it be omitted. There’s an async analogue (`File`) if it’s backed by I/O.
+
+[18:26:52.503] <James M Snell>
+> <@shuyuguo:matrix.org> (unless it also doesn't want to do so unilaterally anymore due to other server runtimes. not sure what the situation is)
+
+The preference is to avoid new node specific apis when they likely overlap with standard options. We have been slowly trying to deemphasize use of Buffer, for instance
+
+[18:27:34.703] <James M Snell>
+This could also be a web platform API consideration
+
+[18:27:52.166] <James M Snell>
+That is, we could ask whatwg to consider a standard API here
+
+[18:29:03.068] <shu>
+it also doesn't feel like a web api
+
+[18:30:12.129] <James M Snell>
+Ok, I'll take this as a sign that a proposal is unlikely to advance ;-) ... appreciate the feedback all
+
+[18:30:29.849] <shu>
+yeah, my read on the feedback for "overlap with standard options" you're getting in this room is "unlikely to overlap, because people don't think it's worth adding to the language"
+
+
+2025-05-20
+    [1 new message in thread from 2025-05-19, see threads/2025-05-19-01.txt]
+
+
+2025-05-21
+[02:20:54.201] <Michael Ficarra>
+I made this slide for a talk, explaining our process in a simplified way. Sharing in case somebody else would find it useful.
+
+[18:31:44.280] <Chris de Almeida>
+neat!
+
+[18:56:06.564] <TabAtkins>
+Could whoever manages the esdiscuss instance lock <https://es.discourse.group/t/mixing-fifo-and-lifo-in-javascripts-event-loop/2364>, and possibly ban the user?
+
+[19:00:38.612] <Michael Ficarra>
+have we not put that in our CoC yet?
+
+[19:00:45.368] <Michael Ficarra>
+we definitely talked about it at length at one point
+
+[19:01:55.882] <shu>
+who discussed it, the CoC group?
+
+[19:02:51.119] <shu>
+off the top of my head, i can see translation as an acceptable use case, but i'm not sure if it's really possible to tell
+
+[19:03:02.251] <Michael Ficarra>
+https://matrixlogs.bakkot.com/TC39_Delegates/2024-02-26#L18
+
+[19:03:06.937] <shu>
+we've certainly had people, when called out on using an LLM, say they were doing so because they weren't confident in their command of english
+
+[19:03:46.566] <shu>
+i personally think those past cases, that reason was an excuse, but hard to tell
+
+[19:04:21.575] <Michael Ficarra>
+I think there was more offline discussion about it at a plenary as well
+
+[19:04:48.618] <Michael Ficarra>
+anyway, it would be nice if the CoC committee would make it explicit for us
+
+[19:04:57.753] <shu>
+i see where kevin's coming from with "i'll feed it through a translator myself", need to think on that
+
+[19:05:25.919] <shu>
+i've never had a productive technical discussion like that though, where people go back and forth posting in their preferred language
+
+[19:06:43.685] <bakkot>
+I have but not often
+
+[19:06:56.879] <bakkot>
+nicolo made a good point on another occasion though that this severely negatively affects search
+
+[19:07:01.855] <bakkot>
+https://matrixlogs.bakkot.com/TC39_Delegates/2025-03-04#L3
+
+[19:07:30.597] <bakkot>
+so I am ok with people using LLMs for translation 
+
+[19:08:04.357] <bakkot>
+but that is not the same as "using an LLM because they aren't confident in their english" - the most common example of the latter thing is that you write a short summary in your language and then ask ChatGPT to _write a whole post_ in English
+
+[19:08:09.099] <bakkot>
+rather than just doing a translation of what you wrote
+
+[19:08:24.424] <bakkot>
+and this is a thing I want to discourage
+
+[19:08:26.095] <snek>
+the rocket ship emojis are just annoying, not actually wasting my time... unlike the *content*. translation is fine, but authorship has to be human.
+
+[19:09:57.993] <snek>
+otoh, there are models that are trained specifically for translation, and they don't make you sound like a spam email
+
+[19:10:12.620] <bakkot>
+chatgpt doesn't make you sound like a spam email if you just ask for translation
+
+[19:10:17.563] <Michael Ficarra>
+why does chatgpt use emojis in the nerdiest old-person way so often, anyway?
+
+[19:10:18.078] <bakkot>
+it's perfectly fine at that task
+
+[19:10:56.540] <snek>
+my previous manager used emojis exactly like that
+
+[19:11:24.756] <Michael Ficarra>
+were they >50?
+
+[19:11:42.514] <snek>
+definitely not
+
+[19:11:56.560] <Michael Ficarra>
+huh, interesting
+
+[19:12:22.180] <Michael Ficarra>
+I've personally noticed an "emoji divide" with how people of different ages employ them
+
+[19:14:38.433] <ptomato>
+describe what the "nerdy old person way" is for this nerdy middle-aged person please?
+
+[19:17:21.101] <bakkot>
+emojis used as punctuation / illustration / tone-markers on sentences which required none of those
+
+[19:17:22.679] <Michael Ficarra>
+kinda like bullet points or summaries of a line or just in places where they don't make sense
+
+[19:17:48.261] <Michael Ficarra>
+wow those explanations were scarily similar
+
+[19:18:00.488] <Michael Ficarra>
+🧢 https://youtu.be/EUJJiYycsnw?t=75
+
+[19:20:07.705] <ptomato>
+🤠 = lying?? that's a new one for me
+
+[19:20:29.655] <ptomato>
+oh no it was "pretending to be happy"
+
+[19:20:34.714] <ptomato>
+baseball cap is lying
+
+[19:21:05.092] <ptomato>
+🧢 I guess
+
+[20:05:48.439] <kriskowal>
+no cap
+
+[20:45:35.907] <shu>
+i thuoght it was a young person thing to use emojis as punctuation
+
+[20:45:52.204] <shu>
+that's an old person thing? how can that be an old person thing? emojis weren't around when we learned the online communication style
+
+[20:48:02.900] <kriskowal>
+the old person window shifts by about a year every year. it no longer means wwii vet. it means me.
+
+[20:48:25.632] <kriskowal>
+and also some people significantly younger than me
+
+[20:48:36.278] <jmdyck>
+seems to me "the nerdiest old-person way" to use emojis is not at all
+
+[20:49:09.203] <kriskowal>
+this also wrapped around. there’s a generation that only uses emojis ironically when mocking old people
+
+[20:49:52.956] <naugtur>
+And now there's another generation younger than them that doesn't care either way
+
+[20:49:58.412] <kriskowal>
+i assume you have all read https://en.wikipedia.org/wiki/Because_Internet
+
+[20:51:31.428] <shu>
+i only use emojis when i post to linkedin
+
+[20:52:22.312] <shu>
+i also like 🥺 and use that regardless of the content
+
+[20:53:01.434] <naugtur>
+🫣😅
+
+[20:53:19.418] <shu>
+i don't know what that means
+
+[20:54:38.900] <naugtur>
+These are the two I use a lot and unironically 
+
+[20:54:49.051] <naugtur>
+Seemed to fit
+
+[20:55:03.007] <shu>
+what is the connotation of 🫣?
+
+[20:57:13.669] <naugtur>
+Both are indicating that I should be slightly embarrassed by what I've just written but I did it anyway. There's a difference between them I'm struggling to verbalize 😅
+
+[20:57:33.062] <shu>
+oh interesting. i would not have guessed that for the first one
+
+[20:58:12.419] <shu>
+i thought the first one was something like "i'm afraid to confront the thing being said because it's such a car wreck" or something
+
+[20:59:32.375] <Chris de Almeida>
+https://github.com/tc39/code-of-conduct/issues/62
+
+[20:59:44.024] <Chris de Almeida>
+Please add thoughts, comments, suggestions, etc. here 
+
+[21:05:02.524] <naugtur>
+As a non-native speaker - I did ask LLMs to explain fragments of conversation to me but would not trust them to make my arguments for me.
+
+On the other hand, I have an anecdote from way before LLMs on how very bad computer aided communication is still valuable from back when I worked at a company doing pre-statistical rule based translation 
+https://github.com/naugtur/naugtur.github.com/blob/master/generator/contents/articles/what-if-were-overestimating-ai-again/index.md#language-is-a-human-thing
+
+[21:36:37.130] <ljharb>
+i don't think it's a CoC issue, nor does it need to be
+
+[23:56:40.416] <TabAtkins>
+How exactly does the tc39-transfer/tc39 split work? I'm trying to do something similar (move someone else's personal repo into an org that I'm an admin for).
+
+[23:57:03.789] <TabAtkins>
+You used to be able to add collaborators as admins of personal repos, but they removed that ability at some point fairly recently. :(
+
+
+2025-05-22
+[00:02:27.654] <bakkot>
+I am very confused by this
+
+[00:03:01.446] <bakkot>
+what is the CoC if not the thing which sets the rules for what behavior is reasonable in our interactions with each other
+
+[00:31:33.132] <Chris de Almeida>
+I can't speak for Jordan, but I would offer that the use of tools/methods does not directly violate the CoC tenets
+
+[00:41:57.661] <Chris de Almeida>
+the issue is perhaps not so much that an LLM was used -- it was that low-quality, unreviewed nonsense was sent for consideration and ended up wasting peoples' time -- which is not respectful, and arguably, a violation of the CoC.  but it's not that it was inherently the use of an LLM that was a violation, but how it was used
+
+[00:44:50.707] <bakkot>
+I don't really care whether they reviewed the output or not, and whether it's "low quality" isn't something random contributors can effectively judge - I assume that they would not have posted it if they thought it was low quality
+
+[00:45:04.241] <bakkot>
+the problem is that I do not care to spend my time reading or responding to LLM outputs
+
+[00:45:31.089] <bakkot>
+(not including "outputs" which are just translation or whatever)
+
+[00:45:37.436] <bakkot>
+so to me the problem is in fact use of the tool to author comments
+
+[00:46:05.623] <bakkot>
+and to the extent that this is not currently captured by the CoC, I know, and that's why I am proposing to update the CoC
+
+[00:51:02.579] <Chris de Almeida>
+what I am trying to say is that it's not necessarily always to be considered misuse.  if someone uses an LLM to help them write something, and they believe it's accurate and useful, it's difficult for me to interpret that as a violation of the code of conduct.  I agree with you on not wanting to read "LLM outputs", but it's tricky to totally define what that is, and to nail down what a prohibitive clause would look like
+
+[00:51:23.841] <Chris de Almeida>
+that said, unless something has changed, you are proposing only that a disclaimer be attached to such comments, stating that an LLM was used to help generate it, in part, or in whole. is that accurate?
+
+[00:56:34.899] <bakkot>
+My current proposal is:
+
+> Author your own comments
+> Any contributions or comments must be your own writing, not the product of LLMs or other tools. Do not prompt an LLM to expand on or explain your idea and then post the output; just provide the idea itself.
+> Machine translation is permissible, including translation by an LLM, but your use of translation should not introduce any new content.
+
+
+
+[00:57:04.661] <bakkot>
+I would also be ok with saying that you must disclose any use of LLMs, but I'd just immediately ignore anything where they said they used the LLM to write the post, so I think this is better
+
+[00:57:17.666] <bakkot>
+I agree we don't want to forbid "use of LLMs" in general
+
+[01:04:01.440] <Chris de Almeida>
+I think I agree. the proposed text could use a little wordsmithing but LGTM.  still, I have doubts of whether that is most suited for CoC vs contributing guide / how-we-work
+
+[01:23:01.591] <bakkot>
+this seems like a pretty central case of what the CoC is for, to me?
+
+[01:23:12.639] <bakkot>
+it's defining what kinds of conduct are acceptable in any TC39 space
+
+[01:23:20.712] <bakkot>
+that's what the CoC is for
+
+[03:00:12.691] <Chris de Almeida>
+the CoC is not the place for banning tools; it's for establishing expectations for interpersonal conduct
+
+[03:08:30.002] <bakkot>
+This seems like an expectation for interpersonal conduct to me
+
+[03:14:48.719] <bakkot>
+The goal isn't to ban any particular tool - I don't want to read the output of Markov chains either
+
+[03:15:14.744] <bakkot>
+The goal is to establish the expectation that the comments you post were written by you, not by some other system 
+
+[03:17:36.397] <Chris de Almeida>
+I agree the CoC is for defining acceptable conduct. it seems we disagree on what a conduct issue is. I suggest that the use of a tool, like an LLM, on its own, does not equate to behavior
+
+the CoC is meant to guide our behavior towards each other, rather than to prescribe how we may or may not write 
+
+[03:19:02.085] <bakkot>
+How we write to each other is part of how we behave towards each other
+
+[03:19:14.329] <Chris de Almeida>
+I completely agree
+
+[03:19:27.947] <bakkot>
+Anyway, I won't be at this meeting but I can put something on the agenda for the following one, I guess? I didn't think this would be controversial 
+
+[03:21:13.713] <bakkot>
+Needs to go through plenary anyway I suppose 
+
+[03:21:18.817] <Chris de Almeida>
+I don't know that it's controversial. I think we all have the same goal and are generally in agreement. it's the particulars about where such guidance or rules live, is where we may not agree 
+
+[03:23:35.798] <Chris de Almeida>
+your proposed text above was excellent. maybe a little massaging is all I'd ask. but after that, we seem to run into difficulty adding it to the CoC vs elsewhere 
+
+[03:25:52.146] <bakkot>
+Happy to take some wordsmithing now also, wherever it ends up
+
+[05:10:09.138] <rkirsling>
+is the issue perhaps that this, like spam, is something that wouldn't warrant _reporting_ to the CoC committee?
+
+[05:11:02.514] <rkirsling>
+(but I'm rather surprised to see Jordan and Tab, say, in disagreement on this)
+
+[05:11:10.428] <rkirsling>
+either way I like the proposed text
+
+[06:45:01.461] <ljharb>
+i mean, if it doesn't warrant reporting, it doesn't belong in the CoC
+
+[06:45:22.821] <ljharb>
+and spam isn't a CoC issue either, it's just that CoC moderation teams tend to be the ones who combat spam, because they have the permissions and vigilance to do it
+
+[06:46:10.930] <ljharb>
+as far as i'm aware you have never been able to do that - certainly not for at least a decade. the only repos that can go into tc39-transfer are ones from people in the tc39-transfer org, ie, delegates/IEs
+
+[15:44:21.106] <dminor>
+More generally, would we see plagiarism as a violation of the code of conduct? The APA definition is "the act of presenting the words, ideas, or images of another as your own", and that seems to be what we're trying to prevent here, in the narrow case of presenting LLM generated text as your own work.
+
+[15:44:26.689] <dminor>
+I'm wondering if it would be less controversial to add text about plagiarism to the CoC.
+
+[15:45:34.264] <bakkot>
+Many people do not regard use of LLMs as plagiarism, so I wouldn't want to use that word.
+
+[15:46:44.355] <bakkot>
+I could tweak my proposal to also list "or any other source", maybe? As in:
+
+Author your own comments
+Any contributions or comments must be your own writing, not the product of LLMs or other tools **nor any other source** [emphasis added]. Do not prompt an LLM to expand on or explain your idea and then post the output; just provide the idea itself.
+Machine translation is permissible, including translation by an LLM, but your use of translation should not introduce any new content.
+
+[16:03:40.622] <TabAtkins>
+> <@ljharb:matrix.org> as far as i'm aware you have never been able to do that - certainly not for at least a decade. the only repos that can go into tc39-transfer are ones from people in the tc39-transfer org, ie, delegates/IEs
+
+Ah, kk, so I can make an org, add this person as a member, have them transfer their repo in, then I can transfer the repo onwards to another org I'm an admin for?
+
+[16:54:56.560] <ljharb>
+that works, but it's easier for them just to bounce it to you directly as the first step
+
+[23:34:05.695] <TabAtkins>
+Oh, can you just directly transfer a repo between people? That would work, yeah.
+
+
+2025-05-28
+[14:25:55.815] <jschoi>
+Does anyone else have difficulty applying suggestions in reviews on tc39/ecma262 pull requests? If I click the “Commit suggestion” button, GitHub gives this error: “This diff has recently been updated. Refresh and try again.”
+
+[14:26:55.927] <Michael Ficarra>
+yeah it's a known github bug for as long as I can remember
+
+[14:27:19.717] <Michael Ficarra>
+something to do with when the person leaving the suggestion has commit rights to the target repo or something, it's really strange
+
+[14:32:49.451] <Richard Gibson>
+I thought it was a misleading message that was actually caused by the large file size and would not manifest against e.g. README.md/CONTRIBUTING.md/etc.
+
+[14:34:14.231] <ljharb>
+i guess it's possible that they fixed the original bug but it still manifests with the same error message for large documents
+
+[14:34:24.394] <jschoi>
+That free ad space in the embedded preview due to the accidental URL…
+

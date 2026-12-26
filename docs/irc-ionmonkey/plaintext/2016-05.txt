@@ -1,0 +1,2777 @@
+2016-05-02
+[14:19:58.000] <nbp>
+h4writer: pong Bug 1264948
+
+[14:20:06.000] <h4writer>
+nbp, yes?
+
+[14:20:30.000] <nbp>
+h4writer: I commented in the bug.
+
+[14:20:36.000] <h4writer>
+nbp, I see, reading
+
+[14:22:34.000] <nbp>
+h4writer: the new(alloc.fallible()) Foo()  is much nicer than adding FallibleNew.
+
+[14:23:12.000] <nbp>
+h4writer: I am also thinking of changing FallibleNew(alloc(), …)  by New(alloc().fallible(), …)
+
+[14:24:18.000] <nbp>
+h4writer: Thus, the type system could also warn us if the New is fallible, and if we are trying to make an infallible alloc.
+
+[14:24:52.000] <nbp>
+h4writer: making it clear which New have to be checked, from the caller perspective.
+
+[14:35:33.000] <nbp>
+h4writer: Thus, ensureBallast would be a way to get an infallible allocator.
+
+[14:35:46.000] <nbp>
+h4writer: from a fallible one.
+
+[14:40:05.000] <nbp>
+h4writer: InfallibleAllocBoundary iAlloc(fAlloc);  if (fAlloc.reserve()) …;  ptr = fooBar(iAlloc, …); ptr->…;
+
+[14:41:46.000] <h4writer>
+nbp, gonna relook tomorrow again. So much clutter around this infallibe/fallible problem ...
+
+[14:42:14.000] <h4writer>
+/me is wondering if we made a wrong decision with trying to magically make allocations infallible?
+
+[14:42:57.000] <nbp>
+I think we did made the wrong choice of considering that without the proper tooling/instrumentation to double check.
+
+[14:43:42.000] <h4writer>
+jandem, ^ should we consider making ion fallible again?
+
+[14:44:41.000] <jandem>
+h4writer: i'm not sure.. i think making all MIR allocations fallible would clutter the code a lot. But if it solves some problems we could consider it
+
+[14:46:51.000] <h4writer>
+jandem, not sure if it is actually clutter? We do this "check return value" all over Spidermonkey, except for Ion. Never found the rest of spidermonkey cluttered?
+
+[14:48:42.000] <jandem>
+h4writer: checking return values is also error prone though, although annotations could help somewhat
+
+[14:50:09.000] <h4writer>
+jandem, yeah, but easily understood and fix is well-understood (adding nullptr or true/false check). Now in Ion we need to consider how many allocations have happened, on what it is based and randomly add "ensureBallast", which seems more complex
+
+[14:50:32.000] <h4writer>
+jandem, and the annotations could find every checking return value problem already (if we would use it)
+
+[14:51:26.000] <bbouvier>
+agreed, i'm all in favour with getting back to testing values
+
+[14:51:44.000] <h4writer>
+jandem, and complexity is now rising again, since we can take a fallible alloc from a "infallible alloc" again
+
+[14:51:57.000] <bbouvier>
+implicit error checking is the worst, in some places in ion we do fallible operations (but their names don't say they're fallible) and then we have to check for OOM, out of the blue
+
+[14:52:34.000] <jandem>
+i agree it's sometimes complicated when we march on but we didn't, say, append to a Vector (and then assume we did)
+
+[15:00:27.000] <h4writer>
+jandem, yeah that is also an issue that often come with the assembler
+
+[15:00:40.000] <h4writer>
+jandem, *came
+
+[15:02:17.000] <h4writer>
+jandem, are there other reasons to not make them all fallible (next to verbosity)
+
+[15:03:05.000] <jandem>
+performance - i've read a few times that there is measurable overhead from return value checks, even if these branches are never taken and well predicted
+
+[15:03:38.000] <jandem>
+unfortunately (?) we can't use c++ exceptions, that's what Chakra/Edge does
+
+[15:07:48.000] <h4writer>
+jandem, hmm. I assume those will be negligible offthread. I assume we do worse things there. (Like the linked listed)
+
+[15:13:21.000] <ehoogeveen>
+jandem: ping
+
+[15:44:51.000] <nbp>
+I think having infallible allocation is nice, but the problem is mixing the 2.  Unless we find a way to make all the allocation technically infallible and unwind properly, I think we should avoid having it implicit.
+
+[15:50:24.000] <nbp>
+The macro assembler way of dealing with OOM sounds better, i-e append only and do not patch backward / read past information.  Unfortunately, I don't see that coming before THM.
+
+[16:25:22.000] <jandem>
+ehoogeveen: pong
+
+[16:25:29.000] <jandem>
+ehoogeveen: sorry missed your ping earlier
+
+[16:26:12.000] <ehoogeveen>
+jandem: Hey, about bug 1124397, I thought of an addition to jemalloc that might catch problems like this
+
+[16:27:07.000] <jandem>
+ehoogeveen: interesting
+
+[16:27:29.000] <ehoogeveen>
+jandem: I've added some allocation functions that let you make allocations with a particular 'ID', which is just a 32-bit integer
+
+[16:28:04.000] <ehoogeveen>
+jandem: And then it only allows calls with the correct key to do reallocs or free the memory
+
+[16:28:38.000] <ehoogeveen>
+jandem: I'm hoping that the performance overhead won't be bad, though it does add a lock
+
+[16:28:47.000] <jandem>
+ehoogeveen: very interesting. Is that something we can enable on nightly?
+
+[16:29:22.000] <ehoogeveen>
+jandem: That's what I'm hoping for. I've made the change to mozjemalloc, but I'll need to figure out how to expose it
+
+[16:29:47.000] <jandem>
+ehoogeveen: so the assembler buffer uses a Vector, we'd have to integrate with that somehow 
+
+[16:30:19.000] <ehoogeveen>
+jandem: Yeah - I don't know much about allocation policies, could a per-allocation ID be stored in there?
+
+[16:30:41.000] <jandem>
+yeah maybe we can add our own alloc policy based on SystemAllocPolicy
+
+[16:31:04.000] <jandem>
+ehoogeveen: will it also catch realloc/free of some region inside the buffer? because that's what the poisoning seems to indicate
+
+[16:31:15.000] <jandem>
+i should take a look at last week's crashes, maybe there are some new clues
+
+[16:31:23.000] <ehoogeveen>
+jandem: Yeah, it should at least
+
+[16:31:44.000] <ehoogeveen>
+jandem: It doesn't check on malloc itself, since barring bugs in jemalloc I don't see how it could get a bad region
+
+[16:32:10.000] <ehoogeveen>
+jandem: But it checks within the range of the protected allocation
+
+[16:32:37.000] <jandem>
+ehoogeveen: great. Ok it's definitely worth trying
+
+[16:32:51.000] <ehoogeveen>
+jandem: OK, I'll work on figuring out the glue code :)
+
+[16:33:05.000] <jandem>
+i've a hunch it's related to graphics card switching on mac (integrated <-> discrete), but i don't have good evidence
+
+[16:33:28.000] <jandem>
+other than it happening on some of the affected websites and i get these crashes when i try to repro
+
+[16:34:21.000] <jandem>
+/me dinner
+
+[16:34:47.000] <ehoogeveen>
+I'm hoping this will perform well and we can keep it around for other issues like this, but we'll see how it's received (guessing glandium will have to review)
+
+[16:35:14.000] <jandem>
+ehoogeveen: oh thanks for the HitmanPro numbers btw. So the slowdown is still quite big unfortunately, though it doesn't make us unusably slow 
+
+[16:35:25.000] <jandem>
+right
+
+[16:35:47.000] <ehoogeveen>
+jandem: Yeah, I don't think it's a enough to create big stalls, but definitely a pretty big hit in some circumstances
+
+[17:04:29.000] <h4writer>
+nbp, seems the flow sensitive aa is doing good on foreach misc benchmarks :D
+
+[17:13:08.000] <nbp>
+jandem: https://crash-stats.mozilla.com/signature/?date=%3C2016-05-02T17%3A02%3A41&date=%3E%3D2016-04-25T17%3A02%3A41&product=Firefox&version=45.0.2&signature=EnterBaseline#graphs  https://crash-stats.mozilla.com/signature/?date=%3C2016-05-02T17%3A02%3A41&date=%3E%3D2016-04-25T17%3A02%3A41&product=Firefox&version=45.0.2&signature=js%3A%3Ajit%3A%3AAssemblerX86Shared%3A%3Abind#graphs  Select "platform pretty 
+
+[17:13:14.000] <nbp>
+version"
+
+[17:13:27.000] <nbp>
+jandem: the second top-crash highlight the same separation.
+
+[17:13:47.000] <nbp>
+jandem: https://crash-stats.mozilla.com/signature/?date=%3C2016-05-02T17%3A02%3A41&date=%3E%3D2016-04-25T17%3A02%3A41&product=Firefox&version=45.0.2&signature=__pthread_kill#graphs  highlight the opposite separation.
+
+[17:14:53.000] <nbp>
+jandem: I don't know if this could give any hint. :/
+
+[17:21:20.000] <jandem>
+nbp: hm also interesting that it's mostly windows 7 and xp, after os x
+
+[17:24:00.000] <nbp>
+jandem: This might be a bias added by the fact that I looked at Mac OS/X top crashes.
+
+[17:25:05.000] <nbp>
+jandem: Also note that the second top-crasher of Mac has the same speration of curves.
+
+[17:25:27.000] <nbp>
+jandem: https://crash-stats.mozilla.com/signature/?date=%3C2016-05-02T17%3A02%3A41&date=%3E%3D2016-04-25T17%3A02%3A41&product=Firefox&version=45.0.2&signature=mozilla%3A%3Adom%3A%3ADeferredFinalizerImpl%3CT%3E%3A%3ADeferredFinalize#graphs
+
+
+2016-05-03
+[09:49:00.000] <efaust>
+ehoogeveen: that mozjemalloc change sounds awesome
+
+[12:17:43.000] <ehoogeveen>
+efaust: I hope it will prove useful :) (and not lead to Talos regressions)
+
+[12:29:30.000] <nbp>
+ehoogeveen: Are you instrumenting the SystemAllocator wrapper with the allocation random number?
+
+[12:30:31.000] <nbp>
+ehoogeveen: Or making a SecureSystemAlloc class?
+
+[12:30:44.000] <ehoogeveen>
+nbp: The latter I think, though  I haven't actually gotten to the SM part yet
+
+[12:31:22.000] <nbp>
+That sounds awesome :)
+
+[12:32:00.000] <ehoogeveen>
+:) I'm looking forward to trying it out, still stuck in the allocation glue code right now
+
+[12:33:09.000] <nbp>
+This will definitely help us catch memory corruption sooner, and hopefully we can keep it enabled for the critical allocations :)
+
+[14:51:59.000] <nbp>
+h4writer: would you be able to turn on branch pruning on a branch on AWFY?
+
+[14:52:34.000] <nbp>
+h4writer: I do not care about commit-by-commit sampling, but mostly a rough idea on a daily basis.
+
+[14:53:16.000] <h4writer>
+nbp, can you create a commit like: https://github.com/h4writer/arewefastyet/commit/567ccdcc27108922a8ccf5123097c24a5b5be1ef ?
+
+[14:54:06.000] <nbp>
+h4writer: Thanks :)  (as bbouvier mentioned, I forgot to add "please" to my previous request :/)
+
+[14:54:26.000] <nbp>
+h4writer: Is there a way to throttle it down?
+
+[14:55:41.000] <nbp>
+h4writer: how does   engine == "firefox"  works with the --ion-aa=flow-sensitive command line?
+
+[14:55:59.000] <nbp>
+h4writer: shouldn't this be an environment variable to enable the jit option?
+
+[14:56:23.000] <h4writer>
+nbp, it could be an environment variable or an argument to the shell
+
+[14:56:30.000] <h4writer>
+nbp, the example I gave is shell-only
+
+[14:56:44.000] <h4writer>
+nbp, but you could adjust it to work on shell and browser
+
+[14:56:54.000] <nbp>
+h4writer: oh "and shell", I read "or shell"
+
+[14:57:09.000] <h4writer>
+nbp, yes indeed
+
+[14:57:43.000] <nbp>
+h4writer: Thanks I will do that.
+
+[14:58:53.000] <h4writer>
+nbp, as for throttling it, that should be possible. Though I haven't tried it on the shell benchmarks yet
+
+[14:59:11.000] <h4writer>
+nbp, but should normally just work out of the box
+
+[14:59:40.000] <h4writer>
+nbp, but that is something in the DB
+
+[15:00:28.000] <h4writer>
+nbp, and while I have made a possibility to adjust the DB with committing to the repo, I haven't done that yet to add new tasks. And I won't have you figure that out out of thin air ;)
+
+[15:19:18.000] <decoder>
+shu: ping
+
+[16:12:18.000] <decoder>
+bbouvier: whats this?     setJitCompilerOption('wasm.test-mode', 1);
+
+[16:13:56.000] <bbouvier>
+decoder: it enables int64 testing on x64, probably your x64 fuzzer could use it to extend i64 testing
+
+[16:53:41.000] <decoder>
+bbouvier: unfortunately, it doesnt work in the shell
+
+[16:54:01.000] <decoder>
+js> setJitCompilerOption('wasm.test-mode', 1);                                                                           
+
+[16:54:01.000] <decoder>
+typein:3:1 Error: First argument does not name a valid option (see jsapi.h).. Usage: setCompilerOption(<option>, <number>)     
+
+[17:02:19.000] <bbouvier>
+decoder: well, it certainly does on recent shells
+
+[17:10:40.000] <decoder>
+bbouvier: i just built that shell from inbound
+
+[17:11:12.000] <decoder>
+/me checks revision
+
+[17:11:13.000] <bbouvier>
+strange, unless it changed today
+
+[17:14:25.000] <bbouvier>
+decoder: yeah, i just tested with latest inbound on x64 debug, it works
+
+[17:14:42.000] <decoder>
+my mistake.. im downloading the wrong shell
+
+[17:14:48.000] <decoder>
+i forgot that these only get exported to AWS S3 now...
+
+[17:20:53.000] <decoder>
+bbouvier: works now. I'm rebuilding my test corpus from most recent tests
+
+[17:32:27.000] <shu>
+decoder: pong
+
+[17:38:13.000] <decoder>
+shu: i keep seeing these: already since a while: https://fuzzmanager.fuzzing.mozilla.org/crashmanager/crashes/299916/
+
+[17:38:20.000] <decoder>
+but never reproducible
+
+[17:38:21.000] <decoder>
+any idea?
+
+[17:40:31.000] <shu>
+decoder: i can't log in with my ldap
+
+[17:40:35.000] <shu>
+weird
+
+[17:40:56.000] <decoder>
+checking
+
+[17:46:09.000] <shu>
+decoder: okay i see it
+
+[17:46:42.000] <shu>
+decoder: it's never reproducible? that's very strange
+
+[17:46:56.000] <shu>
+decoder: that assertion failure is about the frontend getting its name analysis wrong
+
+[17:47:12.000] <shu>
+decoder: and should only depend on parsing, nothing else
+
+[17:47:57.000] <shu>
+decoder: if you can't repro it, i am rewriting the parser so it probably won't matter one way or another in a month or two
+
+[17:47:59.000] <decoder>
+shu: yes, thats what I dont understand either
+
+[17:48:03.000] <decoder>
+ok
+
+[17:48:15.000] <decoder>
+ive been seeing this for months and always Q10 (unreproducible)
+
+[17:48:30.000] <shu>
+weird..
+
+[19:41:42.000] <efaust>
+anyone around to review a stupid OOM one liner in the ARM code? jolesen, or sstangl, maybe?
+
+[19:42:14.000] <jolesen>
+sure
+
+[19:43:19.000] <efaust>
+jolesen: https://pastebin.mozilla.org/8869543
+
+[19:44:20.000] <jolesen>
+Looks good to me
+
+[19:44:56.000] <efaust>
+thanks
+
+[19:45:16.000] <efaust>
+I guess we should have a paper trail....
+
+[19:47:07.000] <efaust>
+jolesen: sorry about this. I posted for official revie.w
+
+[19:47:17.000] <efaust>
+no, I didn't.
+
+[19:47:20.000] <efaust>
+/me sighs
+
+[19:48:48.000] <efaust>
+OK, now I did.
+
+[19:50:10.000] <jolesen>
+r+ in triplicate and notarized ;-)
+
+[21:12:18.000] <sstangl>
+sunfish: ping
+
+[21:12:23.000] <sunfish>
+sstangl: pong
+
+[21:12:50.000] <sstangl>
+sunfish: ah, I'm getting Windows build errors in WasmBinaryIterator.h
+
+[21:13:17.000] <sstangl>
+sunfish: it's terribly upset that "union ExprRecord" contains class members that have user-defined constructors
+
+[21:13:17.000] <sunfish>
+yeah, bug 1268725
+
+[21:13:45.000] <sstangl>
+aha! ok, thanks.
+
+[21:13:48.000] <sunfish>
+patch is done, i'm just running more try runs to make sure i actually pass all the msvc quirks this time
+
+[21:13:59.000] <sstangl>
+I'll just carry the patch locally. Thanks.
+
+[21:14:20.000] <sunfish>
+oh, the patch in the bug may not have the last msvc fix yet
+
+[21:14:53.000] <sstangl>
+could you pastebin it somewhere for me? It's OK if it doesn't work well, I shouldn't actually be running any wasm code
+
+[21:19:12.000] <sunfish>
+sstangl: my try runs were green, so i just landed it
+
+[21:19:49.000] <sstangl>
+that works too
+
+
+2016-05-04
+[08:50:08.000] <bbouvier>
+decoder: hey, i can't reproduce bug 1269847 on the revision marked in comment 0, is there any chance that a wrong shell was used during this process (as for yesterday's setJitCompilerOption)?
+
+[11:23:35.000] <decoder>
+bbouvier: nope, im not using anything special
+
+[11:23:41.000] <decoder>
+have you tried reading it with wasmEval maybe?
+
+[11:23:44.000] <decoder>
+err
+
+[11:23:45.000] <decoder>
+wasmLoop
+
+[11:24:11.000] <decoder>
+/me checks how the machine reproduces it
+
+[11:25:51.000] <decoder>
+js --no-threads -e 'var file="test.wasm" -e 'wasmLoop(file);'
+
+[11:25:54.000] <decoder>
+thats what it does
+
+[11:31:10.000] <decoder>
+hmm
+
+[11:31:11.000] <decoder>
+bbouvier: 
+
+[11:31:13.000] <decoder>
+ubuntu@ip-172-31-62-145:~$ build/build/js --no-threads
+
+[11:31:13.000] <decoder>
+js> var data = os.file.readFile("test.wasm", 'binary');
+
+[11:31:13.000] <decoder>
+js> Wasm.instantiateModule(new Uint8Array(data.buffer));
+
+[11:31:13.000] <decoder>
+Assertion failure: producer_ != nullptr, at /srv/jenkins/jobs/mozilla-inbound-clone-wasm/workspace/js/src/jit/MIR.h:241
+
+[11:31:16.000] <decoder>
+WFM
+
+[11:31:41.000] <decoder>
+i can repull and see if a newer build fixes it
+
+[11:31:50.000] <decoder>
+but the build is recent (built yesterday)
+
+[11:34:34.000] <decoder>
+bbouvier: are you using a newer revision than the one specified in the bug?
+
+[12:25:04.000] <bbouvier>
+decoder: i tried both inbound and the version in comment 0
+
+[12:30:52.000] <decoder>
+bbouvier: thats strange. it reproduces clearly for me
+
+[12:30:57.000] <decoder>
+*cleanly
+
+[12:31:51.000] <bbouvier>
+decoder: it is an x64 build, is that right?
+
+[12:32:05.000] <decoder>
+bbouvier: yes
+
+[12:32:10.000] <decoder>
+i also got crashes on 32 bit though
+
+[12:32:12.000] <decoder>
+and even on arm
+
+[12:32:18.000] <decoder>
+but those look a little different (same assert though)
+
+[12:32:45.000] <bbouvier>
+well perhaps my ccache is interferring, let me try in a clean new build
+
+[12:33:19.000] <decoder>
+if that doesnt fix it, it could have to do with unified building, but that would surprise me
+
+[12:56:29.000] <h4writer>
+jandem, ping
+
+[12:56:38.000] <jandem>
+h4writer: pong
+
+[12:57:17.000] <h4writer>
+jandem, I was just looking a little bit deeper into the "OOM" issue due to compiling
+
+[12:57:55.000] <h4writer>
+jandem, due to lazy linking we keep the IonBuilder around for longer. As a result we consume more memory
+
+[12:58:25.000] <jandem>
+h4writer: multiple IonBuilders?
+
+[12:58:36.000] <bbouvier>
+decoder: i just retried b3b5c46d5f59 and a debug build, both with/without --no-threads, can't reproduce
+
+[12:58:39.000] <h4writer>
+jandem, do we need to cap/throw away IonBuilder if the "waiting lazy linking list" becomes too long. LRU with cap on 1000 or something
+
+[12:58:54.000] <h4writer>
+jandem, no 1 IonBuilder per script
+
+[12:59:03.000] <jandem>
+h4writer: how many are there in the list when it ooms?
+
+[12:59:11.000] <h4writer>
+jandem, 10000 :P
+
+[12:59:46.000] <jandem>
+h4writer: 1000 also seems like a lot, especially on mobile
+
+[12:59:50.000] <h4writer>
+jandem, indeed
+
+[13:00:11.000] <jandem>
+h4writer: maybe we can check some benchmarks and see what the max is there
+
+[13:00:21.000] <jandem>
+and then double that or something (depends on the value)
+
+[13:00:32.000] <h4writer>
+jandem, the same happens when not lazy linking. But sizeof(IonScript) < sizeof(IonBuilder)
+
+[13:00:53.000] <jandem>
+h4writer: makes sense
+
+[13:01:23.000] <h4writer>
+jandem, I'll take a look at how big our list grows on benchmarks, good idea
+
+[13:01:40.000] <bbouvier>
+decoder: oops nevermind me, i was using another former test case called "test.wasm"
+
+[13:01:48.000] <bbouvier>
+decoder: i can reproduce now, sorry about the mess
+
+[13:01:50.000] <nbp>
+h4writer: don't we lazy-link on loop headers too?
+
+[13:01:58.000] <h4writer>
+nbp, yes we do
+
+[13:02:19.000] <nbp>
+h4writer: how do we end-up having a queue of 1000 identical compilations?
+
+[13:02:27.000] <h4writer>
+nbp, new Function() in a loop ;)
+
+[13:02:29.000] <nbp>
+h4writer: and we are supposed to have a ion tag.
+
+[13:03:02.000] <nbp>
+h4writer: oh …
+
+[13:03:52.000] <nbp>
+h4writer: I guess we could discard unlinked functions.
+
+[13:04:07.000] <h4writer>
+nbp, unlinked?
+
+[13:04:21.000] <nbp>
+h4writer: the one which are waiting to be lazy-linked.
+
+[13:04:34.000] <nbp>
+h4writer: instead of discarding the one which are being compiled.
+
+[13:05:01.000] <h4writer>
+nbp, I'm only talking about the "lazy link list". Not about the currently compiling list
+
+[13:05:05.000] <nbp>
+I guess we have no notion of time to make any choices there.
+
+[13:05:07.000] <h4writer>
+nbp, and also in LRU
+
+[13:05:29.000] <h4writer>
+(or fifo ;)
+
+[13:06:55.000] <decoder>
+bbouvier: np :D
+
+[13:07:10.000] <decoder>
+bbouvier: btw, this is on arm: https://fuzzmanager.fuzzing.mozilla.org/crashmanager/crashes/300712/
+
+[13:07:14.000] <decoder>
+it looks different from the stack
+
+[13:07:39.000] <decoder>
+see https://fuzzmanager.fuzzing.mozilla.org/crashmanager/signatures/2087/try/300712/
+
+[13:07:49.000] <decoder>
+no ArithInstruction
+
+[13:07:59.000] <nbp>
+decoder: are you using the python unwinder yet?
+
+[13:08:15.000] <decoder>
+nbp: no, sorry. we had a work week and i wasnt doing js fuzzing stuff
+
+[13:08:19.000] <decoder>
+also deploying this is quite some work
+
+[13:08:26.000] <decoder>
+not sure when I will have time
+
+[13:08:50.000] <nbp>
+what is the deployment issue?
+
+[13:09:02.000] <decoder>
+well, getting it on all of the machines and ensuring it is working properly. 
+
+[13:09:12.000] <decoder>
+i have to write code that deploys it
+
+[13:09:25.000] <bbouvier>
+decoder: it could be the same issue, i can double check
+
+[13:09:38.000] <nbp>
+/me refraim himself to advertise about some great deployment tool …
+
+[13:09:52.000] <decoder>
+nbp: we're talking about EC2 deployment here ;)
+
+[13:09:57.000] <decoder>
+not static machines
+
+[13:10:13.000] <nbp>
+decoder: works too.
+
+[13:10:16.000] <decoder>
+we're close to not use any static machines anymore
+
+[13:10:22.000] <decoder>
+just spot instances
+
+[13:11:24.000] <decoder>
+also I will have to check first if the output breaks the GDB parser
+
+[13:11:27.000] <decoder>
+and I would guess it does
+
+[13:12:48.000] <nbp>
+decoder: You would want us to adopt some C++ like stack traces?
+
+[13:13:27.000] <decoder>
+if they could be parsed directly by fuzzmanager's GDB backend, that would be awesome of course
+
+[13:13:32.000] <decoder>
+otherwise I'd have to make some changes there
+
+[13:14:09.000] <decoder>
+https://github.com/MozillaSecurity/FuzzManager/blob/master/FTB/Signatures/CrashInfo.py#L686
+
+[13:14:12.000] <decoder>
+this is the GDB parser
+
+[13:15:07.000] <nbp>
+I guess I could add a line there.
+
+[13:15:49.000] <decoder>
+https://github.com/MozillaSecurity/FuzzManager/blob/master/FTB/Signatures/tests.py 
+
+[13:15:56.000] <decoder>
+these are the unittests for crashinfo
+
+[13:16:11.000] <decoder>
+what I would do is take one of your example traces and add them as a test there
+
+[13:16:32.000] <decoder>
+then see that it fails and try to modify the GDBCrashInfo implementation to fix it
+
+[13:16:56.000] <decoder>
+if you want to contribute, thats cool :D but i can also do it when i get some time and finished this Q goals
+
+[14:34:23.000] <h4writer>
+nbp, ping
+
+[14:37:43.000] <h4writer>
+nbp, unping
+
+[15:12:51.000] <nbp>
+h4writer: pong?
+
+[15:13:06.000] <h4writer>
+nbp, don't forget to unpong ;)
+
+[15:13:26.000] <nbp>
+h4writer: unpong
+
+[15:13:30.000] <h4writer>
+:D
+
+[15:14:06.000] <nbp>
+/me polls
+
+[15:25:51.000] <nbp>
+h4writer: Adding RPhi? :)
+
+[15:26:26.000] <h4writer>
+nbp, yes that would be the testimonial I got it working ;)
+
+[15:27:25.000] <nbp>
+h4writer: If we have RPhi, then we can remove one of the limitation of Scalar Replacement impl.
+
+[15:27:46.000] <nbp>
+h4writer: which is that the allocation must dominate all the uses.
+
+[15:28:21.000] <nbp>
+h4writer: the limitation comes from the template object, and the convenience of object literals.
+
+[15:29:00.000] <nbp>
+h4writer: such as   a = { b:0 }; if (…) a = { b:1 };
+
+[15:29:34.000] <h4writer>
+nbp, I think a lot of the recover ins power, is now limited by that
+
+[15:29:35.000] <nbp>
+h4writer: In such case, if we know that the shape is the same, we could use RPhi to capture the template object
+
+[15:30:29.000] <nbp>
+h4writer: I agree.
+
+[15:42:33.000] <nbp>
+h4writer: I am glad you can have fun with recover instructions.  This is really a new play ground for greedy optimizations in JIT :)
+
+[16:54:49.000] <nbp>
+efaust: .wallstreet ?
+
+[16:57:34.000] <efaust>
+nbp: I changed it :P
+
+[16:57:40.000] <efaust>
+I have too many google accounts >.>
+
+[16:59:51.000] <nbp>
+h4writer: jandem: so how should we proceed with Bug 1264948
+
+[17:00:58.000] <nbp>
+h4writer: I guess I can remove the EnsureBallast for the moment, but I am affraid that we might miss an enclosing AutoAssertBallast
+
+[17:01:28.000] <nbp>
+h4writer: one solution would be to use AutoAssertBallast as an ignored reference of ensureBallast.
+
+[17:02:34.000] <nbp>
+h4writer: this way we  can ensure that we are in a ballast scope.
+
+[17:49:43.000] <h4writer>
+nbp, oh I forgot to look at it yesterday, sorry!
+
+[17:50:49.000] <bbouvier>
+decoder: fwiw, https://fuzzmanager.fuzzing.mozilla.org/crashmanager/crashes/300712/ is the same as the bug you've filed
+
+[17:51:18.000] <bbouvier>
+decoder: thank you for the test cases, they showed a big flow in one of our analysis
+
+[20:40:29.000] <decoder>
+bbouvier: thx
+
+
+2016-05-05
+[18:22:23.000] <ehoogeveen>
+Regarding the jemalloc change, I've finally got something that compiles
+
+[18:22:29.000] <ehoogeveen>
+Now to figure out why it crashes on startup :P
+
+[18:23:31.000] <efaust>
+maybe it caught something :P
+
+[18:25:01.000] <ehoogeveen>
+well, that would be a bit concerning ;)
+
+[18:25:36.000] <efaust>
+that would be great!
+
+[18:25:47.000] <efaust>
+I dunno, every time we add one of these new sanity check features
+
+[18:25:51.000] <efaust>
+we find more bugs
+
+[18:25:54.000] <efaust>
+and then we fix them
+
+[18:25:58.000] <efaust>
+and that makes me happy
+
+[18:26:05.000] <ehoogeveen>
+Heh, yeah
+
+[18:26:13.000] <ehoogeveen>
+In this case I think it's more likely I messed something up though
+
+[18:26:28.000] <ehoogeveen>
+Ended up being a bit more involved on the SM side than I was expecting
+
+[18:27:04.000] <ehoogeveen>
+And I haven't even tested the jemalloc side either
+
+[20:01:00.000] <ehoogeveen>
+Wow, we sure malloc/realloc/free a lot of AssemblerBuffers
+
+[20:03:15.000] <ehoogeveen>
+No crashes just starting the browser at least, that was all me :)
+
+[20:27:41.000] <efaust>
+ehoogeveen: nice!
+
+[20:31:03.000] <ehoogeveen>
+efaust: I made it so that the new alloc policy is a drop-in replacement
+
+[20:31:24.000] <ehoogeveen>
+efaust: So it should be easy to use if we suspect foul play somewhere
+
+[20:32:23.000] <ehoogeveen>
+efaust: *hopefully* I managed to hook up all the fallbacks correction (for when jemalloc isn't present), still need to check some configurations
+
+[20:32:40.000] <ehoogeveen>
+Figuring out all that glue code took a while
+
+[20:32:50.000] <ehoogeveen>
+er, s/correction/correctly/
+
+
+2016-05-10
+[07:43:45.000] <h4writer>
+nbp, ping
+
+[09:55:24.000] <nbp>
+h4writer: pong
+
+[09:56:54.000] <h4writer>
+nbp, for bug 1264948
+
+[09:57:15.000] <h4writer>
+nbp, so the issue is that we have fallible and infallible allocators usage?
+
+[09:57:27.000] <h4writer>
+nbp, would it be possible to ban the fallible allocators?
+
+[09:57:58.000] <nbp>
+h4writer: unfortunately not easily, as this would be a major change in the signature of many functions.
+
+[09:58:28.000] <nbp>
+h4writer: Or, I do not like major changes in general.
+
+[09:58:52.000] <nbp>
+h4writer: and by like I am making/reviewing.
+
+[09:58:58.000] <nbp>
+s/am/mean/
+
+[09:59:31.000] <nbp>
+h4writer: Honestly, I think having a fallible allocator might be the nicest way to handle these issues.
+
+[09:59:31.000] <h4writer>
+nbp, are there that much places?
+
+[09:59:47.000] <nbp>
+h4writer: but I prefer if we can converge toward that over time.
+
+[10:00:19.000] <nbp>
+h4writer: All of the TempObject allocations are infallible.  From the MIR node to the LIR node.
+
+[10:00:24.000] <h4writer>
+nbp, yeah, kinda agree. Though I would prefer to do it or not do it. And cut the "converge" time. Since having two system qutie complicates
+
+[10:00:30.000] <h4writer>
+*complicates stuff
+
+[10:01:04.000] <h4writer>
+nbp, and seems jandem said that it could hurt performance...
+
+[10:01:11.000] <nbp>
+h4writer: I think if we explicit what allocator we are using this might be easier to read and check.
+
+[10:01:39.000] <nbp>
+h4writer: checking for oom?
+
+[10:01:58.000] <nbp>
+h4writer: I am not sure, but the Lifo allocator does that anyway.
+
+[10:01:58.000] <h4writer>
+nbp, checking return value for every function
+
+[10:02:18.000] <nbp>
+h4writer: even when we are making so-call infallible allocations.
+
+[10:02:51.000] <nbp>
+yes, which I why I would prefer if we could have a masm-like way of handling fallible allocation.
+
+[10:03:03.000] <nbp>
+but this only work if you don't have any write back.
+
+[10:03:27.000] <nbp>
+which unfortunately is not the case of our MIR/LIR yet.
+
+[10:04:02.000] <h4writer>
+nbp, yeah, masm is in that case easier since there aren't a lot of times we need to read/write already written things
+
+[10:04:04.000] <nbp>
+THM should hopefully help on that point.  By having write back in a few limited scopes/
+
+[10:05:36.000] <h4writer>
+nbp, so if I understand correctly. Having only the fallible allocator wouldn't be an issue
+
+[10:05:49.000] <h4writer>
+nbp, only when we start using the lifo from it, we have a problem?
+
+[10:06:32.000] <nbp>
+h4writer: the issue with the fallible allocator is the number of functions that we have to update to add the new signature.
+
+[10:06:48.000] <nbp>
+h4writer: another option would be to carry the oom flag as part of the allocator.
+
+[10:07:29.000] <h4writer>
+nbp, IIUC whenever we use the lifo, we check the result of the allocation? Can we ensureBallast at every lifo usage?
+
+[10:08:11.000] <h4writer>
+nbp, e.g. adjust lifo() to return nullptr, whenever ensureBallast fails?
+
+[10:08:28.000] <nbp>
+h4writer: but then we would have to check for this oom flag.
+
+[10:08:51.000] <h4writer>
+nbp, not sure I understand?
+
+[10:09:22.000] <nbp>
+h4writer: ensureBallast is not the cheapest function either, we can make it cheaper if needed.
+
+[10:10:10.000] <nbp>
+h4writer: but it would have to subtract the allocation size.
+
+[10:10:46.000] <nbp>
+h4writer: note, the fallible part of the lifo alloc already returns nullptr on allocation failure/ensureBallast failure.
+
+[10:10:55.000] <nbp>
+^ of the temp allocator.
+
+[10:11:07.000] <nbp>
+the temp allocator wrap the lifo alloc to do that.
+
+[10:11:57.000] <h4writer>
+nbp, yeah, but it doesn't replenish the ballast, right? And IIUC that is where the issue is coming from, right?
+
+[10:12:26.000] <nbp>
+h4writer: the TempAlloc allocate function does it.
+
+[10:12:36.000] <nbp>
+h4writer: the LifoAlloc alloc function does not.
+
+[10:12:37.000] <h4writer>
+nbp, replenish to be full after allocating something from lifo ?
+
+[10:13:25.000] <nbp>
+h4writer: the problem specific to this bug is that the TI functions are not aware of the TempAlloc and some of them are manipulated with a LifoAlloc which is not coming from a TempAlloc.
+
+[10:13:49.000] <nbp>
+h4writer: so, TI is not aware of the ballast space, and should handle OOMs.
+
+[10:14:20.000] <nbp>
+h4writer: on the other hand, Ion is aware of the ballast and attempt to not handle OOM except at critical points.
+
+[10:14:35.000] <nbp>
+h4writer: this issue is about simulated OOM under Ion, and in TI code.
+
+[10:14:54.000] <h4writer>
+oh
+
+[10:17:05.000] <h4writer>
+nbp, in that case shouldn't we always handle the OOM, if the lifo is not from a TempAlloc
+
+[10:17:21.000] <h4writer>
+nbp, can you give an example where this is happening?
+
+[10:17:53.000] <nbp>
+h4writer: the problem is that we should not simulate OOM, or handle it in Ion as-if it were fallible.
+
+[10:20:37.000] <h4writer>
+nbp, hu? If the Lifo is not from a TempAlloc, we have not guarantees if it will succeed. So even in Ion we need to handle it?
+
+[10:20:44.000] <nbp>
+h4writer: https://dxr.mozilla.org/mozilla-central/search?q=%2Bfunction-ref%3A%22js%3A%3ATypeSet%3A%3AaddType%28js%3A%3ATypeSet%3A%3AType%2C+js%3A%3ALifoAlloc+*%29%22  Look for typeLifoAlloc() calls
+
+[10:21:28.000] <nbp>
+h4writer: in Ion, we think of our-self intouchable because of the ballast space.
+
+[10:21:47.000] <nbp>
+h4writer: This is wrong in many places, and the assertion I am adding is here to catch some of these.
+
+[10:23:04.000] <nbp>
+h4writer: I'll go for lunch with other, I should be back in ~1h. temp-unpong
+
+[10:23:14.000] <h4writer>
+nbp, k
+
+[10:23:34.000] <h4writer>
+nbp, bon app�tit
+
+[11:18:56.000] <nbp>
+h4writer: re-pong
+
+[11:21:12.000] <h4writer>
+nbp, wb
+
+[11:28:17.000] <h4writer>
+ok, I'm now also back ?(
+
+[11:28:20.000] <h4writer>
+?!
+
+[11:28:22.000] <h4writer>
+<h4writer> nbp, just to be sure. The example in that bug is a false positive and not a case of: "LifoAlloc instead of TempAlloc" ?
+
+[11:28:23.000] <h4writer>
+<h4writer> *foreign lifoalloc used instead of the lifoAlloc of a TempAlloc
+
+[12:18:42.000] <nbp>
+h4writer: yes, the current bug is a false positive. as we are emulating oom while our allocator is infallible (and crash on oom)
+
+[12:19:20.000] <h4writer>
+ok
+
+[12:19:35.000] <h4writer>
+nbp, this bug also fixes that, right?
+
+[12:19:42.000] <h4writer>
+*this patch
+
+[12:20:15.000] <nbp>
+h4writer: yes, the AutoBallast RAII is used in part for that.
+
+[12:20:31.000] <h4writer>
+nbp, ok
+
+[12:20:33.000] <nbp>
+h4writer: as it moves the ballast check to the lifo alloc.
+
+[12:21:25.000] <nbp>
+h4writer: ^ and removes the OOM simulator if we run with the ballast check.
+
+[12:21:49.000] <nbp>
+h4writer: this trade one form of OOM check for another.
+
+[15:26:51.000] <bbouvier>
+sunfish: ping, can we br/br_if from within an if statement, even if it is not within a block?
+
+[15:30:25.000] <bbouvier>
+sunfish: unping, i think the answer is yes, please let me know if that isn't the case (must have been a change of 0xb)
+
+[15:37:28.000] <sunfish>
+bbouvier: you mean, targeting the end of the if or else body
+
+[15:37:29.000] <sunfish>
+?
+
+[15:38:20.000] <sunfish>
+if so, then yes, that's permitted
+
+[15:41:04.000] <bbouvier>
+sunfish: yes, that is what i meant. Thank you!
+
+[15:47:36.000] <bbouvier>
+sunfish: actually, if you're still around :) do you agree this should be a validation error:
+
+[15:47:53.000] <bbouvier>
+(module (func (result f32) (block $l (br_if $l (f32.const 0) (i32.const 1)))))
+
+[15:48:18.000] <bbouvier>
+the br_if yields a f32 value, the function expects a f32, but if the br_if condition isn't true, there's no f32 value
+
+[15:49:25.000] <sunfish>
+bbouvier: there's an open discussion on that
+
+[15:49:44.000] <sunfish>
+currently the spec says that br_if always returns void (when the condition is false)
+
+[15:50:38.000] <sunfish>
+but it's awkward to have an operand that's used on the branch-taken side and not on the fallthrough side, so there's an idea that br_if should return its operand
+
+[15:51:08.000] <sunfish>
+iirc, baldr's validator implements this latter rule
+
+[15:51:30.000] <bbouvier>
+yes, that's one test of the spec repo and it fails in our impl
+
+[15:52:11.000] <sunfish>
+bbouvier: https://github.com/WebAssembly/design/pull/681
+
+[15:52:29.000] <bbouvier>
+sunfish: thank you, just subscribed
+
+[15:52:39.000] <sunfish>
+bbouvier: i had proposed removing br_if's operand altogether, though some people disagreed with that,
+
+[15:53:04.000] <sunfish>
+and then the idea of making it return its operand came up
+
+[15:54:31.000] <bbouvier>
+yes, i like how it simplifies the issue by making the type consistent in both paths
+
+[15:54:54.000] <sunfish>
+and actually, baldr doing it that way wasn't an intentional deviation from the spec
+
+[15:55:26.000] <sunfish>
+while writing the code, it didn't occur to me that br_if wouldn't work that way ;)
+
+[15:55:30.000] <bbouvier>
+what is "implicit dropping"? i've seen another test mentioning "dropping", but i can't infer the context
+
+[15:55:56.000] <bbouvier>
+sunfish: makes sense, these branches can be hard to reason about
+
+[15:56:49.000] <sunfish>
+one of the problems with 0xb is that the decoding stack can accumulate unused values
+
+[15:57:15.000] <bbouvier>
+oh, so we're talking about dropping values on the stack, that's right
+
+[15:57:16.000] <sunfish>
+every set_local, store, etc. returns a value, and if that value isn't needed, it just stays on the stack 
+
+[15:57:30.000] <bbouvier>
+okay, so i think the "dropping" i saw was related to something else
+
+[15:57:35.000] <sunfish>
+so yeah, there are discussions going on about a way to let the code specify when values are dropped
+
+[15:59:14.000] <sunfish>
+i don't think there's an official proposal yet though
+
+[15:59:27.000] <bbouvier>
+okay
+
+[16:00:05.000] <bbouvier>
+how would it look like? a bit taken from the opcode? a uses bitmap section?
+
+[16:00:11.000] <bbouvier>
+new opcodes?
+
+[16:00:30.000] <sunfish>
+new opcodes seem to be the leading theory right now
+
+[16:01:00.000] <sunfish>
+a store-that-returns-void and a set_local-that-returns-void
+
+[16:01:36.000] <sunfish>
+and possibly also a plain "drop" opcode, which would have one operand and just drop it
+
+[16:04:48.000] <bbouvier>
+ok
+
+[16:05:25.000] <bbouvier>
+sunfish: so the "tee" proposal was explicitly dropped? (!)
+
+[16:05:50.000] <bbouvier>
+can't recall what it was, though. Discard operands by default, unless there's a "tee" just thereafter?
+
+[16:07:25.000] <sunfish>
+ah, i've not heard of that
+
+[16:07:52.000] <bbouvier>
+I think luke had this idea, in the wasm postorder bug...
+
+[16:08:42.000] <sunfish>
+i've heard luke suggest renaming the current set_local to "tee"
+
+[16:08:54.000] <sunfish>
+because it takes an input and writes it to two places: a local, and its result
+
+[16:09:18.000] <sunfish>
+and then we could call set_local-that-returns-void just "set_local"
+
+[16:09:21.000] <bbouvier>
+haa ok, that was the actual thing, i was confused
+
+
+2016-05-11
+[13:04:30.000] <h4writer>
+ 
+
+[13:16:21.000] <lth>
+bbouvier: ping
+
+[13:17:12.000] <bbouvier>
+lth: hi
+
+[13:17:14.000] <lth>
+bbouvier: i don't understand your comment on bug 1271977 re Lowering.cpp
+
+[13:17:32.000] <lth>
+this code hasn't changed functionality, it has only moved
+
+[13:18:01.000] <bbouvier>
+lth: let me check
+
+[13:18:53.000] <bbouvier>
+lth: so the lowering of MPopcnt happens in Lowering.cpp, and it adds the constraint that it requires a temp register in *any* cases
+
+[13:19:06.000] <lth>
+bbouvier: there's perhaps a subtlety here, in that now that popcnt is one level further down, this new intermediate level must make sure it does not apply ToRegister to a bogus value that could have been passed by a higher level; the old code happened to get that right by not looking at that argument until it needed it
+
+[13:19:15.000] <bbouvier>
+lth: so even if the popcnt instruction is available, i think the temp register will be reserved by the regalloc
+
+[13:19:35.000] <lth>
+bbouvier: yes, but nothing has changed here, that was always the case.  so maybe you're pointing out a preexisting inefficiency.
+
+[13:19:49.000] <lth>
+(not that POPCNT is widely available yet, sadly.)
+
+[13:20:57.000] <bbouvier>
+lth: yes, that's right, it was pre-existing. I think the fact you introduced the isBogusTemp check made me think that was your intention to change lowering too
+
+[13:21:24.000] <lth>
+ah, no, though the wasm baseline actually does perform the test here to avoid allocating the register
+
+[13:21:28.000] <lth>
+but i can file a bug :)
+
+[13:22:40.000] <bbouvier>
+thanks!
+
+[13:38:00.000] <bbouvier>
+lth: doesn't wasm/basic-integer.js tests clz(0) / ctz(0) already?
+
+[13:38:06.000] <bbouvier>
+test*
+
+[13:38:10.000] <lth>
+nope
+
+[13:38:20.000] <lth>
+actually it tests ctz(0) but not clz(0)
+
+[13:39:31.000] <lth>
+bbouvier: i'm adding these:
+
+[13:39:35.000] <lth>
++testUnary('i32', 'clz', 0, 32);
+
+[13:39:36.000] <lth>
++testUnary('i32', 'clz', 0xFFFFFFFF, 0);
+
+[13:39:36.000] <lth>
++testUnary('i32', 'clz', -2147483648, 0);
+
+[13:39:36.000] <lth>
++
+
+[13:39:52.000] <bbouvier>
+lth: sounds great
+
+[14:47:09.000] <bbouvier>
+lth: ping, to be clear about your comment in the int64 bug: do you have already made the MacroAssembler helpers for int64 too? or should i make those?
+
+[14:47:29.000] <bbouvier>
+(in particular, i'm interested in the bit twiddling sequence for pop count 64)
+
+[14:48:00.000] <bbouvier>
+(one can adapt the one of mozilla::CountPopulation32 to 64 bits, but apparently one can't do it without making a mistake or two)
+
+[14:49:01.000] <lth>
+bbouvier: i was cleaning up the clz64 / ctz64 code as we speak
+
+[14:49:20.000] <lth>
+bbouvier: but i had not written the popcount code yet
+
+[14:49:47.000] <bbouvier>
+lth: okay, let's see if i can get it right then
+
+[14:50:24.000] <bbouvier>
+so far i've got this: https://pastebin.mozilla.org/8870680
+
+[14:50:47.000] <lth>
+gross
+
+[14:51:07.000] <lth>
+but probably a little faster than doing 32-bits twice and adding?
+
+[14:51:59.000] <bbouvier>
+yes, i think it's twice as fewer instructions (if we don't take the movq into account)
+
+[14:52:02.000] <lth>
+mmm, just one multiplication
+
+[14:52:20.000] <bbouvier>
+(this is unshamefully stolen from https://en.wikipedia.org/wiki/Hamming_weight )
+
+[14:52:40.000] <bbouvier>
+(which really looks like our countpopulation32 anyways, so figured out it would be fine to use)
+
+[14:52:53.000] <bbouvier>
+/me afk for an hour or so
+
+[15:48:15.000] <bbouvier>
+my sequence is working \o/
+
+[16:03:04.000] <nbp>
+bbouvier: mysql?
+
+[16:05:48.000] <bbouvier>
+nbp: no, popcount64
+
+[16:05:57.000] <bbouvier>
+it was a simple typo in the pastebin above
+
+[16:46:03.000] <lth>
+bbouvier++
+
+[16:46:06.000] <lth>
+:)
+
+
+2016-05-13
+[17:21:33.000] <nbp>
+jandem: do we ever discard baseline code?
+
+[17:22:51.000] <nbp>
+jandem: I think we do, but I wonder about one detail which is why does XDR encode isRelazifiable knowing that it depends on runtime state?
+
+[17:22:59.000] <nbp>
+jandem: which includes baseline & ion
+
+[18:17:06.000] <jandem>
+nbp: hm yeah it shouldn't do that
+
+
+2016-05-17
+[15:43:02.000] <nbp>
+h4writer: jandem: efaust: I am looking at the branch pruning heuristics, and the small function compilation.
+
+[15:43:49.000] <nbp>
+I have 2 options:  1/ Instrumenting the small functions with counters, and disable the counters as soon as the warm-up reach the threshold of the Normal stage (without the small counter trigger)
+
+[15:44:31.000] <nbp>
+2/ Have a new compilation stage, which is instrumented to increment coverage counters, and re-schedule a compilation in parallel.
+
+[15:45:00.000] <nbp>
+The sad thing about the first solution is that we would basically have nops being generated inside the code of all our functions.
+
+[15:45:39.000] <nbp>
+The sad thing about the second solution is that we might recompile for only removing the counters.
+
+[15:46:18.000] <nbp>
+I am also tempted to not have any inlining for the (2) case, as well as disabling optimization such as scalar replacement and range analysis.
+
+[15:46:54.000] <nbp>
+GVN sounds interesting to keep around, but if it is as costly as the regalloc we should probably disable it as well.
+
+[15:47:12.000] <nbp>
+h4writer: jandem: efaust: what do you think?
+
+[15:50:26.000] <nbp>
+currently the small function compilation compiles functions with less than 100 hits.  This implies that almost every leaf-function is going to be compiled that way and kept as-is for eternity.  Which means that it would be inlined with counters which never got updated since it first entered Ion.
+
+[15:50:49.000] <nbp>
+(less than 100 --> which hit 100)
+
+[15:51:43.000] <nbp>
+Thus we are likely to bailout out of the large compilations which are inlining these small functions.
+
+[15:52:12.000] <nbp>
+or not remove branches from these small functions, and thus lose optimization oportunities.
+
+[16:32:39.000] <h4writer>
+nbp, I think currently 1/ is the saner approach? I tried the 2/ approach a few times, but got into problems every time. One of the biggest issues are OffMainThread IonBuilder currently. And I don't think you want to depend PGO on that
+
+[16:34:54.000] <nbp>
+h4writer: the problem I have with (1) is that we would keep the patched code for a while, and this might have a negative impact.
+
+[16:35:45.000] <nbp>
+h4writer: why is ionbuilder an issue?
+
+[16:35:52.000] <nbp>
+h4writer: is it taking too much time?
+
+[16:36:27.000] <h4writer>
+nbp, on small testcases it often takes a huge hit. E.g. SS
+
+[16:37:08.000] <h4writer>
+nbp, but it also makes our 0-1000 warmup count 'slow' (since we are trying to get everything through IonBuilder)
+
+[16:37:55.000] <nbp>
+h4writer: do we have other options than having code for counters and to neuteur it?
+
+[16:39:28.000] <nbp>
+h4writer: because this means that we would have to increment  the PCCount stuff, and the warm-up counter too, and once the warm-up reach some value we would have to fallback on code which removes all the counters increments.
+
+[16:39:57.000] <nbp>
+I am worried about the side effect of having these non-moveable instruction in the instruction stream :/
+
+[16:40:19.000] <nbp>
+and the impact on branches which used to be no-op :/
+
+[16:40:19.000] <h4writer>
+nbp, have you tried it already?
+
+[16:40:23.000] <nbp>
+not yet.
+
+[16:40:37.000] <nbp>
+I am fixing another bug that I introduced in baseline :/
+
+[16:41:14.000] <nbp>
+which caused the main pc's counter to be 0.
+
+[16:41:25.000] <efaust>
+hmmm
+
+[16:41:53.000] <efaust>
+/me is also inclined to believe that 1) is easier to get right
+
+[16:42:40.000] <efaust>
+do we already recompile small functions at 1000? Would it be useful to do so?
+
+[16:43:00.000] <nbp>
+efaust: patching code === easier to get right, hum …’ok.
+
+[16:43:22.000] <nbp>
+efaust: we don't, and not necessary
+
+[16:43:34.000] <efaust>
+nbp: OK, but it's the same kind of instruction switching we already do, right?
+
+[16:44:04.000] <nbp>
+efaust: I would say most of the time this is unlikely to be useful, but this might depend on the number of jump targets in this functions.
+
+[16:44:24.000] <nbp>
+efaust: at the same time, I would argue that these functions are likely to be inlined too.
+
+[16:44:35.000] <sstangl>
+nbp: are you doing profiling outside of baseline? Wouldn't virtually all profiling be done in baseline?
+
+[16:44:53.000] <nbp>
+so maybe patching is not even important and we can keep incrementing the counters all the time.
+
+[16:45:19.000] <efaust>
+sstangl: hmm, that's wise.
+
+[16:45:20.000] <nbp>
+sstangl: the problem is that we are now compiling small functions after ~100 iterations
+
+[16:45:38.000] <efaust>
+nbp: ok, but we've already made the wager on them that they are steady-state, then
+
+[16:45:44.000] <nbp>
+sstangl: so we might be lucky and get the compilation right, and never have to bail out of ion
+
+[16:46:28.000] <nbp>
+sstangl: so, we might remove branches that we though were unused, while they are :/
+
+[16:46:40.000] <nbp>
+sstangl: and bail out of an inlined function.
+
+[16:46:53.000] <nbp>
+sstangl: which has a costlyer compilation.
+
+[16:47:04.000] <sstangl>
+is that very bad? for small functions, do you notice the time that takes?
+
+[16:48:35.000] <nbp>
+sstangl: the problem is that we would not bailout out of the small one (because the context are not enough to argue), but we could bailout out of the large one which are inlining the small one.  Or not see that a branch can be removed because we do not have enough information.
+
+[16:48:37.000] <sstangl>
+it would make sense that at inline sites, we shouldn't use any branch prediction
+
+[16:49:02.000] <nbp>
+sstangl: unfortunately, we do want that to optimize for-of.
+
+[16:49:03.000] <sstangl>
+really the branch prediction would have to be done per-site to be useful, if it's being inlined
+
+[16:49:17.000] <nbp>
+sstangl: you mean per caller?
+
+[16:49:21.000] <sstangl>
+you would expect that in a reasonable codebase all non-dead code would at some point be in use
+
+[16:49:27.000] <sstangl>
+per callsite, yeah
+
+[16:49:58.000] <nbp>
+I would totally agree with that, but then you need even more coverage.
+
+[16:51:13.000] <sstangl>
+how much of a perf improvement is eliminating unused branches?
+
+[16:51:25.000] <efaust>
+is branch pruning really the best way we have to optimize for-of?
+
+[16:53:08.000] <nbp>
+sstangl: in december this was 30% improvement on for-of.  mostly because it help scalar replacement by removing branches.
+
+[16:53:45.000] <sstangl>
+probably on a microbenchmark, right
+
+[16:55:19.000] <nbp>
+efaust: so far, this is the only correct way I found without having to replicate the type-policy later in the pipeline.
+
+[16:58:19.000] <h4writer>
+efaust, branch pruning is also helping selfhosted code (regexp) a lot
+
+[16:58:43.000] <h4writer>
+efaust, since the spec demand all these corner cases to be written down, but never used
+
+[16:59:20.000] <nbp>
+I would also expect to see much impact on libraries.
+
+[16:59:36.000] <nbp>
+such as jQuery code handles a lot of different format.
+
+[16:59:40.000] <efaust>
+h4writer: makes sense
+
+[17:00:01.000] <h4writer>
+/me is off
+
+[17:00:23.000] <nbp>
+so I would expect branch pruning to help us get much more useful optimizations as a result of branch pruning.
+
+[17:01:12.000] <nbp>
+branch pruning is good at specializing libraries' code to your use cases.
+
+[17:03:26.000] <nbp>
+sstangl: efaust: for-of goes from 68.4ms down to 26.7ms
+
+[17:04:21.000] <nbp>
+/me divide the time by a factor of 2.56 with branch pruning
+
+[17:06:33.000] <nbp>
+bugs-1131099-underscore goes from 502ms to 206ms
+
+[17:10:34.000] <nbp>
+ok, the baseline compiler issue that I got fixed all the performance issues :/
+
+[17:11:22.000] <nbp>
+so, even if I am convinced about these small functions issues, it does not seems to prevent branch pruning from landing :)
+
+[17:15:19.000] <efaust>
+\o/
+
+[18:41:15.000] <h4writer>
+nbp, yihaa 8
+
+[18:41:18.000] <h4writer>
+!
+
+
+2016-05-18
+[12:06:09.000] <h4writer>
+arai, nbp, haven't forgotten you all. But internet is intermittent this week due to maintenance. Should normally  be solved tonight.
+
+[12:07:31.000] <arai>
+:)
+
+[12:08:36.000] <h4writer>
+efaust, we have a 1:1 tonight. Should normally not be a problem, but if I'm not online, I probably don't have internet. (In that case we'll have to reschedule)
+
+[12:08:41.000] <nbp>
+h4writer: Stop using the RFC 2549
+
+[12:10:28.000] <h4writer>
+nbp, oh it took me some to realize what this joke was about
+
+[12:10:44.000] <h4writer>
+nbp, well it would probably work better than my landline currently
+
+[16:47:49.000] <gkw>
+arai: Arai-san, please meet Takashi-san, Takashi-san please meet arai-san
+
+[16:48:12.000] <arai>
+what's up?
+
+[16:48:22.000] <gkw>
+arai: Takashi came in to the #fuzzing channel, had many questions about fuzzing/funfuzz. So he's been helped
+
+[16:48:51.000] <gkw>
+arai: but I also added that if he is more comfortable asking about fuzzing in general in Japanese, he might be able to ask you.. :)
+
+[16:49:50.000] <arai>
+I see :)
+
+[16:50:05.000] <gkw>
+arai: thank you :)
+
+[16:50:10.000] <gkw>
+/me brb
+
+[16:55:59.000] <Takashi>
+Studying Fuzzing is really hard...:((
+
+
+2016-05-19
+[21:21:08.000] <bbouvier>
+sunfish: ping, in the wasm spec tests, why should x - 0.0 *not* be folded into x, if x is a floating point value?
+
+[21:21:24.000] <bbouvier>
+is it just for the NaNs?
+
+[21:21:47.000] <sunfish>
+that one is just for signaling NaN
+
+[21:22:18.000] <sunfish>
+which turns into quiet nan
+
+[21:22:24.000] <sunfish>
+by the subtract
+
+[21:23:53.000] <sunfish>
+debatable semantics, to be sure, but that's what we currently have
+
+[21:25:16.000] <bbouvier>
+oh i see
+
+[21:25:36.000] <bbouvier>
+well, that's unfortunate because our GVN does that for MSub
+
+[21:25:51.000] <bbouvier>
+i guess this shouldn't appear in asm.js code compiled by emscripten?
+
+[21:26:07.000] <sunfish>
+yeah. llvm doesn't respect signaling nans, and optimizes it away
+
+[21:26:11.000] <bbouvier>
+/me ponders making a special wasm flag in MSub for this, or just remove this kind of folding at all
+
+[21:37:05.000] <sunfish>
+the leading alternative is to say that the signaling-vs-quiet bit of a NaN is nondeterministic after such operations
+
+[21:37:41.000] <sunfish>
+that would permit an implementation to either do the x-0 and produce a quiet nan, or skip it, and keep a signaling nan
+
+[21:41:38.000] <sunfish>
+however, that would technically be a violation of an IEEE-754 rule requiring arithmetic to return quiet nans
+
+[21:43:54.000] <bbouvier>
+i'm looking at v8's commits list
+
+[21:44:05.000] <bbouvier>
+it seems they have implemented parallel compilation very recently
+
+[21:44:23.000] <bbouvier>
+and also, they have i64 on x86 32 bits, and plenty of backends
+
+[21:44:49.000] <bbouvier>
+and also, asm.js to wasm translation
+
+[21:49:53.000] <bbouvier>
+haaa, found it: https://github.com/v8/v8/blob/78b1585f1d148b2bbbc27f870efbe4e2787bbffb/src/compiler/instruction-selector.cc#L1103
+
+[21:50:12.000] <bbouvier>
+sunfish: ^ v8 has another opcode for sub that preserves NaNs, and it's used for wasm only
+
+
+2016-05-20
+[12:11:21.000] <nbp>
+gkw: You recall that clang had more OOM issues than gcc?  Apparently this is also true when I add an assertion to check that we do not overflow the ballast space.
+
+[13:03:59.000] <h4writer>
+nbp, not sure why branchpruning regressed. Cannot see something the the regression range ...
+
+[13:04:13.000] <nbp>
+h4writer: I know why
+
+[13:04:26.000] <nbp>
+h4writer: I already have a fix, but I did not managed to land it yesterday
+
+[13:05:18.000] <nbp>
+nor today :/
+
+[13:05:20.000] <h4writer>
+nbp, ah cool! Just wanted to inform you. Glad you already took care of it ;)
+
+[13:06:08.000] <h4writer>
+nbp, this is only because I'm interested. Not tracking branchpruning officially ;)
+
+[13:08:02.000] <nbp>
+h4writer: the problem would be fixed by Bug 1261826 part 10.1, I am waiting for a window to land it :/
+
+[13:08:29.000] <h4writer>
+nbp, yeah tree has been stubborn the last few days
+
+[13:10:21.000] <nbp>
+h4writer: the issue shines because of Bug 1263645, which highlight a missing bits of Bug 1261836.
+
+[13:11:06.000] <h4writer>
+nbp, ah I see
+
+[13:19:30.000] <nbp>
+h4writer: Still, I admit that this is weird that Bug 1263645 does not appear in the changelog.
+
+[15:05:06.000] <nbp>
+h4writer: I would appreciate if you can enable the browser / asmjs checks before I push the patch which changes the heuristics.
+
+[15:05:29.000] <nbp>
+h4writer: I guess this would depend on wether inbound opens or not …
+
+[19:31:58.000] <gkw>
+nbp: yes I recall
+
+
+2016-05-23
+[13:59:19.000] <h4writer>
+nbp, ping
+
+[13:59:37.000] <nbp>
+h4writer: pong
+
+[13:59:53.000] <h4writer>
+nbp, small question about bug 1264948
+
+[14:00:11.000] <h4writer>
+nbp, why does LifoAllocScope get a "LifoAlloc::AutoFallibleScope fallibleScope" ?
+
+[14:00:45.000] <nbp>
+h4writer: this is a way to reset it when we create a TempAllocator
+
+[14:01:11.000] <h4writer>
+nbp, don't we use LifoAllocScope without TempAllocator too?
+
+[14:01:36.000] <nbp>
+h4writer: yes, but in such case, we do not expect it to be infallible.
+
+[14:01:50.000] <h4writer>
+nbp, ah ok
+
+[14:02:57.000] <nbp>
+h4writer: this way, we can make fallible by default (simulated oom), or decide to make it infallible by toggling a flag, in which case we have to carefully call ensureEnoughSpace, or make fallible allocations under the AutoFallibleScope
+
+[15:05:40.000] <nbp>
+h4writer: fallibleScope is in fact much nicer to read, not just in terms of wording. but also in terms of conditions :)
+
+[15:05:49.000] <nbp>
+h4writer: MOZ_ASSERT(fallibleScope, …)
+
+[15:06:01.000] <h4writer>
+nbp, yes indeed
+
+
+2016-05-24
+[09:04:19.000] <gregweng>
+Hi all, I have a question about MIR graph: why Ion compilation generates different graphs for the same souce line? I dumped it via iongraph but I'm not sure which one was executed.
+
+[09:06:38.000] <bbouvier>
+it's probably that the function gets recompiled when we get more type information
+
+[09:08:09.000] <gregweng>
+So...can I assume that the last one is the one get executed?
+
+[09:10:02.000] <arai>
+gregweng: do you mean each "pass" or each "func" ?
+
+[09:12:38.000] <gregweng>
+arai: "func"
+
+[09:13:28.000] <arai>
+gregweng: I see :)   iiuc, every func should be executed
+
+[09:14:01.000] <gregweng>
+But there are several func graph all address the same line, which is the beginning of the script(ln1)
+
+[09:14:50.000] <gregweng>
+For exapt, func01,03,04,07 to line 1 according to the report of iongraph 
+
+[09:14:57.000] <arai>
+does it mean that the line should be executed only once?
+
+[09:17:29.000] <gregweng>
+arai: I don't actually know...but if what you mentioned is what happened, that means the whole script get executed multiple times. Although there also some bailouts and invalidations according to the spew
+
+[09:17:52.000] <arai>
+if the line is executed many times, I think some of them are executed as func01, and some other are as 03, ...
+
+[09:18:12.000] <arai>
+so... what's line 1 ?
+
+[09:19:18.000] <gregweng>
+arai: it's the beginning of the script. And the graph shows the whole flow of the graph is in it. 
+
+[09:19:46.000] <arai>
+"script" means a file?  or JSScript ?
+
+[09:20:24.000] <gregweng>
+https://irccloud.mozilla.com/pastebin/NJuqZqW1
+
+[09:20:35.000] <gregweng>
+Sorry
+
+[09:20:54.000] <arai>
+:)
+
+[09:21:10.000] <gregweng>
+The script is "js file"
+
+[09:21:51.000] <gregweng>
+https://bugzil.la/1262210
+
+[09:22:08.000] <gregweng>
+I attached some files on it
+
+[09:22:12.000] <arai>
+this one?  https://bug1262210.bmoattachments.org/attachment.cgi?id=8738211
+
+[09:22:58.000] <arai>
+or this one?  view-source:https://bug1262210.bmoattachments.org/attachment.cgi?id=8750175
+
+[09:25:11.000] <gregweng>
+This one: https://bugzilla.mozilla.org/attachment.cgi?id=8755325
+
+[09:25:28.000] <arai>
+oh... line 1 is comment :/
+
+[09:25:58.000] <gregweng>
+yeah, and the iongraph reports things like
+
+[09:26:02.000] <gregweng>
+https://irccloud.mozilla.com/pastebin/GDX2kqd8
+
+[09:26:35.000] <arai>
+oh... that's strange
+
+[09:26:38.000] <gregweng>
+and the graph actually contain all codeflow in the js script
+
+[09:26:54.000] <gregweng>
+include two loops
+
+[09:26:58.000] <arai>
+how do you execute it?
+
+[09:27:06.000] <arai>
+I mean, execute the script?
+
+[09:27:31.000] <gregweng>
+ONFLAGS=logs,scripts,osi,bailouts ./dist/bin/js --ion-eager --ion-offthread-compile=off <path to the case>
+
+[09:27:40.000] <gregweng>
+*IONFLAGS*
+
+[09:27:58.000] <arai>
+testing...
+
+[09:28:08.000] <gregweng>
+under debugging build with --enable-debug
+
+[09:28:42.000] <gregweng>
+It will generate ion.cfg and ion.json under /tmp, where the iongraph will find them and generate those graphs
+
+[09:30:55.000] <arai>
+it's taking much time
+
+[09:33:01.000] <gregweng>
+yeah, it's because the loop take 1e8 times to run
+
+[09:33:06.000] <arai>
+hehe
+
+[09:33:27.000] <gregweng>
+without ion-eager and turn the thread on it could be faster
+
+[09:34:52.000] <arai>
+finally, it finishes the first loop :P
+
+[09:35:08.000] <arai>
+and 5 more
+
+[09:37:21.000] <gregweng>
+Sorry I'm new to our jit engine...and it still looks tremendously complicated to me
+
+[09:39:34.000] <arai>
+ah, I was looking different test file.  there was only two :)
+
+[09:40:19.000] <arai>
+and I also see shellcase-nomemfirst.js:1
+
+[09:41:42.000] <gregweng>
+Only two graphs point to different lines?
+
+[09:42:44.000] <arai>
+https://pastebin.mozilla.org/8872791
+
+[09:43:01.000] <arai>
+perhaps, it's compiling for the loop?
+
+[09:43:30.000] <arai>
+I thought that execution can enter Ion code at the loop edge
+
+[09:43:37.000] <arai>
+(haven't faced the case tho)
+
+[09:44:42.000] <arai>
+ah... only Baseline?
+
+[09:45:19.000] <arai>
+https://dxr.mozilla.org/mozilla-central/rev/46fe2115d46a5bb40523b8466341d8f9a26e1bdf/js/src/vm/Interpreter.cpp#1862
+
+[09:45:26.000] <arai>
+looks like baseline
+
+[09:48:25.000] <arai>
+I was misunderstanding
+
+[09:48:53.000] <nbp>
+jandem: http://www.cs.toronto.edu/~bianca/papers/sigmetrics09.pdf I guess that's what you noticed.
+
+[09:51:03.000] <gregweng>
+arai: at first I was guessing the different graphs show different optimisation level for the same codeflow, because some keep the code of storing things of the constructor with the member, but some inline them (not sure)
+
+[09:51:49.000] <gregweng>
+arai: but it doesn't indicate which one get executed (or executed partly), so I don't know if this holds true.
+
+[09:52:31.000] <gregweng>
+arai: although I can see there are some bailouts during execute the test script at some oispoints
+
+[09:52:50.000] <arai>
+I think it inlines when it's known to be inlineable
+
+[09:53:46.000] <arai>
+nbp: can Ion code enter new more optimized code at the middle of the loop?
+
+[09:54:09.000] <nbp>
+arai: you mean a recompiled Ion version of the same code?
+
+[09:54:17.000] <arai>
+nbp: yes
+
+[09:54:24.000] <nbp>
+arai: not at the moment.  This is something we want to do.
+
+[09:54:46.000] <nbp>
+arai: but probably with a bailout to baseline before jumping again to the new version.
+
+[09:55:07.000] <arai>
+nbp: ah!
+
+[09:55:26.000] <h4writer>
+gregweng, the different graph is potentially, because some constraint didn't hold anymore in the first compilation. And we recompiled with the new information
+
+[09:55:58.000] <jandem>
+nbp: hm interesting
+
+[09:56:29.000] <arai>
+nbp: so, Ion code can be started from the middle of the script, right?
+
+[09:56:47.000] <nbp>
+arai: yes, with OSR (at the moment)
+
+[09:57:12.000] <arai>
+nbp: that explains :)  thank you!
+
+[09:57:22.000] <nbp>
+arai: I had ideas on how to make it possible to do it on any resume points, but they are additional compilcation since we are now able to recover objects allocations.
+
+[09:58:28.000] <arai>
+gregweng: so, apparently, all those "func"s are executed partially
+
+[09:58:42.000] <arai>
+from some point to some other point
+
+[09:59:12.000] <arai>
+bailouts to baseline, and re-enters to recompiled code
+
+[09:59:24.000] <gregweng>
+arai: so in theory I can trace the actual flow via the resume/osr point?
+
+[09:59:43.000] <arai>
+gregweng: I think so
+
+[09:59:59.000] <gregweng>
+h4writer: new information like type from unknown to known, I think?
+
+[10:00:20.000] <h4writer>
+gregweng, yes indeed
+
+[10:00:49.000] <nbp>
+gregweng: (sorry catching up on the discussion)  about https://irccloud.mozilla.com/pastebin/GDX2kqd8: You can have multiple reports by lines, with different function and different inlining as well (after recompilation).  Also note that the top-level script appears as line 1, as well as the function which is on the first line (reason why I often add a blank line at the top of my test cases)
+
+[10:02:13.000] <gregweng>
+nbp: luckly my test case the first line is comment
+
+[10:02:30.000] <nbp>
+gregweng: the different funcXX-pass*.png show the different stages of the compilation.  The code which is "potentially" executed is the one from the last pass. (phase)
+
+[10:03:24.000] <nbp>
+gregweng: if a function is recompiled, this is can be caused by either frequent bailouts, or an invalidation.
+
+[10:03:41.000] <gregweng>
+nbp: so each block between resume/osr points could be treated as a atomic block that the jumping only happens between them, not within them?
+
+[10:04:34.000] <nbp>
+gregweng: We can only enter Ion on the block which have a "Start" instruction, i-e the Entry block (block 0), and the OSR block if present.
+
+[10:05:47.000] <nbp>
+gregweng: then, no they are not atomic, as they can call into other functions.
+
+[10:06:02.000] <gregweng>
+nbp: oh, so after it jumped out from one graph(0) because of bailout, there could be another graph(1) generated and Ion will take over to start from the new graph?
+
+[10:06:34.000] <nbp>
+gregweng: yes.
+
+[10:08:07.000] <nbp>
+gregweng: osi-points are only locations where we might bailout because the code which is on the stack got invalidated.
+
+[10:08:30.000] <nbp>
+gregweng: bailouts are not highlighted at all in our graph.
+
+[10:08:46.000] <gregweng>
+nbp: whether things like
+
+[10:08:48.000] <gregweng>
+[IonBailouts]  bailing from bytecode: nop, MIR: constant [0], LIR: osipoint [79]
+
+[10:08:59.000] <nbp>
+gregweng: basically, a bailout can technically happen in any instruction, taking the last resume point as a reference.
+
+[10:09:08.000] <gregweng>
+means it bailout happens exactly at the [79]?
+
+[10:09:43.000] <nbp>
+gregweng: yes, weird that we did not associate any mir.
+
+[10:10:30.000] <gregweng>
+nbp: well the log all reports MIR: constant [0]
+
+[10:11:14.000] <nbp>
+gregweng: this probably mean that a function call gathered more type information (or a GC) which invalidated the code which is currently present on the stack.  When we resume from the call, we execute the OSI-point which got patched to bailout to baseline.
+
+[10:11:31.000] <nbp>
+gregweng: no, this is what happens when we don't know
+
+[10:12:11.000] <nbp>
+gregweng: the MIR reporting is doing it's best but this might be buggy in some cases.
+
+[10:13:57.000] <gregweng>
+nbp: so if I want to trace the flow, when the bailout log like the line appears, I just drop the current graph (ex: fun0) I'm looking at, and move to the next follow the compilation order (ex: fun1)?
+
+[10:14:47.000] <nbp>
+gregweng: IONFLAGS=bl-bailouts will help you figure out which function we bailed from.
+
+[10:18:06.000] <nbp>
+/me -> lunch
+
+[10:18:10.000] <gregweng>
+nbp: I now see the extra log as you suggested. Thanks.
+
+[10:20:46.000] <gregweng>
+and thank you all greatly. I will try to trace it later.
+
+[12:01:06.000] <nbp>
+bbouvier: you know you can add extra shell command line arguments for a test case.
+
+[12:01:25.000] <nbp>
+bbouvier: with |jit-test| --fuzzing-safe
+
+[12:45:48.000] <bbouvier>
+nbp: yeah, it's not fuzzing safe (runtime switch) we want, it's deterministic mode (build switch)
+
+[12:50:20.000] <nbp>
+bbouvier: I have a question for you on Bug 1245627.
+
+[12:50:42.000] <bbouvier>
+nbp: i may or may not have an answer for you
+
+[12:51:22.000] <nbp>
+bbouvier: question/remark, I will prefer if you can argue because I am not sure I should r+ the current patch at the moment.
+
+[12:53:21.000] <bbouvier>
+ha, it's a good remark, and i have sad objections to make
+
+[12:54:30.000] <bbouvier>
+asm.js really wants its storeDouble/storeFloat operations to be atomic, that is, one instruction (because we record the position in masm before and after the instruction, to be able to patch it / match it in signal handlers)
+
+[12:54:42.000] <bbouvier>
+that being said, we could do what you recommend, for ion
+
+[13:31:58.000] <lth>
+bbouvier: do we compile asm.js code very eagerly, notably, is it possible that we'll compile an asm.js function later in a file before we've executed statements earlier in the file?
+
+[13:56:04.000] <nbp>
+h4writer: FYI, somebody from the devtools assigned you on this bug https://bugzilla.mozilla.org/show_bug.cgi?id=1273233
+
+[13:56:12.000] <nbp>
+h4writer: should I ni? you?
+
+[13:56:31.000] <h4writer>
+nbp, yes, I know
+
+[13:56:32.000] <nbp>
+h4writer: I have no clue how this might be related …
+
+[13:56:42.000] <bbouvier>
+lth: do you mean statements in the asm.js module?
+
+[13:56:46.000] <h4writer>
+nbp, me neither and somehow they fixed the testcase
+
+[13:56:52.000] <h4writer>
+nbp, but I saw you have similar issues now
+
+[13:57:00.000] <bbouvier>
+lth: with eval or the Function ctor, we can have compilation happens after other non asm.js statements have been executed
+
+[13:57:14.000] <nbp>
+h4writer: they fixed the test case, by adding a wait-time.
+
+[13:58:35.000] <h4writer>
+nbp, so this must be something related to ion compilation.
+
+[13:59:23.000] <nbp>
+at the moment everybody is trying to backout Bug 1261826 :(
+
+[13:59:27.000] <h4writer>
+nbp, seems like I'll need to take a day looking into this
+
+[13:59:52.000] <h4writer>
+hopefully I can find something
+
+[14:00:48.000] <h4writer>
+nbp, I can only say landing big changes are hard
+
+[14:01:43.000] <nbp>
+h4writer: ochameau suggested trying to make a try push with the backout of Bug 1261826, or to use  `yield new Promise(done => setTimeout(done, 3000));`  instead of the lines added in his fix (from  bug 1115779)
+
+[14:02:36.000] <nbp>
+h4writer: and harderer when dealing with Jit optimizations.
+
+[14:03:14.000] <nbp>
+h4writer: and a browser which has test cases implemented with random() as a source of correctness.
+
+[14:08:27.000] <nbp>
+dromeao includes sunspider tests cases?
+
+[14:25:36.000] <lth>
+bbouvier: sorry for delay, on a call
+
+[14:26:03.000] <lth>
+bbouvier: i was asking because i have a very strange failure, but i've done some other types of testing and i think it's something else
+
+[14:27:08.000] <lth>
+bbouvier: but for hack value, i was talking about jit-test/tests/asm.js/testBug1099216.js which has a guard that checks for SIMD enablement followed by some IIFCs that contain asm.js code, and I was wondering whether those could be compiled eagerly by Odin, before the guard is executed
+
+[14:27:23.000] <lth>
+s/IIFC/IIFE/
+
+[14:32:38.000] <bbouvier>
+lth: if there's a raw "use asm" but no asmCompile / asmLink, then yes: asm.js compilation happens at parse time
+
+[14:33:51.000] <lth>
+bbouvier: thanks, that's helpful
+
+[20:38:08.000] <h4writer>
+efaust, ping
+
+[20:38:51.000] <efaust>
+h4writer: pong
+
+[20:38:57.000] <efaust>
+good evening :)
+
+[20:39:15.000] <h4writer>
+efaust, oh, I wasn't hoping on a response and thinking you were already to bed, since jetlag ;)
+
+[20:39:27.000] <efaust>
+h4writer: I've been up for like 20 hours
+
+[20:39:30.000] <efaust>
+so who knows
+
+[20:39:52.000] <h4writer>
+hehe, definitely time to get some sleep in that case ;)
+
+
+2016-05-25
+[15:45:31.000] <lth>
+luke: ping
+
+[15:46:45.000] <lth>
+luke: unping
+
+[16:11:20.000] <bbouvier>
+jolesen: ping, my x86 architecture manual copy doesn't contain the requirement that movxbl / movzbl input need to be eax
+
+[16:12:00.000] <jolesen>
+bbouvier: the input operand needs to be an 8-bit register
+
+[16:12:21.000] <jolesen>
+On x86, those are: al, bl, cl, dl, ah, bh, ch, dh
+
+[16:12:40.000] <jolesen>
+We don't use the H registers AFAIK.
+
+[16:13:08.000] <bbouvier>
+jolesen: oops you're right, sorry :/
+
+[16:13:20.000] <bbouvier>
+(the good thing is that i learned something new about x86 today \o/)
+
+[16:14:28.000] <jolesen>
+On x86-64, with an REX prefix, the 8-bit registers are: al, bl, dl, cl, and then: sil, dil, bpl, spl
+
+[16:15:08.000] <jolesen>
+On x86-64, it is still possible to access the H registers, but only without an REX prefix, which means that the same instruction can't access r8-r15
+
+[16:15:14.000] <jolesen>
+It's pretty crazy
+
+[16:16:16.000] <jolesen>
+So you can moxzbl %ah, %esi, but you can't movzbl %ah, %r8d
+
+[16:16:42.000] <bbouvier>
+oh well
+
+[16:17:08.000] <jolesen>
+I like RISC
+
+[16:18:00.000] <jolesen>
+bbouvier: Regarding the fuzzers
+
+[16:18:24.000] <jolesen>
+If I move the patch to the end, the test cases will fail in the intermediate commits. Is that OK?
+
+[16:19:18.000] <bbouvier>
+jolesen: if they soft fail rather than crash, yes
+
+[16:19:49.000] <bbouvier>
+ideally, the tests would be checked in as we implement and enable the features, but we don't live in ideal world
+
+[16:20:03.000] <jolesen>
+They should just fail with an 'unsupported SIMD type' error.
+
+[16:21:18.000] <bbouvier>
+ha well, it would still trigger differential testing, but at least not prevent bisections
+
+[16:48:47.000] <jolesen>
+bbouvier: I guess I could put the test changes in separate commits
+
+[16:49:27.000] <jolesen>
+bbouvier: 1. implement new operations. 2. enable in asmjs.cpp. 3. add tests
+
+[16:50:36.000] <bbouvier>
+jolesen: that would be perfect, but it's not too big a deal if you don't do so :-)
+
+[16:51:32.000] <jolesen>
+it's nbd. I'll squash the tests into a single commit that adds the new tests.
+
+[17:14:53.000] <nbp>
+gregweng: I would not recommend measuring performance with --ion-eager.
+
+[17:15:17.000] <nbp>
+gregweng: ion eager mode is made for fuzzing, and will mostly lack type information after each compilation.
+
+[17:15:27.000] <nbp>
+gregweng: so, it is known to be slower.
+
+
+2016-05-26
+[08:42:38.000] <gregweng>
+nbp: I saw your suggestion. Thanks.
+
+[08:44:06.000] <gregweng>
+nbp: although it revealed that the times of object construction via NewObjectOperationWithTemplate is affected by Ion...or at least it looks like that.
+
+[08:45:01.000] <gregweng>
+nbp: I'm still looking for the missing function calls that uses no such method
+
+[13:36:43.000] <nbp>
+jandem: why do we waste efforts to distinguish shared/unshared alloc in the ExecutableAllocator?
+
+[13:37:01.000] <jandem>
+nbp: what do you mean
+
+[13:37:24.000] <nbp>
+jandem: it seems that we never addRef on newly created pools
+
+[13:38:47.000] <jandem>
+iirc we addref when JitCode or the smallPools vector has a reference?
+
+[13:40:13.000] <nbp>
+right.
+
+[13:41:16.000] <nbp>
+jandem: do we GC the ExecutablePool directly?
+
+[13:41:37.000] <nbp>
+jandem: If we do I tihnk this might be the issue I am looking for.
+
+[13:42:00.000] <jandem>
+once all references are gone it's freed
+
+[13:44:28.000] <nbp>
+but we have no references on the large pool?
+
+[13:45:34.000] <jandem>
+only the JitCode I think?
+
+[13:46:19.000] <nbp>
+So, I do not understand these crashes …
+
+[14:33:39.000] <bbouvier>
+jolesen: ping, thank you for all the SIMD patches! i'm reviewing them at the moment; out of curiosity, why the "legalized" in AddLegalized?
+
+[14:35:09.000] <jolesen>
+bbouvier: thanks for reviewing all that!
+
+[14:36:28.000] <jolesen>
+Apparently, "legalized" is not a well known term. It refers to instructions that are "legal" on the target cpu.
+
+[14:36:51.000] <bbouvier>
+ha, makes sense
+
+[14:36:52.000] <jolesen>
+I probably picked It up in LLVM
+
+[14:37:49.000] <bbouvier>
+you and sunfish are totally llvmizing spidermonkey, aren't you :-)
+
+[14:38:55.000] <jolesen>
+Yes. :-)
+
+[14:39:01.000] <jolesen>
+https://wiki.aalto.fi/display/t1065450/LLVM+Legalization+and+Lowering
+
+[14:39:55.000] <bbouvier>
+yeah, that definitely looks like instruction selection at the MIR level
+
+[14:41:39.000] <bbouvier>
+i've actually done some stuff like this before, for the shuffles (swap operands, etc.)
+
+[14:41:48.000] <bbouvier>
+maybe we should have a real instruction selector file/class
+
+[14:43:28.000] <jolesen>
+The hard part is to make it retargetable. ARM is going to have different requirements than SSE.
+
+[14:44:29.000] <jolesen>
+And things like foldsTo must be careful not to create illegal instructions
+
+
+2016-05-27
+[17:10:42.000] <nbp>
+bbouvier: https://bugzilla.mozilla.org/show_bug.cgi?id=1275994
+
+[17:15:19.000] <bbouvier>
+nbp: http://isitmfbt.com/
+
+
+2016-05-30
+[07:58:14.000] <bbouvier>
+lth: gentle review ping about bug 1269004 :-)
+
+[09:48:05.000] <nbp>
+h4writer: ping
+
+[09:48:12.000] <h4writer>
+nbp, pong
+
+[09:48:24.000] <nbp>
+h4writer: are you looking at the devtool issue?
+
+[09:48:42.000] <h4writer>
+nbp, not yet
+
+[09:48:47.000] <nbp>
+h4writer: should I continue without considering the richards issue?
+
+[09:49:08.000] <nbp>
+h4writer: ok, I will look at it, hoping I can fix it before the train shift.
+
+[09:49:18.000] <h4writer>
+nbp, that would be awesome!
+
+[09:49:26.000] <h4writer>
+nbp, without considering richards issue?
+
+[09:49:35.000] <nbp>
+h4writer: branch pruning?
+
+[09:49:56.000] <h4writer>
+nbp, oh right, the richards part has been backed out
+
+[09:50:00.000] <h4writer>
+*fix
+
+[09:50:39.000] <nbp>
+h4writer: this is the last perf issue which can backout Bug 1261826, which is needed for branch pruning
+
+[09:50:53.000] <nbp>
+(not mentioning other patches based on it :/ )
+
+[09:54:19.000] <h4writer>
+nbp, I see. If you need help, let me know. I'm wondering what it could be
+
+[09:54:52.000] <nbp>
+h4writer: is the small function compilation synchronous?
+
+[09:56:05.000] <h4writer>
+nbp, they are also offthread
+
+[09:56:12.000] <h4writer>
+nbp, and also max one at a time
+
+[09:56:50.000] <h4writer>
+nbp, only the IonBuilder is sync (which could now be triggered more?)
+
+[09:57:09.000] <nbp>
+h4writer: last time I saw such issue, this was a bailout loop.
+
+[09:59:29.000] <h4writer>
+nbp, oh yeah, that could actually be possible
+
+[11:43:54.000] <lth>
+bbouvier: looking
+
+[11:44:48.000] <lth>
+/me curses reviewboard a thousand times
+
+[11:45:52.000] <lth>
+bbouvier: why will reviewboard not take my r+?
+
+[11:45:58.000] <lth>
+(i reviewed this last week)
+
+[11:49:19.000] <lth>
+/me will henceforth summarily reject any reviews arriving via reviewboard
+
+[11:49:36.000] <lth>
+/me is not going to be a nice guy any longer
+
+[11:51:56.000] <nbp>
+lth: I have the same problem, about not being a nice guy any more, but this is more about unexpected test suite failures.
+
+[11:52:11.000] <lth>
+:)
+
+[12:16:34.000] <bbouvier>
+lth: thanks
+
+[12:16:44.000] <bbouvier>
+i have no idea why reviewboard won't take an r+
+
+[12:18:28.000] <bbouvier>
+oh maybe the review was not "published", or "ship it" not checked
+
+[12:19:33.000] <lth>
+well... i know I pressed "publish" last week, and I know I saw "ship it" and I think I checked it but i'm not sure.  But I did not individually change the status of all the files, so who knows.
+
+[12:34:31.000] <bbouvier>
+yeah, reviewboard's UX is quite hard to grasp, in my opinion
+
+[13:09:03.000] <nbp>
+bbouvier: I feel like the Intel documentation is miss leading.
+
+[13:09:10.000] <nbp>
+bbouvier: dq = Double-quadword, regardless of operand-size attribute.
+
+[13:10:14.000] <bbouvier>
+nbp: yes, it usually designates operations that are able to handle all operands types, i think
+
+[13:10:25.000] <bbouvier>
+that is, when there's no specialized instruction for a given type
+
+[13:10:38.000] <bbouvier>
+but well, x86 is a mess, so i am not too sure
+
+[13:12:08.000] <nbp>
+some dq instruction explicitly manipulate "4 bytes integers"
+
+[13:22:20.000] <nbp>
+WTF: “32-bit, 48-bit, or 80-bit pointer”
+
+[13:36:28.000] <lth>
+bbouvier: i noticed the test cases for nearest, trunc, and copysign are still commented out.  deliberate or oversight?
+
+[13:37:26.000] <bbouvier>
+lth: oversight, plus they'd only work on x64, so double oversight :/
+
+[13:37:32.000] <bbouvier>
+lth: planning to fix this today, actually
+
+[13:37:40.000] <lth>
+bbouvier: then i won't worry about it
+
+[14:28:39.000] <bbouvier>
+what just happened, i had 0 review requests after 1pm today
+
+[14:28:43.000] <bbouvier>
+:)
+
+[14:33:29.000] <lth>
+yuk yuk
+
+[14:34:16.000] <lth>
+bbouvier: sorry about that; if you get through that queue, i owe you big time
+
+[14:36:41.000] <bbouvier>
+lth: no problems, my pleasure to do reviews on the baseline compiler
+
+[14:36:49.000] <lth>
+ok then :)
+
+[14:59:32.000] <bbouvier>
+nbp: ping, again about this canonicalization bug
+
+[14:59:49.000] <bbouvier>
+nbp: i've got a practical issue: canonicalizeIf... is defined in MacroAssembler, and all the platform specific implement storeFloat32/storeDouble
+
+[15:00:17.000] <bbouvier>
+we'd need storeFloat32/storeDouble to be in MacroAssembler, but then it's getting much more work to hoist them up
+
+[15:00:43.000] <bbouvier>
+and for symmetry it'd be nice to also have loadFloat/loadDouble there, and then all the store/load functions as well :/
+
+[15:01:13.000] <bbouvier>
+considering we're trying to deal with an issue that only affects fuzzers, i'd like not to go down that road...
+
+[15:52:55.000] <nbp>
+bbouvier: asMasm().
+
+[15:53:39.000] <nbp>
+bbouvier: ^ this is a function which does a down-cast and used for the transition.
+
+[16:52:49.000] <bbouvier>
+nbp: yeah, finally chose to hoist the storeFloat/storeDouble methods, instead
+
+[16:53:01.000] <bbouvier>
+the rest of the refactoring will happen later, as i wanted to reduce scope as much as possible
+
+[16:53:06.000] <bbouvier>
+but it's  fine refactoring anyways
+
+[16:53:17.000] <bbouvier>
+s/it's/it's a/
+
+[16:53:23.000] <nbp>
+bbouvier: I am reviewing it right now ;)
+
+
+2016-05-31
+[09:56:47.000] <lth>
+bbouvier: ping
+
+[09:57:05.000] <bbouvier>
+lth: good morning
+
+[09:57:07.000] <lth>
+bbouvier: iiuc, asm.js returns 0 on an OOB load, but wasm traps on OOB load
+
+[09:57:14.000] <bbouvier>
+lth: that's correct.
+
+[09:57:20.000] <bbouvier>
+lth: OOB semantics haven't been implemented yet on wasm
+
+[09:57:26.000] <lth>
+aha!
+
+[09:57:28.000] <bbouvier>
+that's my next task after copysign after NaN
+
+[09:57:28.000] <lth>
+:)
+
+[09:58:02.000] <bbouvier>
+lth: do you know why this is expected: https://github.com/WebAssembly/spec/blob/master/ml-proto/test/float_misc.wast#L591
+
+[09:58:02.000] <lth>
+ok, i was looking at the x86 support for the baseline, and just realized that the map did not correspond with the terrain
+
+[09:58:08.000] <lth>
+(looking)
+
+[09:59:10.000] <lth>
+is that a signaling->non-signaling transition maybe?
+
+[09:59:58.000] <lth>
+depends on the representation of signaling/non-signaling, which is typically hw-dependent...
+
+[10:00:35.000] <bbouvier>
+lth: yes, it does seem to be so.
+
+[10:00:57.000] <bbouvier>
+lth: v8 does a multiplication by 1.0 or 1.0f, i wonder if that's to ensure this semantic...
+
+[10:01:31.000] <lth>
+bbouvier: i could believe that
+
+[10:01:53.000] <bbouvier>
+lth: yep, just confirmed :/
+
+[10:02:16.000] <bbouvier>
+it seems sad to force having a multiplication by one for all min/max operations just in case the input is a NaN...
+
+[10:03:05.000] <lth>
+yes, but: it keeps the value in a floating register and you could sort of see the fpu optimizing the case, after all 1.0 has a simple representation
+
+[10:03:21.000] <lth>
+the alternative, moving to an integer register to mask and back again, seems worse
+
+[10:03:45.000] <lth>
+(i would expect fpus to optimize power-of-2 multiplies generally)
+
+[10:05:27.000] <lth>
+The Web says that FPU multiples are super fast in any case, and fully pipelined
+
+[10:06:05.000] <bbouvier>
+/me wonders if lth refers to himself as "The Web"
+
+[10:06:09.000] <bbouvier>
+lth: thanks! sounds good then to have it
+
+[10:06:28.000] <lth>
+/me hadn't thought of that but thinks it fits his growing ego
+
+[10:06:39.000] <lth>
+/me goes for a bike ride, it is a fabulous summer day
+
+[10:12:13.000] <jandem>
+rub it in, here it has been bad weather since yesterday 
+
+[10:12:39.000] <jandem>
+today isn't too bad but definitely not fabulous
+
+[13:59:08.000] <lth>
+jandem: 26 degrees up at the house, probably pushing 30 down by the water, no wind, ...
+
+[13:59:11.000] <lth>
+/me rubs it in
+
+[14:00:40.000] <jandem>
+nice!
+
+[14:01:37.000] <nbp>
+lth: I hope you are not in °F.
+
+[14:01:45.000] <lth>
+nbp: not lately
+
+[14:01:59.000] <lth>
+/me failed to find the degree sign on his keyboard
+
+[14:02:30.000] <nbp>
+lth: copy mine, it's copy left ;)
+
+[14:03:44.000] <lth>
+hoho
+
+[16:11:36.000] <jolesen>
+bbouvier, lth: x - 0.0 also converts sNan -> qNaN, might be faster than mul.
+
+[16:12:51.000] <lth>
+jolesen: might indeed be faster
+
+[16:18:11.000] <nbp>
+jolesen: that's unexpected
+
+[16:18:38.000] <nbp>
+jolesen: I would expect to have a trap from the CPU
+
+[16:19:30.000] <nbp>
+jolesen: I guess this is not a cross-platform feature either.
+
+[16:19:32.000] <jolesen>
+nbp: that is configurable and usually disabled. Do we enable FP exception traps in Ion?
+
+[16:20:07.000] <nbp>
+no, we don't
+
+[16:20:20.000] <nbp>
+but I guess this is also which can be defined system wide.
+
+[16:25:58.000] <jolesen>
+Regarding latency: subss is 3 or 4 cycles, mulss is 3-5 cycles depending on microarch (Intel). In either case, materializing 0.0 is easier than 1.0 (0 cycles with xorps).
+
+[16:27:47.000] <bbouvier>
+jolesen: thank you! will update my patch
+
+[16:30:02.000] <jolesen>
+bbouvier: Also not the the result of an FP arithmetic operator is never sNaN
+
+[16:30:35.000] <jolesen>
+bbouvier: The exception is the sign manipulators: copysign, abs, neg
+
+[16:30:57.000] <jolesen>
+bbouvier: s/not the the/note that the/
+
+[16:31:13.000] <bbouvier>
+jolesen: yeah, the issue is for wasm's min/max, which must transform a sNaN into a qNaN, *and* also return NaN if any of the operands is a Nan
+
+[16:31:45.000] <bbouvier>
+so on x86, minss for instance returns the read only operand if any of the operands is a NaN, and we have a small assembly dance around this, so it's better if the inputs already are qnans
+
+[16:31:53.000] <bbouvier>
+well, s/better/simpler/
+
+[16:33:16.000] <jolesen>
+bbouvier: Yep. But if you can prove the both inputs are not sNaN, you can use them directly.
+
+[16:34:28.000] <bbouvier>
+jolesen: yes, i think range analysis does this for us
+
+[16:34:50.000] <jolesen>
+bbouvier: Nice
+
+[16:39:27.000] <nbp>
+bbouvier: Range Analysis does nothing between sNaN and qNaN
+
+[16:40:10.000] <nbp>
+jolesen: why would sign manipulator change q qNaN into an sNaN?
+
+[16:40:11.000] <bbouvier>
+nbp: range analysis tells us if the value can be a NaN, and if it can't, we don't do the branching
+
+[16:40:22.000] <nbp>
+bbouvier: right.
+
+[16:40:45.000] <nbp>
+bbouvier: except that it does not work on Float32 yet.
+
+[16:54:31.000] <jolesen>
+nbp: it can propagate an sNaN, but it won't create one
+
+[16:54:51.000] <nbp>
+jolesen: ok, makes sense.
+

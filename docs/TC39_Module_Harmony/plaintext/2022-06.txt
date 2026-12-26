@@ -1,0 +1,1855 @@
+2022-06-06
+[04:18:13.183] <Kris Kowal>
+Thank you ljharb for creating this space and welcome interested parties in module loader virtualization. I’ve invited as many handles as I could recognize at a glance and I will try to gather the missing champions and collaborators.
+
+[04:24:03.794] <Kris Kowal>
+By wave of an update, I’m working with the champion group to narrow the focus of the Compartments proposal to just module loader virtualization https://github.com/tc39/proposal-compartments/pull/46
+
+[04:26:15.964] <Kris Kowal>
+Specifically in order to present the narrowest profile to the wind. There’s enough interest in the topic and two years of experience vetting the Compartments proposal (stage 1) that it’s time to push for 2.
+
+[04:27:46.767] <Kris Kowal>
+By which I mean I hope to present on behalf of champions and collaborators, not at this plenary, but the next one in July, resources and alignment willing.
+
+[04:31:28.179] <Kris Kowal>
+I invite Luca Casonato and guybedford (Guy Bedford) specifically because of our mutual interest. Talking with Guy yesterday, there’s substantial overlap between the problems that import reflection seeks to solve https://github.com/tc39/proposal-import-reflection, and the solutions that Compartments provide. And, Compartments I believe solve those problems without needing new syntax (relitigating the original import assertions proposal (import as)), relaxing idempotent import, or complicating cache keys.
+
+[04:36:03.402] <Kris Kowal>
+I invite Surma because I believe the Compartments design can help inform the conversation about module blocks. One of our goals with Compartments is to create a clear distinction between a StaticModuleRecord and a ModuleDescriptor, which 262 currently conflates. Separating those concerns makes clear to me at least that we should choose whether a module block is reïfied as a StaticModuleRecord or a ModuleDescriptor, the latter containing the former. If a block is a StaticModuleRecord, that suggests easy portability between workers but doesn’t imply a full module specifier or module metadata.
+
+[04:37:03.559] <Kris Kowal>
+The Compartments API also cleanly separates module specifier namespaces from module metadata, since we find that import.meta.url in particular must be a host-specific extension, and must be omissible in some hosts.
+
+[04:37:43.412] <Kris Kowal>
+I think that position also clarifies our feelings about some of the design tensions we see in module blocks and look forward to discussing that.
+
+[04:40:55.474] <Kris Kowal>
+My hope is to recruit you all to our common cause 🙂
+
+
+2022-06-07
+[04:29:01.191] <Jack Works>
+Hello ~
+
+[04:53:50.131] <Jack Works>
+In the [current](https://github.com/tc39/proposal-compartments/blob/6a180313515f6faec2818dad229e6921109b50f5/README.md) `ThirdPartyStaticModuleRecord` API, the initialize function only receives a `ModuleEnvironmentRecord` (which looks like only containing `import` and `export` bindings). There is no way to access the `globalThis` of the current executing compartment.
+
+Lacking this ability make it impossible to compile a ES Module into a `ThirdPartyStaticModuleRecord`.
+
+[05:17:54.323] <Kris Kowal>
+For folks tuning in, Jack is trying to build a no-eval shim for Compartments that precompiles ESM into a bundle.
+
+[05:18:25.948] <Kris Kowal>
+I assume you’re aware that third-party static-module-records can’t emulate live bindings.
+
+[05:19:30.107] <Kris Kowal>
+Jack Works: Have you looked at https://github.com/endojs/endo/blob/master/packages/compartment-mapper/src/bundle.js
+
+[05:20:06.187] <Kris Kowal>
+That uses the SES shim’s static module record to create a bundle. It’s not a complete implementation, but it might be similar to your approach.
+
+[05:20:07.298] <Jack Works>
+> <@kriskowal:matrix.org> I assume you’re aware that third-party static-module-records can’t emulate live bindings.
+
+I'm aware that it cannot get the globalThis of the current compartment (it didn't pass as an argument in the initialize function)
+
+[05:21:41.513] <Kris Kowal>
+Yes. My point was tangential to that concern.
+
+[05:21:57.796] <Kris Kowal>
+I imagine we could thread globalThis into the initialize options bag.
+
+[05:22:33.092] <Kris Kowal>
+I’m not entirely sure why it’s necessary for your implementation.
+
+[05:22:58.425] <Jack Works>
+For example, I write `Math`.
+
+[05:22:58.894] <Kris Kowal>
+Oh, I see.
+
+[05:23:16.079] <Jack Works>
+I need to look it up in the current compartment's globalThis 
+
+[05:23:35.453] <Kris Kowal>
+Thanks, I understand. The crux of the issue is that static module records must be reusable between compartments, and the global environment varies from initialization to initialization.
+
+[05:23:39.104] <Jack Works>
+And those unresolved global variable lookup should be per-compartment
+
+[05:23:51.651] <Kris Kowal>
+So, indeed, we should thread globalThis into the initializer.
+
+[05:25:11.417] <Jack Works>
+I previously understand ModuleRecordEnvironment as "an exotic object that is a reification of 'lexical scope(import export bindings) and dynamic scope (globalThis)" 
+
+[05:25:43.491] <Jack Works>
+But you just clarified that Module environment record does not contain globalThis so I need a new mechanism for this
+
+[05:26:25.809] <Kris Kowal>
+That is certainly a reasonable design and I’m open to entertaining the idea still. I will make a point to ask Moddable for a clarification about what they did in XS.
+
+[05:27:27.190] <Kris Kowal>
+But otherwise, whether or not to have module environment record capture global environment record is something we will want engine vendors to motivate.
+
+[05:32:39.222] <Kris Kowal>
+Oh, module environment record *mustn’t* capture global environment record, because that includes top-level declarations of Script eval. Modules aren’t supposed to see those.
+
+[05:33:24.040] <Kris Kowal>
+So either module environment record needs to fall through to properties of globalThis, or we need to thread globalThis into the module initializer.
+
+[05:33:55.951] <Kris Kowal>
+Again, either way is fine with me.
+
+[05:34:10.968] <Kris Kowal>
+And I’ll make a note in the proposal README refresh PR.
+
+[05:34:11.275] <Jack Works>
+Aren't decls created in Script either eval-by-eval or on globalThis? 
+
+[05:34:38.450] <Kris Kowal>
+Yes, that’s true most of the time. 262 does not currently specify the behavior of REPLs.
+
+[05:34:49.809] <Kris Kowal>
+But REPLs persist the “global contour” between evals.
+
+[05:35:33.686] <Jack Works>
+Oh I didn't notice REPLs. Does that specified in the language? I thought it was made by implementation for debugging 
+
+[05:35:48.048] <Kris Kowal>
+That’s not something I hope to address in Draft 1 but expressly supporting the REPL case in the language would be an obvious thing to add to Compartment.
+
+[05:35:57.945] <Kris Kowal>
+It’s not specified in the language.
+
+[05:38:48.368] <Jack Works>
+I'm ok with either, but in a normal ES module, if you import x, then you no longer be able to refer to the global x (globalThis.x is not a direct refer). So if we want to have binding shallow behavior, or you still want to have globalLexicals in the API, I guess making it all in one object will be easier. 
+
+[05:42:32.982] <Kris Kowal>
+globalLexicals would be analogous to globalContour. The former applies to modules only, the latter to scripts only. I haven’t added globalLexicals to the proposal yet, and might not until we discuss the layering of Lockdown. globalLexicals have a very limited use, and we found a way to avoid it for now at Agoric. That is, metering guest code.
+
+[05:44:09.232] <Kris Kowal>
+But your hint is good. If we did have globalLexicals, having the module environment record reflect the entire top of stack would be more desirable.
+
+[05:45:21.284] <Kris Kowal>
+I think that convinces me that we should put the burden on the module environment record.
+
+[16:21:57.126] <Kris Kowal>
+(Aside: Moddable’s invention of “module descriptors” is truly wonderful in simplifying the Compartment API. We’ve been able to remove the `compartment.module` method and the `moduleMapHook`.)
+
+
+2022-06-08
+[17:06:13.502] <littledan>
+Hola
+
+[17:06:25.430] <ryzokuken>
+hola ^2
+
+[17:06:26.945] <Kris Kowal>
+Como etc
+
+[17:06:36.469] <shu>
+are we repurposing this room to be for all module-related proposals?
+
+[17:06:57.816] <shu>
+(could we rename if so?)
+
+[17:07:09.240] <Kris Kowal>
+Yes, I’m repurposing the compartments proposal for module loader proposal.
+
+[17:07:19.353] <shu>
+what is the module loader proposal?
+
+[17:07:50.582] <littledan>
+the non-module-related parts of compartments are being split out
+
+[17:07:50.653] <Kris Kowal>
+Module loading was a subset of tc39/proposal-compartments. I’ve an open PR to narrow the focus to modules.
+
+[17:08:02.793] <littledan>
+I'm a huge fan of this change
+
+[17:08:14.414] <Kris Kowal>
+https://github.com/tc39/proposal-compartments/pull/46
+
+[17:08:16.477] <littledan>
+how about we call this room "TC39 Modules"
+
+[17:08:25.847] <shu>
+no i was asking something else, are we repurposing this room to also include the discussion of module blocks and import reflection?
+
+[17:08:28.799] <shu>
+if so, let's rename
+
+[17:08:32.963] <shu>
+if not, let's make a new room called TC39 Modules, yes
+
+[17:09:22.757] <Jack Works>
+> <@kriskowal:matrix.org> Module loading was a subset of tc39/proposal-compartments. I’ve an open PR to narrow the focus to modules.
+
+new globalThis for each compartment is a must on our needs, want to make sure it is not removed from compartment
+
+[17:09:54.827] <Kris Kowal>
+Ah, I’m in favor of a venue called Modules since it’s not my intention to increase the scope of Compartments to close over blocks and “static import”
+
+[17:10:25.648] <Kris Kowal>
+My intention is to champion both shared-global and unique-globals.
+
+[17:10:32.330] <Kris Kowal>
+Both modes are useful.
+
+[17:11:42.631] <guybedford>
+I guess one question is where should the new StaticModulRecord be specified?
+
+[17:11:49.480] <guybedford>
+If we can agree that such a userland record should exist?
+
+[17:12:40.736] <guybedford>
+not userland - user exposed
+
+[17:12:45.212] <Jack Works>
+> <@guybedford:matrix.org> If we can agree that such a userland record should exist?
+
+for module block proposal, it must exist
+
+[17:14:09.010] <shu>
+i am supportive of such a thing existing and is user-exposed, yes
+
+[17:14:31.603] <shu>
+(also let's invite the module blocks folks in here like Surma, not sure how to do that)
+
+[17:14:37.198] <littledan>
+there's clearly going to be some design which is shared between proposals. I think we should avoid too much churn between repos/URLs as we develop this though
+
+[17:14:52.713] <Kris Kowal>
+I invited Surma when we created the room.
+
+[17:15:06.487] <shu>
+ah excellent
+
+[17:15:19.405] <littledan>
+maybe we should call the intersection of things the "loader proposal" and name things around that?
+
+[17:15:26.177] <Jack Works>
+> <@littledan:matrix.org> there's clearly going to be some design which is shared between proposals. I think we should avoid too much churn between repos/URLs as we develop this though
+
+now we're going to have a proposal dependency graph to link 🎉
+
+[17:15:53.770] <shu>
+The Loader of Things
+
+[17:16:04.686] <Kris Kowal>
+I’m in favor of not thinking too hard about layering yet. We need the proposals to be cohesive and none of them can advance without a notion of StaticModuleRecord.
+
+[17:16:41.440] <shu>
+let's talk administrative stuff, what's a cadence people are open to at first blush?
+
+[17:16:50.567] <shu>
+1h @ monthly? too little time?
+
+[17:17:04.157] <littledan>
+weekly or biweekly would work for me. Monthly seems too slow given the timelines that people mentioned already
+
+[17:17:14.121] <littledan>
+we could do monthly if we do lots of async work though
+
+[17:17:23.036] <Kris Kowal>
+> <@shuyuguo:matrix.org> The Loader of Things
+
+I have twin dark fates: to forever toposort dependencies and be in meetings that are thinly veiled parodies of LotR. My last long standing meeting was called “The Fellowship of the Hashring”
+
+[17:17:37.373] <shu>
+yes i do think monthly is too slow, not sure why i led with that
+
+[17:18:01.856] <shu>
+i'll put together a doodle for initial time, and lead with 1hr @ every 2 weeks
+
+[17:18:27.605] <Kris Kowal>
+In the interest of conservation of weekly hours, I will entertain any module conversation at SES Strategy every week, probably forever.
+
+[17:18:59.156] <Kris Kowal>
+I can participate in a supplementary meetings at a lower cadence.
+
+[17:19:04.768] <shu>
+i'd rather we move all of it to a module call, unless the SES folks also want to repurpose the SES call to be just about modules
+
+[17:19:28.202] <Kris Kowal>
+SES straddles Europe/Pacific. The other time should straddle Pacific/Asia
+
+[17:20:17.112] <Jack Works>
+I can join any meetings (when I am awake), Europe/Pacific meetings usually too late for me
+
+[17:20:28.711] <Kris Kowal>
+For a limited time, we will prioritize modules over other popular SES Strategy topics. ShadowRealms have mostly graduated. Records and Tuples can wait.
+
+[17:20:41.742] <shu>
+i'd prefer that folks interested in the module proposals not feel pressured to attend SES calls
+
+[17:20:47.194] <guybedford>
+Especially given the next meeting is so soon, perhaps a weekly call would be beneficial? There's a lot of material here.
+
+[17:21:10.266] <guybedford>
+Ideally if we could work roughly to an agenda that might help too
+
+[17:22:00.680] <shu>
+so i propose that module discussions move out of the SES calls into this new call, *or* non-module SES topics are suspended and we just have one call until the module charter runs out
+
+[17:23:19.064] <shu>
+and given that SES calls have a set time already, i lean towards the first option
+
+[17:23:28.722] <guybedford>
+Building cross-specification agreement seems to be the value proposition here, so having a dedicated meeting makes sense to me
+
+[17:23:34.057] <Kris Kowal>
+Well, I can give you a meeting where SES topics that don’t overlap modules are indefinitely postponed.
+
+[17:24:17.479] <Jack Works>
+do we need a new repo for the module record and all module related proposals refer to it?
+
+[17:24:32.413] <shu>
+Kris Kowal: are you and the SES folks open to suspend the SES calls in favor of this one until the module topics runs its course in this independent call?
+
+[17:24:55.918] <shu>
+i really don't want multiple "rooms where it happens"
+
+[17:24:58.264] <Kris Kowal>
+I can only say that I only have space in my workweek to run one meeting.
+
+[17:25:12.313] <shu>
+understood, not asking you to convene
+
+[17:25:32.608] <Kris Kowal>
+And I would be delighted to convene ;-)
+
+[17:31:21.353] <Kris Kowal>
+shu:  But, by all means, please share a Doodle so we can find a good commons.
+
+[17:32:27.254] <shu>
+making a doodle as we speak
+
+[17:50:05.798] <Kris Kowal>
+littledan: I could use your eyes on the compartments-as-loader proposal with an eye for how to fit import assertions in. That is one concern I’ve not written in.
+
+    [thread: 5 messages, see threads/2022-06-08-01.txt]
+
+[17:53:31.426] <shu>
+reflector issue and doodle up: https://github.com/tc39/Reflector/issues/436
+
+[17:53:42.588] <shu>
+i'll cross-post in TC39 Delegates for visibility
+
+[17:57:05.469] <Kris Kowal>
+Is this intentionally Doodle with a little D, or am I looking at the spreadsheet a form reports to?
+
+    [thread: 1 message, see threads/2022-06-08-02.txt]
+
+[20:14:08.515] <Kris Kowal>
+I went ahead and added a column for the 10:00 AM Pacific time slot. We can deconvene SES Strategy if that time slot is winful.
+
+[20:43:27.866] <shu>
+it is intentionally doodle with little d
+
+[20:43:36.848] <shu>
+but i have been incorrectly capitalizing it
+
+[20:44:31.870] <shu>
+i stole the sheet from a PM internally, i was real tired of the huge amount of large banner ads on actual doodle
+
+[20:46:57.698] <guybedford>
+it's incredibly impressive, certainly decapitalizing doodle there :P
+
+[20:48:18.545] <shu>
+spreadsheets: the one true programming environment
+
+[21:00:39.100] <littledan>
+I take it 2-weekly means "every two weeks" not "twice a week" right?
+
+[21:05:42.388] <shu>
+that's correct
+
+[21:13:17.893] <littledan>
+that's a relief
+
+[21:40:30.314] <Kris Kowal>
+The CommonJS debates were about a month of continuous debate with thousands of messages. I definitely can’t sustain that kind of engagement anymore, but I certainly care enough to try 😂
+
+[21:44:39.919] <Kris Kowal>
+> <@shuyuguo:matrix.org> spreadsheets: the one true programming environment
+
+Pitch: spreadsheets but comic sans.
+
+[21:52:58.685] <littledan>
+I feel like we don't have all that many points to actually make opinionated decisions here, that most of the API should sort of flow through "naturally"
+
+[21:55:23.057] <littledan>
+so many things are nailed down already by the nature of modules already
+
+[22:00:59.070] <Kris Kowal>
+Mark and I have decided to get ahead of the inevitable bikeshed and suggest renaming the Compartments proposal to merely Loader. https://github.com/tc39/proposal-compartments/pull/48
+
+[22:01:55.786] <littledan>
+love it
+
+[22:01:58.508] <Kris Kowal>
+It’ll remain Compartment in the quiet of our hearts.
+
+[22:02:00.950] <littledan>
+lean in
+
+[22:02:35.159] <littledan>
+(if you want to keep it as compartments, that's fine with me)
+
+[22:02:49.048] <littledan>
+I guess the sort of core of this being compartment-like is having its global specified
+
+[22:02:57.774] <littledan>
+i wonder if there's some way to refer to that... I can't think of it
+
+[22:03:04.761] <Kris Kowal>
+Further simplifications to come to court the majority.
+
+[22:04:22.133] <Kris Kowal>
+Right, and in the majority use-case, folks will want to share the global environment record from host to guest, so we’re discussing making that the default, and keeping a carve-out for a new-global behavior. We don’t actually need much from the new-global carve-out to build Lockdown in userland.
+
+[22:07:25.677] <Kris Kowal>
+And I would like to prepare a PR with an inside-out version of Loader like what Guy proposes, based on Compartment shim internals, to vet guybedford’s ModuleInstance by contrast. It will be interesting to see them side-by-side.
+
+[23:54:24.037] <Kris Kowal>
+In [Guests share host by default #50](https://github.com/tc39/proposal-compartments/pull/50), I’m attempting to make the Loader proposal more juicy for SES-indifferent crowd by making Loader() as useful as possible to what I believe will be many people’s needs with no options provided.
+
+[23:54:59.460] <Kris Kowal>
+It’s at the end of the day, just pivoting the defaults.
+
+
+2022-06-09
+[00:41:04.562] <Kris Kowal>
+I sketched guybedford (Guy Bedford) and Luca Casonato ’s ModuleInstance in the context of the Loader née Compartments proposal https://github.com/tc39/proposal-compartments/pull/51
+
+[00:42:06.018] <Kris Kowal>
+In short, it doesn’t obviate the need for Loader, because dynamic import has to fall through.
+
+[00:42:55.065] <Kris Kowal>
+It may be interesting to include a `ModuleInstance` constructor regardless, but it doesn’t reduce the scope of the Loader proposal.
+
+[01:23:32.181] <Kris Kowal>
+On further reflection (updated above PR, it’s possible to implement Loader in user code, with all of the “static import” part of Import Reflection, ModuleInstance, and a Global constructor for the hardened JavaScript case. The user-code Loader wouldn’t be able to do import reflection on your behalf, so you’d have to learn harder on that.
+
+[01:24:50.500] <Kris Kowal>
+The user code loader would have to thread a dynamic import (or not).
+
+[03:50:02.934] <Kris Kowal>
+guybedford: When you say “Synthetic”, as in static module record, is that equivalent to how I’ve been using “third-party” in the Loader (née Compartments) proposal? If so, I like it and would be glad to propose a change.
+
+[04:46:08.612] <Kris Kowal>
+Oh, story checks out. You’re borrowing a term from WebIDL https://github.com/tc39/proposal-compartments/issues/36
+
+[05:52:34.513] <Jack Works>
+can I join the zoom meeting with a web client and be able to share screen? 👀
+
+[05:53:10.633] <Jack Works>
+for this event
+
+[06:52:52.210] <naugtur>
+you definitely can join, didn't test sharing
+
+[06:53:06.676] <naugtur>
+we can switch to something else if that's an issue
+
+
+2022-06-11
+[22:36:24.203] <Kris Kowal>
+Sketch for how the compartments proposal might account for import type assertions https://github.com/tc39/proposal-compartments/pull/61
+
+
+2022-06-13
+[18:07:53.861] <shu>
+i plan to finalize a timeslot and cadence by EOD today: https://github.com/tc39/Reflector/issues/436#issuecomment-1154186322
+
+[18:08:09.156] <shu>
+if you haven't voted on the doodle excel that is neither Doodle nor Excel, please do so
+
+
+2022-06-14
+[03:04:29.193] <shu>
+call is finalized: https://github.com/tc39/Reflector/issues/436#issuecomment-1154620771
+
+[03:04:32.528] <shu>
+check the TC39 calendar!
+
+[03:04:40.772] <shu>
+and see you all Tuesday, Jun 21
+
+[22:14:40.059] <Kris Kowal>
+Question for engine vendors: can we reveal the loader hooks of the host to guest code? https://github.com/tc39/proposal-compartments/issues/63
+
+[22:16:05.767] <Kris Kowal>
+My intuition is “maybe?” The loadHook is basically fetch + compile.
+
+[22:17:35.430] <naugtur>
+Some loader hooks exist in Node.js https://nodejs.org/api/esm.html#hooks
+
+[22:48:25.757] <Kris Kowal>
+Ah, this hints at James Browning’s suggestion of passing `defaultLoadHook` as an argument.
+
+[22:52:36.886] <Kris Kowal>
+Noted in the issue^
+
+[22:52:56.041] <Kris Kowal>
+So the question remains but specifically for browser vendors.
+
+[22:53:30.853] <Kris Kowal>
+I posted another motivating example, inter-compartment linkage https://github.com/tc39/proposal-compartments/pull/64/files
+
+[23:01:57.401] <shu>
+my intuition is a strong "preferably not"
+
+[23:13:06.703] <Kris Kowal>
+Also, looking for a temperature check for whether to share or detach compartments by default https://github.com/tc39/proposal-compartments/issues/65
+
+[23:47:19.475] <Kris Kowal>
+Quick fix for namespace object bindings, since `*` is _not_ a reserved export name. https://github.com/tc39/proposal-compartments/pull/66
+
+[23:56:05.338] <Kris Kowal>
+importMetaHook found to be superfluous https://github.com/tc39/proposal-compartments/pull/67
+
+
+2022-06-16
+[12:09:35.906] <Jack Works>
+I presented the latest updates of compartment proposal and having some question from the JSCIG
+
+[12:11:00.342] <Jack Works>
+Why "loader" will provides the virtualization of the global object? They looks overlap with ShadowRealm
+
+[12:13:13.344] <Jack Works>
+Actually I'm also curious about this problem. If I have Compartment proposal, ShadowRealm is useless to me. It is hard to use and not provide more abilities than compartment (when the intrinsic are froze).
+
+[17:34:12.435] <Kris Kowal>
+There is indeed some overlap, and some of that falls out naturally from the nesting of the dolls: Every realm is among other things a loader. And there will be some subtlety to whether a Realm or a Compartment is a good fit for a particular use case.
+
+[17:35:56.151] <Kris Kowal>
+One big difference is that a Loader-with-a-new-global comes with only three fresh intrinsics: new evaluators bound to the compartment.
+
+[17:36:57.181] <Kris Kowal>
+Consequently, module instances can be shared between loaders, whereas module instances cannot be shared between realms.
+
+[17:37:13.343] <Kris Kowal>
+Static module records can of course be shared in both cases.
+
+[17:40:11.357] <Kris Kowal>
+HMR and test watchers can be done with either, but for these cases I think Compartment-with-shared-global is much lighter and can hand off state more easily.
+
+[17:40:52.082] <Kris Kowal>
+Deferred execution can not be done by a Realm. That’s the case Guy and Luca brought to our last plenary.
+
+    [thread: 17 messages, see threads/2022-06-16-01.txt]
+
+[17:41:49.114] <Kris Kowal>
+This is a good question, though, and we need to document an answer in the Compartment design rationale.
+
+[17:42:53.661] <Kris Kowal>
+And that is in fact issue #1 https://github.com/tc39/proposal-compartments/issues/1
+
+
+2022-06-21
+[16:02:24.834] <littledan>
+hi all
+
+[16:02:26.969] <Kris Kowal>
+I’m in the lobby https://meet.google.com/row-whjm-rpn
+
+[16:02:39.701] <Jack Works>
++1
+
+[16:02:42.646] <Kris Kowal>
+Not sure whether this is the venue, shu 
+
+[16:02:49.657] <littledan>
+me too, waiting to get in
+
+[16:02:53.974] <naugtur>
+I'm in there too
+
+[16:03:01.739] <littledan>
+Kris, excellent slides
+
+[16:03:23.791] <Mathieu Hofman>
+I'm still waiting to be let in
+
+[16:03:27.684] <Kris Kowal>
+Great, fi was shooting for “bad”
+
+[16:03:35.507] <shu>
+sorry, previous meeting ran over, omw
+
+[16:09:42.250] <Luca Casonato>
+If you are in the waiting room, maybe try rejoin?
+
+[17:25:52.616] <shu>
+yulia: still around?
+
+[17:26:21.141] <shu>
+can you join the meet again rq? i can't add a co-host via the calendar configuration dialogs for some reason, i wonder if i need to do it within the call itself
+
+[17:26:29.823] <yulia>
+yes
+
+[17:27:24.283] <shu>
+okay, i'm off the call now, see if you can rejoin without me being there
+
+[17:27:30.758] <yulia>
+it forces me to request again
+
+[17:27:33.857] <yulia>
+so i can't enter without you
+
+[17:27:34.365] <shu>
+hmm
+
+[17:28:49.131] <nicolo-ribaudo>
+If I remember correctly, people invited to the calendar event can join without permission. It's not ideal, but we can start by inviting all the people that were present today
+
+[17:29:23.790] <littledan>
+leo reported being able to join without waiting in the lobby
+
+[17:29:57.751] <nicolo-ribaudo>
+Leo was one of the people invited on calendar
+
+[17:30:08.436] <yulia>
+uhhhh
+
+[17:30:10.888] <yulia>
+it still doesnt work
+
+[17:30:11.613] <shu>
+oops, forgot to save
+
+[17:30:15.004] <shu>
+sorry try again
+
+[17:30:16.162] <yulia>
+ahaha
+
+[17:30:30.929] <yulia>
+\o/ it works
+
+[17:30:52.929] <shu>
+okay great, it should also let you admit other people next time
+
+[17:30:54.874] <shu>
+thanks for testing
+
+[17:32:44.795] <shu>
+for next time: Yulia, Kris, Dan, and Jack Works are co-hosts and can admit other folks
+
+[17:33:43.745] <shu>
+also, just realized, next meeting falls on US 4th of July holiday
+
+[17:33:56.488] <shu>
+any conflicts for same time on Wed, Jul 6?
+
+[17:34:56.651] <nicolo-ribaudo>
+There is the SES meeting that starts one hour after te modules one, it might be a problem if we do 1:30h
+
+[17:35:35.672] <shu>
+i see that, yes, though given all the SES folks are here and this is also top-of-mind for them, perhaps it'd be fine
+
+[17:36:09.686] <guybedford>
+You mean 5th of July right?
+
+[17:36:38.923] <shu>
+i mean 6th of July
+
+[17:36:42.621] <shu>
+4th and 5th are both holidays
+
+[17:37:01.438] <shu>
+at least it is at Google
+
+[17:37:06.041] <guybedford>
+ah gotcha, consolidating may well be an option for that one then
+
+[17:37:08.947] <shu>
+if it's just me i can just skip the next call, Yulia is running it anyhow
+
+[17:37:24.063] <yulia>
+sure
+
+[17:40:31.463] <guybedford>
+Your call - not sure how many people won't be able to make the 5th? I can do either day.
+
+[17:45:30.073] <shu>
+i'd like to not create any pressure for US-based folks so i'd prefer moving it to the 6th
+
+[17:49:16.339] <Kris Kowal>
+> <@nicolo-ribaudo:matrix.org> There is the SES meeting that starts one hour after te modules one, it might be a problem if we do 1:30h
+
+We’ll deconvene the SES meeting if a Compartments meeting overlaps.
+
+[17:49:22.078] <Kris Kowal>
+That is actually our preference.
+
+[17:51:49.690] <Kris Kowal>
+Speaking of which, we’d previously built a SES meeting agenda tomorrow for guybedford to join us and hash out what a VirtualStaticModuleRecord for WASM would concretely look like. The artifact would be an example PR for the Compartment proposal. I’m inclined to keep that on the docket and use the PR to sync with this interest group, if there are no objections.
+
+[18:58:46.903] <Kris Kowal>
+Daniel Ehrenberg: Regarding carrying import.meta and the referrer specifier for a module to another compartment and the importance or non-importance of the identity of a module block https://docs.google.com/document/d/1CD5lIBZLl24XBWbQhokqBdt4Zl7wPAcFJKJrgePr9HU/edit#bookmark=id.o21po234q3z
+
+    [thread: 2 messages, see threads/2022-06-21-01.txt]
+
+[21:04:08.734] <littledan>
+about layering, I want to push back on the idea that was raised in the meeting today about all proposals depending on compartments or some reduction of it. I'd prefer that we focus on figuring out what the big picture API is, and then it will be more clear which pieces we can ship; I think there are lots of orderings that would work, and we shouldn't focus too excessively on working out one factoring or another. For example, I think it'd be OK to ship module reflection or module blocks before we have an imperative API to provide the way that modules link to each other.
+
+[21:09:35.454] <shu>
++1
+
+[21:09:56.479] <shu>
+that is the conclusion i personally would be happier with and we should give it a full discussion next call
+
+[21:10:07.744] <shu>
+i wanted to explicitly surface the question which i felt was implicit in Kris's presentation
+
+[21:12:48.861] <littledan>
+I really liked Kris's presentation. It brought together a bunch of ideas really well. I think it's important that we maintain a unified model for how modules work, and the compartments proposal stands out as it exposes so much
+
+[21:14:04.852] <shu>
+also agree
+
+[21:55:52.308] <Kris Kowal>
+To be clear, I also consider the question of ordering and layering open and I don’t have a preference toward shipping compartments first. I just do not, from where I’m sitting right now, see a way to do that in a way that doesn’t hobble the proposal that lands first.
+
+[21:57:43.983] <Kris Kowal>
+For example, suppose we land module blocks first. There needs to exist some mechanism for instantiating the block. For deferred execution, same issue. Import reflection could be exposed, but none of the motivating use cases work without a loader.
+
+[21:58:53.009] <Kris Kowal>
+ShadowRealm may give us a degree of freedom in that regard.
+
+[22:00:30.103] <Kris Kowal>
+To the extent that ShadowRealm encapsulates a loader. But even then, the result differs in name only from the part we later factor out of realm. So, big +1 to littledan’s point about getting a holistic view before figuring out layering.
+
+[22:04:47.186] <Kris Kowal>
+Also, ShadowRealm and workers of every kind should probably be born with host-defined loader hooks, since serializing a loadHook fraught in the former and dubious in the latter. But in combination with a compartment, having a realm bootstrap off of the host-defined loader and constructing a Compartment with a user-defined loader opens up options.
+
+[22:17:09.158] <littledan>
+the main mechanism for instantiating module blocks is import()
+
+[22:17:35.809] <littledan>
+the proposal stands on its own without further control, IMO
+
+[22:18:03.198] <littledan>
+I agree that ShadowRealm should probably take a LoaderOptions bag as an argument
+
+[22:18:20.533] <littledan>
+but, also there, ShadowRealm is useful without that
+
+[22:18:22.714] <Kris Kowal>
+So, assuming that, then Compartments would have import and loadHook competing to register module descriptors.
+
+[22:18:51.990] <littledan>
+huh?
+
+[22:19:01.431] <littledan>
+I meant the already-existing dynamic import()
+
+[22:19:12.650] <littledan>
+as well as passing the module block to structured clone
+
+[22:19:43.258] <Kris Kowal>
+Understood. I propose that a desirable invariant is for dynamic import and compartment import be nearly the same.
+
+[22:19:48.109] <littledan>
+I agree that we shouldn't have competing hooks. Surma and I proposed module block without hooks.
+
+[22:19:53.189] <littledan>
+yes, definitely they should be the same
+
+[22:20:14.099] <littledan>
+so, sure, you can pass a module block to compartment import once there are compartments
+
+[22:20:15.333] <Kris Kowal>
+Consider: `import(module { import 'x.js'; })`
+
+[22:21:20.420] <Kris Kowal>
+Followed by (approximately) `import({ specifier: 'x.js', ...module { } })`
+
+    [thread: 1 message, see threads/2022-06-21-02.txt]
+
+[22:21:35.271] <Kris Kowal>
+And let’s assume that module blocks correspond to module descriptors.
+
+[22:22:03.310] <Kris Kowal>
+The behavior of this example is order dependent (even without the introduction of compartment).
+
+[22:22:12.584] <Kris Kowal>
+Because there already is a host loader in play.
+
+[22:22:54.719] <Kris Kowal>
+In the former case, you push a module into the module map, but in order for its dependencies to be satisfied, the loader must pull them in.
+
+[22:23:43.977] <Kris Kowal>
+So you’d have to take care to push your dependencies into the loader from leaf to root. Which is fine, but fragile.
+
+[22:23:55.994] <Kris Kowal>
+I contend that it’s fragile enough that it is inadvisable.
+
+[22:25:55.027] <Kris Kowal>
+When compartments get reified, then there’s a missed opportunity for the compartment to represent a capability to induce a module to be loaded, not to determine what is loaded.
+
+[22:26:55.939] <Kris Kowal>
+That is to say, a loadHook provides a coherent top-down view of how to construct a coherent module graph. Providing a way to inject modules into that graph from *within* the compartment allows a module to interfere with the linkage of its peers.
+
+[22:27:25.371] <Kris Kowal>
+And that hazard exists regardless of whether or when we reify the Compartment/Loader object.
+
+[22:41:59.216] <littledan>
+yeah, I'd say that when there's a host loader, you shouldn't be able to just push a specifier into the module map
+
+[22:42:20.259] <littledan>
+so I don't understand the second line of your example
+
+[22:42:49.829] <littledan>
+(I don't really understand how it works even if you have a custom loader)
+
+[22:43:37.620] <littledan>
+I haven't done as detailed a look at the current state of the compartments proposal as I should
+
+[22:44:02.933] <littledan>
+isn't there the same order dependency as if you did `import('x.js')`?
+
+[22:48:20.185] <Kris Kowal>
+Yeah, let me just excerpt the relevant bit of the proposal.
+
+[22:48:38.663] <Kris Kowal>
+A module descriptor is shaped like {record, specifier, importMeta}.
+
+[22:48:57.144] <Kris Kowal>
+Where record is a static module record, or by any other name just as sweet.
+
+[22:49:14.982] <littledan>
+(is this written somewhere, or is it from discussion after writing took place?)
+
+[22:49:34.473] <Kris Kowal>
+Module descriptors are landed in the proposal README, yes.
+
+[22:50:30.123] <Kris Kowal>
+That is, {record, specifier, importMeta} is one of the shapes in the union, and it’s the one I think most sensibly corresponds to a module block after our meeting this morning.
+
+[22:51:34.194] <Kris Kowal>
+I was of the opinion that blocks might better correspond to static module records, but let’s say I’m tentatively convinced that module descriptors are more useful and do not preclude other motivations I’d had in mind.
+
+[22:51:40.872] <littledan>
+personally I didn't come to a clear conclusion on what module blocks would correspond to after the meeting
+
+[22:52:01.040] <Kris Kowal>
+Sure, tentative opinion. Let’s assume for purposes of discussion.
+
+[22:52:04.031] <littledan>
+also I'm having trouble finding that shape in the union, or maybe I'm looking at the wrong union
+
+[22:52:22.661] <littledan>
+is "instance" a name for specifier?
+
+[22:53:02.515] <Kris Kowal>
+Take the first shape in the union.
+
+[22:53:23.000] <Kris Kowal>
+Then add `"specifier"` ad hoc since module blocks would need that. There’s a PR that would add it for other reasons.
+
+[22:54:02.223] <Kris Kowal>
+Elsewhere the specifier is implied because the descriptor is value side of a key value pair.
+
+[22:54:24.878] <littledan>
+which PR should I be looking at?
+
+[22:54:37.547] <littledan>
+I'm still not sure what the specifier should be for a module block with no explicit name
+
+[22:54:40.625] <Kris Kowal>
+Or in the case of a loadHook(Specifier) => Promise<ModuleDescriptor>, implied by the argument
+
+[22:54:56.889] <Kris Kowal>
+_that_ is a good point.
+
+[22:55:45.888] <littledan>
+I think we run into funny cases if you're allowed to go and claim a specifier and then imperatively insert that into the module map from inside the compartment. I don't think you should be allowed to do that.
+
+[22:56:00.931] <Kris Kowal>
+I concur.
+
+[22:56:23.176] <Kris Kowal>
+And that actually sums up the argument I’m clumsily building.
+
+[22:57:36.346] <Kris Kowal>
+And sways me back to `module {} instanceof StaticModuleRecord`
+
+[23:00:02.381] <littledan>
+OK, well, if module blocks were to be added first, we'd have to think about what's observable
+
+[23:00:23.176] <littledan>
+and the two observable things I can think of are 1) import.meta, and 2) what happens when you import() the same module block twice
+
+[23:00:43.919] <littledan>
+I think module blocks have a name, but it's a gensym
+
+[23:01:03.172] <Kris Kowal>
+Right, and gensyms don’t transport.
+
+[23:01:19.377] <littledan>
+yeah, over transport it makes a new one
+
+[23:01:27.615] <littledan>
+so structured clone is approximate
+
+[23:01:36.440] <littledan>
+and each time you postMessage a module block, you get a new copy on the other hand
+
+[23:01:42.390] <Kris Kowal>
+Which means different invariants locally and remotely. That’s a footgun.
+
+[23:01:44.425] <littledan>
+but, import.meta on the web *does* transport, and it should for this case
+
+[23:02:04.156] <Kris Kowal>
+import.meta is host-defined and doesn’t transport *reliably*.
+
+[23:02:34.827] <littledan>
+> <@kriskowal:matrix.org> Which means different invariants locally and remotely. That’s a footgun.
+
+we're trying to make design tradeoffs; I'm not really interested in trading jabs of reductio ad absurdum
+
+[23:02:43.351] <Kris Kowal>
+Also, `import.meta` tends to be a function of host-defined behavior that could vary between the sender and receiver.
+
+[23:02:46.867] <littledan>
+> <@kriskowal:matrix.org> import.meta is host-defined and doesn’t transport *reliably*.
+
+we're talking about what structured clone does, which is also host-defined
+
+[23:03:36.856] <littledan>
+> <@kriskowal:matrix.org> Also, `import.meta` tends to be a function of host-defined behavior that could vary between the sender and receiver.
+
+hmm, could you say more about this scenario?
+
+[23:03:40.635] <Kris Kowal>
+Pardon, no jab intended.
+
+[23:04:48.625] <littledan>
+in my mind, preserving the base address for relative specifier resolution is essential for module blocks
+
+[23:04:54.317] <Kris Kowal>
+I should say, I personally value the avoidance of that particular footgun over the convenience of pushing a module block over import, and that is partially informed because I think the same ends can be achieved by other means.
+
+[23:05:07.844] <littledan>
+Oh, let's go into discussing those other means
+
+[23:07:45.316] <Kris Kowal>
+So, I would concede that it is both possible and convenient in some cases to be able to rely on the assumption that a pair of module loaders have the same resolution semantics. In that situation, the pair of loaders can reliably arrive at equivalent import.meta for the same specifier, except when the specifier is a gensym.
+
+[23:09:56.430] <Kris Kowal>
+Taking that thought a little farther, I also think having gensyms for module specifiers is not dangerous unless module blocks can be imported, though I’ll grant that module fragments attempt to cross that bridge.
+
+[23:10:20.131] <littledan>
+well, the purpose of module blocks is indeed to be imported
+
+[23:10:30.649] <Kris Kowal>
+As opposed to merely executed?
+
+[23:10:39.668] <Mathieu Hofman>
+> <@littledan:matrix.org> and each time you postMessage a module block, you get a new copy on the other hand
+
+I believe that is still an open issue. I think surma was advocating for preservation of identity
+
+[23:11:00.167] <littledan>
+> <@mhofman:matrix.org> I believe that is still an open issue. I think surma was advocating for preservation of identity
+
+Ah, thanks, I wasn't sure where that landed
+
+[23:11:07.918] <littledan>
+> <@kriskowal:matrix.org> As opposed to merely executed?
+
+I don't know how to interpret this question
+
+[23:11:36.163] <Kris Kowal>
+Oh, you mean imported for the effect of being executed.
+
+[23:11:45.958] <Kris Kowal>
+I mean imported for the effect of being linked into another module’s environment record.
+
+[23:11:49.544] <littledan>
+the module blocks proposal did not add a concept of "just executing" a module; you use them by importing them
+
+[23:12:00.410] <littledan>
+yeah they can't be imported from an import statement
+
+[23:12:07.361] <littledan>
+just dynamic import or host APIs that do the same
+
+[23:12:20.620] <littledan>
+oh I see what you meant
+
+[23:13:29.214] <Kris Kowal>
+Consider an alternate view: what if all modules including module blocks must have a specifier.
+
+[23:14:07.917] <Kris Kowal>
+In that world, identity of the module instance is moot.
+
+[23:14:10.271] <littledan>
+well, I got a lot of pushback for that design in module fragments
+
+[23:14:21.546] <littledan>
+since it would have this same "impersonation" effect
+
+[23:14:24.734] <Kris Kowal>
+Module blocks become considerably more useful too.
+
+[23:14:36.170] <littledan>
+well, I just don't know how to respond to that concern
+
+[23:14:52.786] <Kris Kowal>
+They become useful for modeling bundles of interlinked functionality.
+
+[23:15:05.369] <Kris Kowal>
+That is, a working set can be captured and transported with module blocks.
+
+[23:15:05.991] <littledan>
+well, sure, they are unified with module fragments, whose job is that
+
+[23:15:24.245] <littledan>
+and yes I was hoping that we'd find a way to make module fragments transportable as well
+
+[23:15:54.069] <Kris Kowal>
+The impersonation problem isn’t because they have specifiers, it is because the specifiers have to be pushed in with a dynamic import or compartment.import.
+
+[23:16:03.402] <littledan>
+however, we actually got stuck on the mechanics of this exact transportability issue when we discussed module fragments previously
+
+[23:16:12.699] <Kris Kowal>
+As opposed to being associated with a specifier by being used in the response to a loadHook for a specifier.
+
+[23:16:33.316] <littledan>
+> <@kriskowal:matrix.org> The impersonation problem isn’t because they have specifiers, it is because the specifiers have to be pushed in with a dynamic import or compartment.import.
+
+I'm not following
+
+[23:20:11.600] <Kris Kowal>
+Moment. I’m internalizing your model for the roles of module blocks and fragments.
+
+[23:21:05.182] <Kris Kowal>
+To recap, you’ve refreshed my memory about module blocks having a gensym for its specifier.
+
+[23:21:43.018] <Kris Kowal>
+This means that my presentation this morning was framed more in terms more akin to module fragments.
+
+[23:23:23.457] <Kris Kowal>
+That means that I do not have proposal for how to represent a gensym module block.
+
+[23:24:23.446] <littledan>
+so, my initial proposal for module fragments is that you'd do, like, `module "#foo" { ... } import "#foo";` and the host would just connect the dots as a normal module specifier
+
+[23:24:50.519] <Kris Kowal>
+But I agree that for import(moduleBlock) to work, moduleBlock needs to capture the referrer module specifier in addition to the static module record.
+
+[23:24:52.390] <littledan>
+this was rejected because people said, it's weird to step on the specifier space like that and create ambiguities/an order-based resolution
+
+[23:25:26.081] <littledan>
+> <@kriskowal:matrix.org> But I agree that for import(moduleBlock) to work, moduleBlock needs to capture the referrer module specifier in addition to the static module record.
+
+and this is true for module fragments as well
+
+[23:27:14.263] <Kris Kowal>
+So, I think we can agree that the module blocks in my presentation are something else.
+
+[23:27:27.373] <Kris Kowal>
+Neither module blocks as proposed nor module fragments as proposed.
+
+[23:27:57.268] <Kris Kowal>
+Let’s tentatively call it a “static module block” and as such would be reified as StaticModuleRecord.
+
+[23:28:29.687] <Kris Kowal>
+I’ll throw up a strawman syntax `static module {}` just so we don’t confuse them.
+
+[23:29:17.058] <Kris Kowal>
+A static module block *doesn’t* capture its referrer or import.meta.
+
+[23:31:29.358] <Kris Kowal>
+And it’s the virtue of a static module block that it’s transportable and its identity doesn’t matter.
+
+[23:34:22.920] <Kris Kowal>
+(Riffing a gist)
+
+[23:36:10.384] <Kris Kowal>
+This would be the module block behavior through the lens of compartment with a static module block https://gist.github.com/kriskowal/bc9d74a245853d88b7fdd6e4f412c31b
+
+[23:43:15.188] <Kris Kowal>
+And I believe the example from the presentation this morning more closely addresses the module fragment motivating use cases, but notably doesn’t require the static module blocks to carry a specifier. The specifiers are keys in the transported map.
+
+[23:44:49.916] <littledan>
+I would say that module fragments each have gensym'd specifiers as well ,but they can refer to each other in a little mini-map that can be transported
+
+[23:44:59.708] <Kris Kowal>
+I’m thinking module blocks might be coherent with these, in a way that would let them land first.
+
+[23:45:00.213] <littledan>
+but then when they refer to a string specifier, it's resolved on the other side directly
+
+[23:46:33.127] <Kris Kowal>
+Mini-map is a good way to put it.
+
+[23:47:29.375] <Kris Kowal>
+Particularly because the mini-map needs to be transported together in order for it to be coherently linked.
+
+[23:47:35.296] <littledan>
+yes
+
+[23:48:35.500] <Kris Kowal>
+That’s a little tricky because it’s still using string specifiers for the linkage that participate in the destination loader according to its resolver semantics, which are not necessarily the same as the sender.
+
+[23:49:21.345] <Kris Kowal>
+Maybe they would overshadow the specifiers in the target graph.
+
+[23:49:52.659] <littledan>
+> <@kriskowal:matrix.org> Maybe they would overshadow the specifiers in the target graph.
+
+I think this is an intuitive answer given how module fragments reference each other "lexically"
+
+[23:50:01.905] <littledan>
+like `module x { } module y { import x }`
+
+[23:50:01.929] <Kris Kowal>
+Or maybe they need a notation that allows the gensyms to be expressly separate from the namespace of the receiver.
+
+[23:50:15.038] <Kris Kowal>
+Yes, that’s coherent.
+
+[23:50:29.030] <Kris Kowal>
+Taking advantage of the distinction between x and "x".
+
+[23:51:50.854] <littledan>
+for import.meta, maybe we say that module fragments and blocks have literally the same import.meta as the surrounding lexical context. This would complete the loop on not calling into compartment hooks
+
+[23:52:05.846] <littledan>
+(like, actually the same object identity)
+
+[23:52:24.465] <Kris Kowal>
+I think we’re at least in agreement that the module proposal and module fragment proposal would not call compartment hooks!
+
+[23:52:47.173] <littledan>
+well, this had been a blind spot in my design thinking; I agree on that goal but wasn't sure how it'd work out
+
+[23:54:01.863] <Kris Kowal>
+This also would strengthen the case for having a globalThis.Loader instead of wiring one together from globalThis.ModuleInstance. The loader would be doing a lot of lifting for module blocks and module fragments.
+
+[23:54:29.768] <littledan>
+I hadn't followed that discussion
+
+[23:56:03.465] <Kris Kowal>
+I’m at a bit of a loss for what the value type would be for module blocks and fragments.
+
+[23:57:35.317] <littledan>
+as a placeholder, we could refer to it as ModuleBlock for now
+
+[23:57:39.261] <littledan>
+we know what it has in it, right?
+
+[23:57:50.174] <littledan>
+each has a gensym, an import.meta, and a closed-over mini-map (of gensym -> ModuleBlock)
+
+[23:57:53.396] <littledan>
+is that right?
+
+[23:58:23.096] <Kris Kowal>
+It also has a referrer specifier.
+
+[23:58:35.649] <littledan>
+what is that? isn't that the gensym?
+
+[23:58:55.082] <Kris Kowal>
+No, it’s for resolving stringy imports.
+
+[23:59:06.548] <Kris Kowal>
+Presumably inherited from the surrounding module instance.
+
+[23:59:49.526] <Kris Kowal>
+It *doesn’t* have a StaticModuleRecord.
+
+
+2022-06-22
+[00:00:03.931] <littledan>
+oh, right
+
+[00:00:19.699] <littledan>
+wait I thought it did have a static module record?
+
+[00:00:50.584] <Kris Kowal>
+The mini-maps are interesting because they contain subgraphs, some of which are potentially cyclic.
+
+[00:01:02.089] <littledan>
+yes
+
+[00:01:30.658] <Kris Kowal>
+Thankfully you can arrive at a deterministic ordering of the subgraphs by sampling in order of appearance in the source.
+
+[00:02:02.113] <littledan>
+well, presumably we'd do this ordering with the same algorithm we use for normal cyclic graphs (depending on where you start with in the cycle)
+
+[00:03:22.202] <Kris Kowal>
+Yeah, maybe. There might be optimizations that are possible only if the entrypoint doesn’t figure. But that doesn’t surface to JavaScript regardless.
+
+[00:03:46.923] <littledan>
+well, it's readily observable, unfortunately
+
+[00:03:55.435] <Kris Kowal>
+As for StaticModuleRecord…
+
+[00:05:26.144] <Kris Kowal>
+StaticModuleRecords would hang off the nodes of the mini-graph, not off the ModuleBlock.
+
+[00:06:34.409] <littledan>
+huh, that's a way to represent it, I guess more normalized and less cyclic of a structure than I was imagining
+
+[00:06:39.525] <littledan>
+sgtm
+
+[00:07:23.006] <Kris Kowal>
+They don’t correspond to a document per se. Not something you could fetch.
+
+[00:07:37.583] <Kris Kowal>
+Except perhaps in a compiled form.
+
+[00:08:11.145] <Kris Kowal>
+One of the interesting things about lexical linkage is that the compiler can erase the names.
+
+[00:09:23.564] <littledan>
+BTW note that the mini-graph is actually something like a singly linked list of maps, following a scope chain, as you could have (and this is stupid code but still possible),
+```
+module foo { }
+module bar { }
+if (true) {
+  module foo { }
+  module baz { }
+  module bing { import foo; import bar; }
+}
+
+[00:10:09.433] <littledan>
+also line 6 could've been `eval("module bing { import foo; import bar; }")` -- this scope chain needs to be reified at runtime if there's a direct eval
+
+[00:11:34.832] <littledan>
+(I feel pretty strongly that you should be able to use module blocks/fragments in sloppy mode code)
+
+[00:11:37.387] <Kris Kowal>
+Are we in agreement that every time import(ModuleBlock), it’s getting fresh instances of the nodes of its minigraph?
+
+[00:12:03.591] <littledan>
+hmm, I imagined otherwise, that the gensym would be cached
+
+[00:12:18.207] <littledan>
+and the duplication would only happen across postMessage
+
+[00:12:56.358] <Kris Kowal>
+So import(ModuleBlock) would behave differently than e.g., shadowRealm.importValue(ModuleBlock)
+
+[00:13:30.663] <Kris Kowal>
+Versus, compartment.import(ModuleBlock), maybeAgentSomeday.import(ModuleBlock)
+
+[00:13:52.899] <littledan>
+> <@kriskowal:matrix.org> So import(ModuleBlock) would behave differently than e.g., shadowRealm.importValue(ModuleBlock)
+
+these both go to the host's module map
+
+[00:14:06.634] <littledan>
+I mean, for the "fetch" part
+
+[00:14:09.343] <Kris Kowal>
+Yeh, those both being local.
+
+[00:14:24.116] <littledan>
+> <@kriskowal:matrix.org> Versus, compartment.import(ModuleBlock), maybeAgentSomeday.import(ModuleBlock)
+
+I don't really know what these statements mean
+
+[00:14:42.374] <Kris Kowal>
+I suppose it’s here nor there for me.
+
+[00:15:13.848] <Kris Kowal>
+Just that if a module block has to be serialized and deserialized, you necessarily get a fresh batch of gensyms, so the invariants are different.
+
+[00:15:39.102] <littledan>
+oh yes I agree with that
+
+[00:15:58.310] <littledan>
+I mean at least this is what I was picturing
+
+[00:16:18.264] <Kris Kowal>
+I don’t like there being difference but it concede it’s a value judgement.
+
+[00:16:43.735] <Kris Kowal>
+And I think we agree it’s an orthogonal concern to compartments.
+
+[00:17:33.809] <Kris Kowal>
+That is, I’m convinced that module blocks and fragments proposals are orthogonal to compartments.
+
+[00:17:57.294] <Kris Kowal>
+And that I’ll want to carve a hole for `static module {}` which would be different.
+
+[00:18:03.022] <littledan>
+yeah, or put differently, I think we have ideas about how this should go that works out orthogonally
+
+[00:18:15.736] <Kris Kowal>
+Yes.
+
+[00:18:25.591] <littledan>
+I'd suggest that, as a hack, you could just make a method on a module block which "projects out" the static module record
+
+[00:18:28.154] <Kris Kowal>
+There are certainly ways that would cross the streams :-)
+
+[00:19:23.313] <Kris Kowal>
+That’s a good idea.
+
+[00:19:30.684] <littledan>
+(and I guess it's an error if that leaves you with a free reference to another module fragment)
+
+[00:20:22.048] <Kris Kowal>
+The StaticModuleRecord is opaque and doesn’t close over source, so the fact that the source is a compiled artifact of some kind is moot. That just raises questions about how it would be represented on the wire if it were transported.
+
+[00:20:58.252] <littledan>
+wouldn't source code typically work OK?
+
+[00:21:08.157] <Kris Kowal>
+I don’t think we have to worry about getting that far. I presume you’d get a ReferenceError before you had a handle on the ModuleBlock.
+
+[00:21:51.769] <Kris Kowal>
+It wouldn’t be source code, but object code (reconstructed source code).
+
+[00:21:52.619] <littledan>
+> <@kriskowal:matrix.org> I don’t think we have to worry about getting that far. I presume you’d get a ReferenceError before you had a handle on the ModuleBlock.
+
+hmm, I don't see why, here's an example:
+
+```
+module foo { }
+(module { import foo; }).project()
+
+[00:22:04.139] <littledan>
+the .project() method has to be responsible for throwing the error
+
+[00:22:06.441] <Kris Kowal>
+Let’s just say that’s spelled `get record()`
+
+[00:23:01.557] <Kris Kowal>
+I don’t see the error in the example.
+
+[00:23:15.216] <Kris Kowal>
+`import foo` is satisfied, no?
+
+[00:23:48.341] <littledan>
+well, would the static module record already have a mini-map?
+
+[00:23:53.460] <littledan>
+I thought you were saying it shouldn't
+
+[00:24:22.772] <littledan>
+I guess it probably should
+
+[00:24:26.165] <Kris Kowal>
+I think the mini-map is a product of compilation.
+
+[00:26:05.297] <Kris Kowal>
+And, provided we distinguish lexical imports from stringly named imports (which I take to be necessary for the proposal to work, much less entangle itself with compartment concerns), then a module block can throw a ReferenceError if it contains an unmet lexical import.
+
+[00:26:40.275] <littledan>
+hmm, I thought we'd make the lexical errors be early
+
+[00:26:54.735] <Kris Kowal>
+I think we’re agreeing.
+
+[00:27:40.693] <Kris Kowal>
+Oh, you mean even earlier. Yes, that’s possible and good.
+
+[00:27:55.055] <Kris Kowal>
+Like, compiling the surrounding module would fail.
+
+[00:28:02.426] <littledan>
+exactly
+
+[00:28:24.900] <Kris Kowal>
+Yeah, that follows.
+
+[00:28:57.950] <Kris Kowal>
+And if you succeed, the compiled module contains the skeleton of all possible module block graphs, out of which you could project a record for each on demand.
+
+[00:29:36.390] <littledan>
+> <@kriskowal:matrix.org> And if you succeed, the compiled module contains the skeleton of all possible module block graphs, out of which you could project a record for each on demand.
+
+Hmm, I don't understand this
+
+[00:29:37.852] <Kris Kowal>
+And the records could be reconstituted to source strings, flattening just the nodes that get mentioned.
+
+[00:29:44.852] <littledan>
+so, I'm kinda leaning towards, StaticModuleRecord *does* have the minimap
+
+[00:29:53.584] <littledan>
+is that too weird?
+
+[00:30:31.157] <littledan>
+so this goes back to, a ModuleBlock is a StaticModuleRecord + a referrer base + an import.meta object + a gensym that allows it to be used as a key in a minimap
+
+[00:31:06.796] <littledan>
+and each StaticModuleRecord has a minimap which maps gensym -> ModuleBlock
+
+[00:31:17.618] <littledan>
+this is the "more circular, less normalized" option I was mentioning above
+
+[00:32:14.249] <guybedford>
+if I might jump in, that framing feels to me like a much simpler model for fragments, in that the rest of the loader pipeline can work as it does already
+
+effectively these are hard compilation-time resolution linkage. something like `[[HardResolutions]] = [SourceTextA, SourceTextB]` they can simply even be an ordered list actually
+
+[00:32:46.395] <Kris Kowal>
+Yeah, I agree.
+
+[00:33:03.647] <littledan>
+(guybedford (Guy Bedford): Are you saying you like the design?)
+
+[00:33:24.067] <guybedford>
+yes I like the approach, although would have some technical clarifications further
+
+[00:33:59.733] <Kris Kowal>
+I think what this means is that a source text has a corresponding StaticModuleRecord, which can be partitioned into smaller StaticModuleRecords, one per module block.
+
+[00:34:33.864] <guybedford>
+I'm suggesting the internal ecma-262 object that backs this simply has a list field
+
+[00:35:10.425] <guybedford>
+that points to other similar objects
+
+[00:35:16.629] <littledan>
+oh, are you suggesting that the internal datastructure simply be circular instead of indirecting through gensyms and a map?
+
+[00:35:22.335] <guybedford>
+yes
+
+[00:35:32.895] <littledan>
+oh that makes sense
+
+[00:35:56.212] <littledan>
+I agree that that would be valid
+
+[00:36:32.195] <littledan>
+I think full implementations would still need to maintain some maps around in case of eval, though, unfortunately
+
+[00:36:58.784] <littledan>
+but yes, the fact that this representation is possible makes the design feel clean
+
+[00:37:18.304] <guybedford>
+> <@littledan:matrix.org> I think full implementations would still need to maintain some maps around in case of eval, though, unfortunately
+
+would be interested to dig in further at some point, but won't sidetrack further!
+
+[00:37:49.209] <littledan>
+Kris Kowal: guybedford , you two have been very helpful here; thank you so much for this discussion
+
+[00:38:05.235] <littledan>
+I really didn't know where to go next with module blocks/fragments, but this made it very clear
+
+[00:38:52.157] <Kris Kowal>
+Agreed and thanks for helping me understand the differences.
+
+[00:39:19.862] <littledan>
+with module blocks and fragments so thoroughly unified (I initially suggested the two names so that they wouldn't be conflated, back when the concepts were a bit different), do you think we should use a different name? Like, "inner modules", where there are both named inner modules/inner module declarations and anonymous inner modules?
+
+[00:39:48.750] <littledan>
+also presumably a module block expression should be able to provide a name for purely local use, as functions and classes do
+
+[00:40:42.972] <Kris Kowal>
+I’m still pondering implications myself.
+
+[00:41:27.592] <Kris Kowal>
+I think static module block might evaporate given `(module {}).record` being a thing.
+
+[00:41:39.205] <guybedford>
+Definitely +1 to unifying naming and structures, and extending optional naming to module blocks, although hopefully specifications can stay separate?
+
+[00:41:45.389] <Kris Kowal>
+Especially given that would project the relevant subgraph.
+
+[00:42:49.576] <littledan>
+> <@guybedford:matrix.org> Definitely +1 to unifying naming and structures, and extending optional naming to module blocks, although hopefully specifications can stay separate?
+
+I think the first step would be to developing the module fragments spec text, and then a strict subset which is just the anonymous cases (for module blocks) can be sorted out
+
+[00:43:12.913] <Kris Kowal>
+I value the holistic view of blocks being a degenerate case of fragments and don’t particularly care about the layering. If it helps deliver incrementally, I’d say whatever works.
+
+[00:43:42.529] <littledan>
+they didn't used to be degenerate! they used to be based on the same concept of inserting in a certain class of specifiers into the module map!
+
+[00:43:53.096] <littledan>
+but yes that's what they are now, degenerates :(
+
+[00:44:06.605] <Kris Kowal>
+This is why mathematicians can’t have friends.
+
+[00:44:53.975] <Kris Kowal>
+To be clear, this is also why systems programmers can’t be allowed near children.
+
+[00:46:08.497] <Kris Kowal>
+But perhaps that’s hyperbole.
+
+[00:47:18.639] <littledan>
+have a good evening everyone
+
+[03:04:47.048] <Kris Kowal>
+For those who arrive here and find a vast scroll backlog, littledan had a long conversation where we concluded that module blocks and module fragments could be framed in a way that makes them orthogonal to compartments, such that the order in which the proposals land isn’t coupled.
+
+We concluded that importing a module block or fragment would not involve the loader hooks and would not introduce any module specifiers to the module graph.
+
+This presumes that module blocks are a special case of module fragments and that fragments are named lexically. So, `import x` rather than `import 'x'`. The latter is the purview of the loader hooks. The former is the purview of a lexical binding to `module x {}`. Module blocks have a corresponding static module record, which itself consists of its own module block and its transitive lexically imported module blocks, but also capture the module referrer specifier and import meta.
+
+There remain some free variables in the idea, but that I believe summarizes the consensus we arrived at.
+
+[03:31:56.296] <Kris Kowal>
+Oh, and I think that the proposals are coherent. Module blocks, including module fragments, would at least satisfy the shape { record, importMeta } so it could be used as a module descriptor in a Compartment loadHook. (I am assuming “record” gets renamed before the proposal’s ink dries, but whatever the names, they’d be the same.)
+
+[18:54:01.221] <shu>
+hmm, where should we publish the call notes?
+
+[19:16:10.164] <Kris Kowal>
+I think it’s sufficient to have a rolling agenda document attached to the calendar for discovery purposes. Could link the notes from there. The notes are detailed enough that probably to have separate meeting notes docs for each session.
+
+[19:16:25.032] <Kris Kowal>
+Similarly, the SES meeting links recordings to the rolling agenda document.
+
+[19:16:58.683] <littledan>
+I think it ends up being more accessible if notes are published in a markdown file somewhere, as Shu has been doing in some other meetings that he runs
+
+[19:17:22.401] <littledan>
+we can share the permission to read the notes more widely than the permission to edit old minutes
+
+[20:19:22.340] <shu>
+i don't want to use just the document because it's world-editable for notetaking
+
+[20:19:39.589] <shu>
+yeah, what dan said
+
+
+2022-06-27
+[14:40:18.182] <Kris Kowal>
+Caridy and I had a conversation about paring down the compartments/loader proposal to avoid having to specify any maps at all, to avoid mentioning referrer specifiers at all, to further slim its profile against the wind.
+
+[14:40:55.905] <Kris Kowal>
+The thought experiment is to return to the proposal Guy and Luca made at plenary and ask more questions.
+
+[14:41:20.515] <Kris Kowal>
+Suppose new ModuleSource(source) and new ModuleInstance(source, importHook, importMeta?)
+
+[14:41:42.859] <Kris Kowal>
+Such that source.bindings reflects imports/exports and instance.source refers to the original source.
+
+[14:44:18.057] <Kris Kowal>
+Suppose also that import reflection gives us the means to obtain either of these through syntax. Recursively, that would mean that ModuleInstances and ModuleSources could be drawn out of ModuleInstance hooks.
+
+[14:45:08.029] <Kris Kowal>
+Also, supposing that importHook’s signature is importHook(importSpecifier, moduleInstance), such that there is no referrer, but the importHook can associate instances with referrers and do whatever it must internally.
+
+[14:45:29.986] <Kris Kowal>
+Caridy also proposes that we use dynamic import in the same way as blocks.
+
+[14:45:44.703] <Kris Kowal>
+Which is to say, in this thought experiment, ModuleInstance corresponds to module {}
+
+[14:46:56.040] <Kris Kowal>
+With that in mind, it’s sufficient to have a module instance to get the underlying unhooked Module Source, like (module {}).source, but Caridy suggests that would potentially mean the creation of throw-away module instances as in new ModuleInstance((module {}.source), importHook, importMeta)
+
+[14:47:13.932] <Kris Kowal>
+So we go on to suggest (static module {}) instanceof ModuleSource, bypassing that step
+
+[14:47:47.432] <Kris Kowal>
+That suggests that there be import syntax that gives us both of those options.
+
+[14:48:55.784] <Kris Kowal>
+One thing I had not considered until this moment is that importHook would not be sufficient in order to support the ModuleSource import case.
+
+[14:50:36.628] <Kris Kowal>
+But importHook is sufficient for deferred execution. For the deferred execution case, you’re importing a fully linked ModuleInstance that inherits the surrounding ModuleInstance’s importHook. You would then have the option of using it as a handle in a more elaborate import graph or just import(moduleInstance) at whatever time you deem appropriate to experience jank.
+
+[14:51:22.026] <Kris Kowal>
+In any case, I sketched this, borrowing as much as possible from the Compartments proposal https://gist.github.com/kriskowal/288d38e62e55e09685bf62c3a3c25565
+
+[14:52:23.707] <Kris Kowal>
+And note that it varies from Guy and Luca’s proposal in only one meaningful way: there’s no link method. Linking is a side-effect of kicking off the module system with a dynamic import of some leaf instance, which draws in its transitive dependencies.
+
+[14:52:51.229] <Kris Kowal>
+So the difference is that the importHook gets used for both static and dynamic import.
+
+[14:53:24.926] <Kris Kowal>
+I need to think more about the ramifications, but you’re all welcome to join me in the thought experiment.
+
+[15:15:32.085] <Kris Kowal>
+One question ljharb asked on Github was whether it is ever desirable for dynamic import to provide different values for the same specifier (un-idem-potent?), or results inconsistent with `import * as name`. It would be surprising, which is undesirable. I’m not sure whether it’s always undesirable. In the context of this thought experiment, it would be possible to enforce idempotence on dynamic import and consistency with static import by having a locale memo as part of the ModuleInstance state. That comes at a cost we might prefer not to bear, especially if it is adequate to suggest that the responsibility to maintain this invariant be deferred to user code.
+
+[15:17:08.994] <Kris Kowal>
+Maintaining import consistency at any granularity broader than module instance might be futile though. Since compartments as specified do and must allow inter-compartment linkage, it is possible in the degenerate case for user code to arrange a single compartment for every module instance and do whatever they want.
+
+[15:17:21.278] <ljharb>
+to be clear, my default assumption is that it should be an unbreakable axiom modulo thenable modules, that static and dynamic imports are the same. I asked when it’d be desirable to figure out if that axiom should hold
+
+[15:18:27.570] <Kris Kowal>
+Do you mean in the scope of an instance, cohort of instances, or realm?
+
+[15:19:51.618] <Kris Kowal>
+> <@ljharb:matrix.org> to be clear, my default assumption is that it should be an unbreakable axiom modulo thenable modules, that static and dynamic imports are the same. I asked when it’d be desirable to figure out if that axiom should hold
+
+That’s also my default assumption. I can think of no use for inconsistency in the scope of an instance.
+
+[15:23:32.096] <Kris Kowal>
+This thought experiment would allow for inconsistency, and although inconsistency is not a desired effect, it does allow us to decouple the module loader from the realm’s module map, since it becomes the responsibility of the module instance hooks to maintain consistency.
+
+[15:24:50.627] <Kris Kowal>
+The compartments proposal as written today would require module maps to be factored out of Realm so each Compartment can have its own maps. We’re anticipating that will meet resistance, but I don’t know for sure.
+
+[15:28:08.700] <Kris Kowal>
+nicolo-ribaudo can correct me if I’m wrong, but I believe that module blocks and fragments as littledan has described them to me, would enforce consistency in the same realm by incorporating every module instance into the realm’s module map, using either a gensym or the module instance’s identity as an (ephemeral?) key. That would not allow for inconsistency. But, round-tripping a module instance through an intermediate realm would.
+
+[15:29:26.130] <Kris Kowal>
+But I think the inconsistency would be limited to fragments themselves. Stringly-named dependencies would remain consistent.
+
+[15:30:03.982] <Kris Kowal>
+I for one see no reason to expect consistency of fragment identity under any circumstances, but that is a separate matter.
+
+[15:34:24.715] <Kris Kowal>
+Compartments as proposed do attempt to maintain consistency by having per-compartment maps and consistent-linkage to other compartments. I should try harder to come up with a consistency attack. I’m not sure a meaningful one exists.
+
+[15:35:29.094] <ljharb>
+> <@kriskowal:matrix.org> Do you mean in the scope of an instance, cohort of instances, or realm?
+
+i mean in a realm, but I’m not paged in on all the new terminology here
+
+[16:10:00.278] <nicolo-ribaudo>
+I need some time to digest all of this, but I like this direction.
+For module blocks, having "module instances" and "module sources" easily explains why/how passing a module to a different realm (and back) looses the `import()` caching: you now have a new module, just with the same source (like having two identical files on the file system but in two different locations)
+
+[16:17:41.745] <nicolo-ribaudo>
+The "import axioms" I think we shuold guarantee are (modulo `export function then`):
+
+- `await import("x")` and `import * as _ from "x"` in the same module must always evaluate to the same object
+- `await import(fragment)` and `import * as _ from fragment` in the same realm (compartment?) must always evaluate to the same object
+
+And, with your proposed ModuleInstance/ModuleSource,
+
+- `await import(fragment)` and `await import(new ModuleInstance(fragment.source))` must re-evaluate the module two times
+
+The only thing I'm not sure about is if in module blocks the evaluation context should depend on where `import()` is called or where the module is defined. Given `realm` the `globalThis` of an `iframe`, I don't know if `await import(fragment)` and `await realm.Function("s", "import(s)")(fragment)` should return the same object (because they are importing the same ModuleInstance) or if they should evaluate the module twice (because they are in two different realms).
+For string-based imports they would evaluate the module twice, but with this ModuleSource/ModuleInstance thing maye they should return the same object.
+
+[16:35:44.316] <nicolo-ribaudo>
+Round-tripping to a worker would be similar to doing `new ModuleInstance(fragment.source)`, and that can explain why you get two different modules.
+
+[17:02:39.749] <Kris Kowal>
+I think that’s at least coherent, given that `ModuleInstance` would not have a referrer internal slot in this imagining.
+
+[17:17:14.827] <littledan>
+> <@ljharb:matrix.org> to be clear, my default assumption is that it should be an unbreakable axiom modulo thenable modules, that static and dynamic imports are the same. I asked when it’d be desirable to figure out if that axiom should hold
+
+I'm not a big fan of the "unbreakable axiom" framing but I definitely think that we should have a very good reason for mismatches, and cloning the module is a pretty huge mismatch to explain
+
+[17:17:54.865] <littledan>
+OTOH it's common for transport to be not 100% perfect and in particular clone things
+
+[17:19:12.478] <littledan>
+> <@nicolo-ribaudo:matrix.org> Round-tripping to a worker would be similar to doing `new ModuleInstance(fragment.source)`, and that can explain why you get two different modules.
+
+Well, almost. I think round-tripping would preserve the referrer base (and hosts would probably ensure that that tracks through import.meta)
+
+[17:20:26.157] <Kris Kowal>
+One of Caridy’s premises is that ModuleInstance would _not_ capture the referrer base. If it does, that should be a constructor argument.
+
+[17:20:34.982] <littledan>
+(sorry I posted those comments before I read all of Kris's first comment that explains that)
+
+[17:20:52.028] <Kris Kowal>
+And for that to work end to end, probably useful to surface `import.referrer`
+
+[17:21:23.077] <Kris Kowal>
+Or really lean in on `import.referer` because chaos reigns.
+
+[17:21:31.362] <littledan>
+hmm, it'd be unfortunate to have a JS-exposed duplicate of something derivable from import.meta.url, but at the same time that is funny because of layering
+
+[17:21:54.547] <nicolo-ribaudo>
+Q: what is the referrer?
+
+[17:22:25.028] <littledan>
+nicolo-ribaudo: The base for module specifier resolution
+
+[17:22:27.362] <Kris Kowal>
+So, Caridy’s goal is to not enshrine an answer to that question. But, it exists in the shadows regardless.
+
+[17:40:28.701] <Kris Kowal>
+The terminology I’m favoring in the compartments proposal is “import specifier” for strings that appear in source and “full specifier” or “referrer specifier” for strings that are keys in the module memo.
+
+[17:41:14.979] <Kris Kowal>
+And for those terms to be fully orthogonal to the names “relative specifier” and “absolute specifier” which are specific to CommonJS.
+
+[20:28:43.012] <shu>
+okay, so, for lack of a better place to post notes, i'm thinking i'll just put them in the incubator-agendas repo
+
+[20:28:47.997] <shu>
+any objections?
+
+
+2022-06-28
+[09:49:28.847] <Surma>
+Is there a loader call today?
+
+[09:56:23.983] <Surma>
+nvm, found the notes doc and it says next call is Jul 6 :)
+
+[09:56:44.131] <Surma>
+Apologies for missing the first call. I must have forgotten to subscribe to the issue
+
+[11:11:06.250] <Surma>
+Kris Kowal: Thanks for making the slides very consumable by themselves. Enjoyed reading them.
+
+[11:14:32.997] <Surma>
+One thing that is currently not quite clear after the slides: Was there tension for module blocks capturing `import.meta.url` of the module they are syntactically embedded in? I believe that’s crucial for module blocks to be successful.
+
+[11:29:52.675] <nicolo-ribaudo>
+With the long messages above we concluded that the tension is solvable, by separating the concept of "module source" (equivalent to the actual contents of an ESM file) and "module instance" (which has the runtime metadata such as import.meta)
+
+[11:30:46.543] <nicolo-ribaudo>
+Module blocks would be the second
+
+[11:38:29.013] <Surma>
+I think that makes sense, ty
+
+[14:36:59.796] <littledan>
+Wait, I think there are three things, the "source", the "instance" (which includes imports) and then this third thing which module blocks and fragments are, where their imports aren't bound but where they do have an import.meta.url
+
+[15:05:07.115] <Kris Kowal>
+I assume module blocks and fragments can be used on hosts that do not provide import.meta.url. Do you mean a referrer internal slot?
+
+[15:05:54.699] <Kris Kowal>
+I think quite a bit hinges on this referrer property, where and whether it exists.
+
+[15:07:52.803] <Kris Kowal>
+There is certainly a formulation of module loaders where module instances do not capturer their referrer but are still suitable for bundlers, import mappers, hot module replacement, &c.
+
+[15:08:45.316] <Kris Kowal>
+Though retaining the referrer wouldn’t break those motivating cases and would probably help more than hurt.
+
+[15:37:37.905] <Surma>
+The use-case that drives this is the following: It’s quite common (on the web) to refer to assets using the “new URL” pattern, i.e. `const imgURL = new URL("./hero-image.png", import.meta.url)`. This ensures that the path “./hero-image.png” is resolved relative to the module. I want to make sure that this continues to work, even if the modules is postMessage()’d to another realm, which means the module block needs to have the same `import.meta.url` as the module it is syntactically embedded in.
+
+[15:38:21.419] <littledan>
+> <@kriskowal:matrix.org> I assume module blocks and fragments can be used on hosts that do not provide import.meta.url. Do you mean a referrer internal slot?
+
+Yes, that was just shorthand/an intuitive way of describing it
+
+[17:03:43.147] <Kris Kowal>
+> <@surma:matrix.org> The use-case that drives this is the following: It’s quite common (on the web) to refer to assets using the “new URL” pattern, i.e. `const imgURL = new URL("./hero-image.png", import.meta.url)`. This ensures that the path “./hero-image.png” is resolved relative to the module. I want to make sure that this continues to work, even if the modules is postMessage()’d to another realm, which means the module block needs to have the same `import.meta.url` as the module it is syntactically embedded in.
+
+Agreed. In perhaps an excessively pedantic stance, I suggest that is a side-effect of carrying import.meta, which may or may not include url depending on the host. Whereas, a referrer is the key in any module related maps regardless of whether it’s a URL. In XS or in a bundle, there would not be a meaningful URL.
+
+[17:04:39.720] <Kris Kowal>
+But yes, in the not-so-special case of web sending to web, the URL and referrer should be the same and carried with a module block to a web worker.
+
+[23:38:59.977] <shu>
+https://github.com/tc39/incubator-agendas/blob/main/module-harmony-notes/2022-06-21.md
+
+
+2022-06-29
+[22:02:52.190] <Kris Kowal>
+nicolo-ribaudo: can you confirm a suspicion for me? Am I right that 262 does not specify a module map at all? All module map behavior is deferred to host hooks?
+
+[22:03:28.478] <Kris Kowal>
+Follow-up, where does the web anchor its module map? Realm, Agent, Agent Cluster?
+
+[22:06:16.531] <nicolo-ribaudo>
+> <@kriskowal:matrix.org> nicolo-ribaudo: can you confirm a suspicion for me? Am I right that 262 does not specify a module map at all? All module map behavior is deferred to host hooks?
+
+Yes, you are right 
+
+[22:06:29.927] <Kris Kowal>
+I’ve been talking to Caridy Patiño about carving the leanest subset possible out of the compartments proposal. One of the motivating reasons is that we are less likely to encounter friction with hosts if we’re not the first proposal to introduce a distinction between import specifier and referrer specifier (where there’s currently just module specifier and that _means_ import specifier), and not confine hosts to implement module maps in any particular way.
+
+[22:06:54.154] <nicolo-ribaudo>
+> <@kriskowal:matrix.org> Follow-up, where does the web anchor its module map? Realm, Agent, Agent Cluster?
+
+I don't know yet, I might have an answer next week because I still need to finish reading that part of the spec 😬 unless you find it earlier 
+
+[22:07:10.937] <Kris Kowal>
+Thanks. I would be delighted to benefit from your exploration!
+
+[22:07:46.343] <Kris Kowal>
+Toward that end, trying to glean as much as I can from the spec text you landed in blocks.
+
+[22:08:33.621] <Kris Kowal>
+In any case, I think I’m getting closer to isolating the major axes of design tension so we can have a productive conversation at the call next Wednesday.
+
+[22:09:25.368] <nicolo-ribaudo>
+Awesome! I also still have to fix some other things in module blocks, since my changes were in the good direction but I'm not satisfied yet 
+
+[22:09:42.402] <nicolo-ribaudo>
+And that involves learning more about how html handles modules 
+
+[22:09:48.456] <Kris Kowal>
+One of those axes is whether to reify ModuleInstance vs ModuleLoader (by whatever names). ModuleSource (by whatever name) exists in either version.
+
+[22:14:26.802] <Kris Kowal>
+Along that axes, the dominant design tensions appear to be:
+1. With ModuleInstance, some responsibility passes to the host hooks to maintain idempotence, whereas ModuleLoader can encourage but not enforce idempotence. There’s no viable proposal that fully enforces that invariant, as that would be antithetical to some of the motivating cases.
+2. With ModuleLoader (by whatever name), carry a virtualized module map. That does not need to be an imposition on the current host-defined module map, and it should be *possible* to virtualize the web.
+
+[22:15:07.183] <Kris Kowal>
+It _might_ be possible to sweep _referrer_ under the rug, but I doubt it.
+
+[22:15:28.354] <nicolo-ribaudo>
+So actually, I would prefer to move as much as possible from host hooks to 262
+
+[22:15:46.328] <nicolo-ribaudo>
+And my recent updates to the module blocks proposal go in that direction 
+
+[22:15:56.383] <Kris Kowal>
+That is, there might be a way for user virtualized hosts to have everything they need just using ModuleInstances and using either expandos or WeakMap to associate them with their referrers.
+
+[22:16:44.289] <Kris Kowal>
+Well, that’s neat. If hosts are on-board with that, then that takes some tension away from the design.
+
+[22:18:43.015] <Kris Kowal>
+I will look to see how you are consolidating host hooks into 262. If that’s the direction, then my intuition that module loaders are a thing that can be factored out of some other per-realm behavior, might not be entirely wrong.
+
+[22:19:00.476] <Kris Kowal>
+Are you going so far as to pull module maps into the spec?
+
+    [thread: 1 message, see threads/2022-06-29-01.txt]
+
+[22:26:44.647] <Kris Kowal>
+So, assuming, `new ModuleInstance(source: ModuleSource, referrer: string, options: {loadHook, importHook, importMeta})`, `ImportHook(specifier, referrer) => Promise<ModuleInstance>`, I think there’s a proposal that is equally capable of satisfying the motivating cases of `Compartments`, probably more satisfying for hot-module-replacement and WASM, and possibly corresponds more closely to your work on module blocks.
+
+
+2022-06-30
+    [1 new message in thread from 2022-06-29, see threads/2022-06-29-01.txt]
+
+[11:15:12.801] <nicolo-ribaudo>
+Is it correct that a realm can contain multiple compartments, and a compartment is "owned" by a sigle realm?
+
+[11:42:49.049] <yulia>
+I would need to see in detail what gets moved, but i think moving things to host hooks may be the appropriate approach here
+
+[11:44:24.878] <yulia>
+For the july 6 meeting -- can folks think about what their goals are with the module loader api? What capabilities do you want to enable? I will be touching on that, so that we can have a picture as to what problems we are looking to solve.
+
+[15:08:35.598] <Kris Kowal>
+yuliaMotivating use cases that I know of so far are: bundlers and bundle runtimes, import map generators, import map emulators, hot module replacement for fast reload during development, test and benchmark watchers, and of course sub-realm sandboxing to mitigate supply chain attacks. These are what I’ve captured so far on the proposal [readme](https://github.com/tc39/proposal-compartments/#motivation) and I’m very interested in hearing about other cases.
+
+[15:49:42.494] <yulia>
+Thats also very useful! maybe folks can also think about the motivating cases. What I was thinking of was -- what are peoples goals. For example: Is ergonomics a goal? Is high level configuration a goal? Is support for bundlers a goal etc
+
+[22:58:20.534] <Kris Kowal>
+At least one design tension stretches over the ergonomics vs web manifesto atomicity dimension! I’m interested to hear which way people lean.
+
+[22:59:08.056] <Kris Kowal>
+I’ll socialize your request for the folks I know don’t hang out here.
+

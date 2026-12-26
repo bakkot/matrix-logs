@@ -1,0 +1,216 @@
+2025-06-05
+[07:01:40.537] <Rob Palmer>
+In the current sourcemap spec, for the specific case of an inline sourcemap (embedded in the executable JS via Base64 for example), is there a way to reference the current file without knowing its name? 
+
+[07:02:09.196] <Rob Palmer>
+Specifically I wonder if "file" or "sources" can use the value "."
+
+[07:07:00.183] <Nic>
+No. The meaning of the "file" field is currently left up to whoever is using the source map.
+ 
+If I were to implement it "." wouldn't work, because I would resolve it as `new URL(".", generatedFile)` which would strip the last segment from the generated file URL. However, `new URL("", generatedFile)` returns generatedFile, so maybe "" works. But it's unspecified.
+
+[07:08:29.931] <Nic>
+For sources that might actually work, because we define URL resolution for them
+
+[07:08:51.975] <Rob Palmer>
+The spec seems to indicate URLs are permitted for both fields. 
+
+[07:09:07.038] <Rob Palmer>
+Ah
+
+[07:09:10.545] <Rob Palmer>
+You are right
+
+[07:10:12.045] <Rob Palmer>
+Do you think we could enhance the spec to formalise the empty string as a self-reference? 
+
+[07:10:31.548] <Rob Palmer>
+(at least for the case of an inline sourcemap) 
+
+[07:12:06.049] <Nic>
+I need to double check for the current spec for sources actually implies that "" works, and if it does we can just add a note
+
+[07:12:29.623] <Rob Palmer>
+That would be excellent! 
+
+[07:12:36.273] <Nic>
+For file, it might be more difficult because I fear that the reason it's currently unspecified is that we don't know how tools use it, or worse that they disagree
+
+[07:15:47.973] <Rob Palmer>
+If it is not possible to enhance/strengthen "file", my next question will be: what is the smallest change we can make to the spec to permit the inline use-case to reference itself for both field? (with some kind of constant rather than needing to vary based on knowledge of the filename) 
+
+[07:17:30.975] <Rob Palmer>
+The specific use-case is type-stripping runtimes that execute *.ts files directly, but need to provide an inline comment to inform debuggers that there has been no change of filename, to appease the debugger. 
+
+[07:18:44.680] <Rob Palmer>
+Whilst this can be achieved by injecting the filename, this is wasteful and turns what could be an easily understandable constant into a mysterious ever-changing Base64 that varies from file to file.
+
+
+2025-06-06
+[10:16:51.928] <Chengzhong Wu>
+Any plans to update https://sourcemaps.info/spec.html to link to https://tc39.es/ecma426/?
+
+[11:37:46.333] <jkup>
+I made a PR https://github.com/bugsnag/sourcemaps.info/pull/6
+
+[11:37:58.592] <jkup>
+Repo looks quite old, I'll give it a few weeks and then maybe try to find the owner on socials?
+
+
+2025-06-11
+[08:30:56.677] <Shumaf Lovpache>
+Hi everyone. My team recently discovered an interesting technique used by React Server components.
+
+The React Server components machinery (in particular [react-client](https://github.com/facebook/react/tree/main/packages/react-client)) creates fake scripts with the same source map as a real user code to preserve source mapped traces in the browser. It allows recreating the top stack frame of the server code on the client preserving mapping to the original source code.
+
+Consider an example ([github repo](https://github.com/Soarex16/next-15-server-components-reproduction-app)):
+
+```js
+export default function Home() {
+  console.log('Home');
+  return <div>
+    <main>
+      <h1>Header</h1>
+      Some text
+    </main>
+    <footer>Footer</footer>
+  </div>;
+}
+```
+
+If you open this example in a browser, it will print to console the following message (first picture)
+And clicking to “page.tsx:3” points to the original source (second picture).
+
+From the user perspective, it’s a really neat feature, but unfortunately, this technique confuses js debuggers ([issue on GH](https://github.com/vercel/next.js/issues/77733)). This happens because debuggers think that this piece of code was bundled in different places multiple times.
+
+So when the user put a breakpoint, the debugger put breakpoints in all these fake scripts causing redundant breaks.
+
+Here is an example of one of the scripts:
+
+```js
+/* This module was rendered by a Server Component. Turn on Source Maps to see the server source. */
+
+({"Home":_=>
+
+        _()})
+
+//# sourceURL=rsc://React/Server/webpack-internal:///(rsc)/./app/page.tsx?0
+
+//# sourceMappingURL=http://localhost:3000/__nextjs_source-map?filename=webpack-internal%3A%2F%2F%2F%28rsc%29%2F.%2Fapp%2Fpage.tsx
+```
+
+We have several options for solving this problem, and all of them require coordination between debuggers and frameworks. Since it affects all major debuggers – Chrome DevTools, WebStorm, VS Code, I’m asking for your feedback as a starting point for discussion with the community.  
+Here they are:
+
+* Use some heuristics (like matching file structure, comments, etc.) to detect fake scripts that don't need breakpoints. This approach is unreliable and can easily break if React changes scripts structure in the future.  
+* Use some comment similar to \# sourceMappingURL to indicate that this file should be skipped by the debugger  
+* For fake scripts generate source maps with some extra field (like ignoreList but for generated code):
+
+```json
+{
+  "version" : 3,
+  "file": "out.js",
+  "ignored": true,
+  rest of the source map ...
+}
+```
+
+[08:49:36.490] <Simon Zünd>
+Not sure I fully follow, why are the fake scripts needed? Is it because due to the server rendering no JS would actually run on the browser-side?
+
+[08:56:20.304] <Holger Benl>
+If I understand correctly, these fake scripts are indeed for the code that runs on the server and it creates problems because the same code can run on both the server (when the component is first rendered) and the client (when the component is rendered after an update), in that case you have a real and a fake script, both pointing to the same original code.
+
+[08:57:48.622] <Simon Zünd>
+I don't even understand how the server console.log is injected into the client (from the screenshot)
+
+[09:04:42.799] <Shumaf Lovpache>
+Yes, thats because some `console.log` was actually executed on the server and in the browser we don't have the same code that rendered the page, so we need to construct a fake script with matching lines
+
+[09:08:22.496] <Simon Zünd>
+Yeah, with `console.error` and source maps disabled i can kinda understand whats happening
+
+[09:09:19.499] <Shumaf Lovpache>
+The answer is [ReactFlightClient](https://github.com/facebook/react/blob/ef4bc8b4f91023afac437be9179beef350b32db3/packages/react-client/src/ReactFlightClient.js#L2565). As I understood, ReactFlightClient [reads events from response stream](https://github.com/facebook/react/blob/main/packages/react-client/src/ReactFlightClient.js#L3121C10-L3121C30) and replays them on the client
+
+[09:12:13.496] <Simon Zünd>
+So it receives an event that `console.log` happened on the server. It creates a  fake temporary script with that console.log and slaps a source map onto that that looks like the original `page.tsx`
+
+[09:12:22.224] <Simon Zünd>
+is that a somewhat accurate summary?
+
+[09:12:44.458] <Shumaf Lovpache>
+Yes, precisely :)
+
+[09:15:14.741] <Simon Zünd>
+The only thing i can think of (in Chrome DevTools), is to explicitly ignore-list the temporary scripts if they follow some naming pattern.
+
+[09:16:52.586] <Simon Zünd>
+Yeah, the breakpoint behavior on Chroem DevTools for this is atrocious
+
+[09:17:25.650] <Shumaf Lovpache>
+Nice point, it's much easier to agree on some naming convention and use debugger capabilities
+
+[09:17:30.697] <Simon Zünd>
+if you put one on the `console.log`, the "breakpoint moving" logic kicks in and will insert new breakpoints. So even though you "continue", it ends up as a stepping
+
+[09:25:19.415] <Simon Zünd>
+Whats the reason for the odd temporary script formatting? Is it to preserve line numbers in `Error.stack` which doesn't go through source maps?
+
+[10:10:18.810] <Shumaf Lovpache>
+What do you mean by 'odd temporary script formatting'?
+
+[10:37:47.794] <Simon Zünd>
+The temporary script has different numbers of newlines and the `_()` call is usually indented a lot
+
+[14:34:48.207] <Shumaf Lovpache>
+Oh, yes it's needed to preserve line mapping
+
+[16:04:04.547] <Nic>
+@room Meeting time!
+
+[16:08:18.319] <Luca Forstner>
+I lost the link to the TG4 meeting because my membership was tied to my work email. Big 🙏 if somebody can dm me the link.
+
+
+2025-06-12
+[16:44:34.743] <Holger Benl>
+FYI: I've added build scripts to [the examples I've shown yesterday](https://github.com/hbenl/tc39-scope-mapping-examples) so you can see how the sourcemaps are generated.
+
+
+2025-06-26
+[15:12:16.280] <Nic>
+Scopes meeting in 45 minutes!
+
+[16:09:52.132] <Nic>
+https://tc39.es/proposal-error-stacks/
+
+    [thread: 2 messages, see threads/2025-06-26-01.txt]
+
+
+2025-06-30
+[00:18:54.870] <Justin Ridgewell>
+I updated all my source map libraries and don’t seem to have caused a global outage this time.
+
+[00:19:29.779] <Justin Ridgewell>
+Now that the switch to monorepo is done, I’ll start working on the updated Scopes implementation next week.
+
+[09:37:21.512] <Simon Zünd>
+Nic: As discussed in the last meeting, I updated the "Scopes" spec draft to mark changed text with `<ins>` outside the newly added "Scopes" section: https://tc39.es/ecma426/pr/196
+
+[09:37:54.114] <Nic>
+Awesome, I'll review on Wednesday 
+
+[09:48:44.599] <Nic>
+> FAIL packages/babel-standalone/test/babel.js
+@babel/standalone > (beforeAll)
+>    Error: Could not dynamically require "@jridgewell/sourcemap-codec". Please configure the dynamicRequireTargets or/and ignoreDynamicRequires option of @rollup/plugin-commonjs appropriately for this require call to work.
+
+😛
+
+[16:19:04.453] <Justin Ridgewell>
+[1 issue report](https://github.com/jridgewell/sourcemaps/issues/31) with 10 comments is a pretty minor outage compared to last time:
+1. https://github.com/jridgewell/gen-mapping/issues?q=is%3Aissue%20state%3Aclosed%20date%3A%3C%3D2024-12-10
+2. https://github.com/jridgewell/gen-mapping/issues?q=is%3Aissue%20state%3Aclosed%20date%3A%3C%3D2024-12-10
+

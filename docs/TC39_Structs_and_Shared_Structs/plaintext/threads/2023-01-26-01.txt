@@ -1,0 +1,106 @@
+Thread 2023-01-26-01 in TC39 Structs and Shared Structs
+
+2023-01-26
+[18:52:26.457] <littledan>
+My answer to this closing over/loading question was, the other side which receives the object has three options for handling module loading:
+- The receiving side already expected that the object would come, so the module where the shared struct is defined has already been loaded, and the receiving module can start using it immediately.
+- [I honestly can't think of a use case for this, but ] The receiving side sets itself up to handle objects dynamically, so it queries the object it received for the module specifier, `await import()`s that, and then can use the methods.
+- The receiving side just wants to use the plain old data, and can do so without importing anything.
+
+In all cases, there are no particular restrictions in what is closed over (just by construction because we do this whole dance per module map). And there just is no such thing as shared code, no limitations on mutating the local copy of the shared classes, or on TLA (because no synchronous module loading is ever used, just normal async). It does depend on one or other type of identity (which could be URL, or module block, or symbol if we have a global mapping).
+
+What do you see as the downsides of this option?
+
+[19:53:32.432] <rbuckton>
+> The receiving side already expected that the object would come, so the module where the shared struct is defined has already been loaded, and the receiving module can start using it immediately.
+
+This is probably reasonable, as long as you can reliably correlate a shared struct type in both realms by module id and export name. However, that would potentially restrict shared struct definitions to only be at the top level of a _Module_, since returning them from a function call might not necessarily result in the same identity being valid.
+
+[19:54:11.635] <rbuckton>
+> [I honestly can't think of a use case for this, but ] The receiving side sets itself up to handle objects dynamically, so it queries the object it received for the module specifier, await import()s that, and then can use the methods.
+
+This seems like a poor developer experience. 
+
+[20:05:57.709] <rbuckton>
+A fourth approach, which I'm trying to enable with this design, is that the receiving end doesn't need to worry about running code to support the struct since its easily reachable.
+
+[20:10:04.496] <rbuckton>
+Yes, the setup is more restrictive due to the limitations imposed by a "shared module", but it also avoids many pitfalls like developers inadvertently depending on thread-local or realm-local state in shared code. The benefit being that _consuming_ shared structs is simple and intuitive. You just send the value via `postMessage` and can use it immediately in the worker without any added fuss.
+
+[20:13:09.999] <littledan>
+> <@rbuckton:matrix.org> This is probably reasonable, as long as you can reliably correlate a shared struct type in both realms by module id and export name. However, that would potentially restrict shared struct definitions to only be at the top level of a _Module_, since returning them from a function call might not necessarily result in the same identity being valid.
+
+Yes, shared structs which define methods that are supposed to be accessible from other agents need to be defined at the top level of a module. I agree that this is a singificant restriction.
+
+[20:13:38.472] <littledan>
+> <@rbuckton:matrix.org> This seems like a poor developer experience.
+
+It's hard for me to evaluate how bad it is without understanding the use cases for this scenario.
+
+[20:14:37.267] <littledan>
+I just can't construct the scenario in my head where it wouldn't be natural to directly import the module defining the shared struct, when you expect to receive it in postMessage
+
+[20:18:04.414] <rbuckton>
+You'd need to use a side-effecting `import "structModule"` if you never access the constructor yourself, otherwise minifiers will tree shake it away.
+
+[20:19:22.280] <rbuckton>
+Which just adds one more source of potential confusion when things don't work in your bundled, minified release build.
+
+[20:19:34.191] <littledan>
+Ah, I hadn't really considered tree shaking
+
+[20:21:21.780] <littledan>
+are there any other problems that come to mind for you besides tree shaking?
+
+[20:22:26.646] <littledan>
+I mean, I think we could teach tree shakers this particular thing: You can't just eliminate running an export of a shared struct, since executing that has a side effect. (We'd have to teach the tree shaker about that syntactic construct anyway!)
+
+[20:23:32.353] <rbuckton>
+- Remembering to include the `import`
+- The main process changing the data it sends to the worker (depending on how the app is structured)
+- Middleware that might run before application code is loaded.
+
+[20:24:54.248] <rbuckton>
+Its not the tree shaking of the `export`, its the tree shaking of the `import`. That requires looking across files to say "oh, this `import` is from a module that transitively imports a module containing a shared struct that I might potentially receive", which is far more complicated.
+
+[20:25:32.784] <littledan>
+> <@rbuckton:matrix.org> Its not the tree shaking of the `export`, its the tree shaking of the `import`. That requires looking across files to say "oh, this `import` is from a module that transitively imports a module containing a shared struct that I might potentially receive", which is far more complicated.
+
+oh, I guess I assumed that this was normal stuff for tree shakers
+
+[20:25:53.602] <littledan>
+that a module execution may be known to have a side effect and that that shouldn't be removed
+
+[20:25:57.065] <rbuckton>
+If your app/package contains a single shared struct definition, imports becomes un-tree-shakable.
+
+[20:26:04.614] <littledan>
+right
+
+[20:26:40.538] <littledan>
+if this is an issue you could break up the module
+
+[20:26:46.841] <rbuckton>
+That seems bad.
+
+[20:27:10.284] <rbuckton>
+> <@littledan:matrix.org> if this is an issue you could break up the module
+
+Which is basically what a "shared module" enforces.
+
+[20:27:24.082] <littledan>
+> <@rbuckton:matrix.org> - Remembering to include the `import`
+> - The main process changing the data it sends to the worker (depending on how the app is structured)
+> - Middleware that might run before application code is loaded.
+
+OK, I guess the badness of that, together with the badness of this comment I'm replying to, is something which I don't have sufficient intuition into.
+
+[20:27:34.513] <littledan>
+or sufficient practical experience of the negative consequences
+
+[20:29:13.733] <rbuckton>
+Due to their restrictions, "shared modules" have no Evaluation step when the module is loaded. Dependency order becomes far less important (excluding decorators, which I'd have to think more on), so you could just surface the shared module imports in place of whatever other import you might have used that was otherwise removed.
+
+[20:44:23.311] <littledan>
+computed property names also do stuff when evaluated, as do, you know, the RHS of an `export const`... I'm pretty skeptical that it'd be practical to articulate a usable-enough subset of JS which doesn't have side effects when loaded. This would be very useful if possible, of course! It'd handle the lazy module loading issue
+

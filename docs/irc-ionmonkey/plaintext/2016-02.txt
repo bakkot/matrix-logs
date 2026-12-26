@@ -1,0 +1,4911 @@
+2016-02-01
+[12:32:46.000] <decoder_>
+h4writer: that crash you mention in your email is a jsfunfuzz crash, submitted by gary
+
+[12:32:48.000] <decoder_>
+but I can take a look at it
+
+[12:38:09.000] <h4writer>
+decoder_, ah ok
+
+[12:39:40.000] <h4writer>
+decoder_, in that case I should probably fwd to gkw
+
+[12:51:09.000] <decoder_>
+h4writer: im making a build right now to try and reproduce. the problem is, my builds are all with nspr emulation
+
+[12:51:12.000] <decoder_>
+gkw uses real nspr
+
+[12:51:23.000] <decoder_>
+that makes a big difference in some cases with thread scheduling involved
+
+[12:51:40.000] <h4writer>
+decoder_, oh. I think  Ialso use nspr-emulation. Might be the reason I cannot repro?
+
+[12:52:02.000] <h4writer>
+decoder_, let me know if you can
+
+[12:54:19.000] <decoder_>
+yes, most certainly
+
+[12:54:27.000] <decoder_>
+ive tried to reproduce many crashes from jsfunfuzz and failed
+
+[12:54:36.000] <decoder_>
+while for langfuzz, I can reproduce almost always (more or less)
+
+[14:25:40.000] <nbp>
+jolesen: I am looking at your comment for the review request on Bug 1240796
+
+[14:26:06.000] <nbp>
+jolesen: You mention MTruncateToInt32, where is this one created?
+
+[14:26:17.000] <h4writer>
+nbp, ping
+
+[14:26:21.000] <nbp>
+h4writer: pong
+
+[14:26:29.000] <h4writer>
+nbp, I was just looking at the sinking phase
+
+[14:27:15.000] <h4writer>
+nbp, just notice that sinking in this case doesn't mean sinking outside a for loop? But just lowering it till you hit a backedge?
+
+[14:27:17.000] <nbp>
+h4writer: we can enable it, and all tests pass on Try, and nobody will complain in the next 2 weeks?
+
+[14:27:51.000] <h4writer>
+nbp, is that correct?
+
+[14:28:22.000] <nbp>
+h4writer: You have a phi which captures it, yes probably.
+
+[14:28:49.000] <nbp>
+h4writer: it does not do anything like LICM.
+
+[14:29:32.000] <h4writer>
+nbp, is there actually a lot of cases where sinking helps (Not talking about the DCE that also apparently happens during 'sink')
+
+[14:29:33.000] <nbp>
+h4writer: it attemps to do things like:  a = 2; if (…) { console.log(a); }  -->  if (…) { a = 2; console.log(a); }
+
+[14:30:21.000] <h4writer>
+nbp, in other words decreasing the lifespan of "variables'
+
+[14:30:37.000] <nbp>
+h4writer: unfortunately, no :(
+
+[14:30:38.000] <jolesen>
+nbp: I don't create MTruncateToInt32 anywhere. The comment is not so clear.
+
+[14:31:14.000] <nbp>
+jolesen: You mention that we might reutrn a MIRType_Int32, even if the SimdExtractLane is unsigned, I do not see it as part of the code.
+
+[14:31:57.000] <nbp>
+jolesen: and this the kind of things which make bad souvenir from Range Analysis emerge back from a dark past …
+
+[14:32:06.000] <jolesen>
+nbp: the asm.js code will do that
+
+[14:32:29.000] <nbp>
+jolesen: Do we run Range Analysis on asm.js code?
+
+[14:33:01.000] <jolesen>
+nbp: not sure
+
+[14:33:35.000] <nbp>
+jolesen: it is.
+
+[14:33:35.000] <bbouvier>
+nbp, jolesen: yes we do
+
+[14:34:08.000] <jolesen>
+nbp: my comment meant that extracting an int32 is equivalent to extracting a double followed by truncate.
+
+[14:34:28.000] <nbp>
+jolesen: ok.
+
+[14:34:41.000] <nbp>
+jolesen: but this is not the case for uint32, right?
+
+[14:35:40.000] <jolesen>
+nbp: yes, because truncateTo32 is casting to signed int
+
+[14:35:47.000] <nbp>
+jolesen: good :)
+
+[14:37:17.000] <jolesen>
+nbp: I thought about adding a foldsTo pattern for MTruncateToInt32 for this case. I think we could.
+
+[14:37:33.000] <nbp>
+jolesen: "Allow MSimdExtractElement(Uint32x4) to return a MIRType_Int32 too", so you meant MSimdExtractElement(Int32x4) ?
+
+[14:39:33.000] <jolesen>
+nbp; well, int32x4 plus SimdSign::Unsigned. It implies extract unsigned AND cast to signed.
+
+[14:39:53.000] <jolesen>
+nbp: I need better comments for this.
+
+[14:40:22.000] <nbp>
+h4writer: most of the time it does not decrease the life-span as instructions are depending on their operands, and as instruction frequently have more operands than results, it might actually increase the life-span :/
+
+[14:40:53.000] <h4writer>
+nbp, are there actually benefits to sinking in that case?
+
+[14:42:11.000] <nbp>
+jolesen: I am not sure I understand this comment.  I do not see it being reflected into the code.  I do not see anything which change a MSimdExtractElement(Uint32x4) to lower it as a "…I" lir node.
+
+[14:42:36.000] <nbp>
+h4writer: yes, reducing the hotness of these oeprands.
+
+[14:43:11.000] <jolesen>
+nbp: no, that code is not there yet. It's for asmjs
+
+[14:43:54.000] <nbp>
+h4writer: the life-span is in fact increased, as we need to capture them in resume points, but if the branch is unlikely, this would just be extra MoveGroup to keep unused operands on the stack.
+
+[14:44:49.000] <nbp>
+jolesen: ok, I will r+ the current patch, but be carefull with adding MTruncateToInt32 and Range Analysis.
+
+[14:46:14.000] <jolesen>
+nbp: I will improve the comments before committing.
+
+[14:46:36.000] <nbp>
+jolesen: thanks.
+
+[15:00:28.000] <bbouvier>
+sunfish: ping
+
+[15:00:42.000] <bbouvier>
+jolesen, sunfish: won't be able to attend SIMD meeting tonight, sorry. Is there anything I could help with?
+
+[15:02:49.000] <jolesen>
+bbouvier: I can't think of anything. I'll do uint32 for asm next
+
+[15:04:20.000] <jolesen>
+bbouvier: should we kill the SimdLane enum? For 8x16 etc
+
+[15:04:34.000] <bbouvier>
+jolesen: it would make sense yeah
+
+[15:05:03.000] <jolesen>
+bbouvier: shouldn't be a problem
+
+[17:01:32.000] <gkw>
+h4writer: pong
+
+[17:01:38.000] <h4writer>
+gkw, hey
+
+[17:01:43.000] <h4writer>
+gkw, did you get my mail?
+
+[17:01:50.000] <gkw>
+h4writer: yes I did
+
+[17:02:15.000] <h4writer>
+gkw, would it be possible to get a version of that testcase that I can run locally?
+
+[17:03:15.000] <gkw>
+h4writer: I need to poke at it on a separate identical VM
+
+[17:03:32.000] <gkw>
+h4writer: if I can't reproduce either, I'd have to wait for next testcases
+
+[17:04:28.000] <h4writer>
+gkw, ok. I hope you can reproduce. Else it will be some slow retriggering try with extra info until I can pinpoint the issue ;)
+
+[17:16:43.000] <gkw>
+jandem / nbp: ping about Assertion failure: result ([OOM] Is it really infallible?), assertions
+
+[17:56:11.000] <nbp>
+gkw: ni? me to solve it, should not be too hard.
+
+[17:56:35.000] <gkw>
+nbp: can you access fuzzmanager?
+
+[19:18:11.000] <nbp>
+gkw: I have a 404 on fuzzmanager
+
+[19:18:21.000] <nbp>
+gkw: Should I be on the mozilla vpn?
+
+[21:43:36.000] <arai>
+nbp: ping
+
+[21:56:29.000] <arai>
+just noticed that sizeof bool is implementation-defined and it's not safe to use as out parameter of function called with callWithABI (am I correct?)
+
+[21:57:05.000] <arai>
+so I'm thinking replacing it with uint8_t or enum class : uint8_t
+
+[21:57:32.000] <arai>
+to make sure loading first 1 byte is compatible with both endians
+
+[21:58:08.000] <arai>
+so, in Ion, which way is preferred?  or is there any other preferred way?
+
+[22:25:32.000] <ehoogeveen>
+arai: enum class with a size specifier has some bugs in the version of GCC people (and infra) are building with, probably better to avoid for now
+
+[22:26:03.000] <ehoogeveen>
+arai: Fixed in GCC 4.9.3 (and GCC 4.8.5), but I don't know when we'll start requiring that
+
+[22:26:42.000] <arai>
+ehoogeveen: ah, thank :)
+
+[22:28:22.000] <ehoogeveen>
+arai: Can't speak as to the problem itself though, might be worth asking in #jsapi if it's not too JIT-specific
+
+[22:30:28.000] <arai>
+I see, thank you again
+
+[23:00:44.000] <decoder>
+nbp: no, you dont need vpn. you need the right url. what url are you using?
+
+
+2016-02-02
+[10:33:14.000] <h4writer>
+nbp, efaust, jandem https://arewefastyet.com/#machine=31
+
+[10:33:38.000] <h4writer>
+windows 10 machine was updated with newest edge version
+
+[10:33:51.000] <h4writer>
+seems interesting! They are now faster on octane
+
+[10:34:06.000] <h4writer>
+!preliminary result. Waiting for next few datapoints
+
+[10:35:39.000] <h4writer>
+also some swings in our score. And that is why I hate windows.
+
+[10:56:21.000] <nbp>
+h4writer: they also improved a lot on Massive
+
+[10:57:47.000] <nbp>
+h4writer: I have the solution, we should open source SpiderMonkey :P
+
+[10:58:30.000] <h4writer>
+nbp, yeah. also zlib is quite faster
+
+[10:58:39.000] <h4writer>
+nbp, now faster than we are on same hardware
+
+[12:21:54.000] <jandem>
+h4writer: interesting
+
+[13:51:40.000] <decoder>
+efaust: ping re bug 1240414
+
+[15:11:42.000] <h4writer>
+hmmm. Would love to gdb into tbpl slave now!
+
+[17:48:31.000] <nbp>
+gkw: don't tell me you made a bot for it …
+
+[17:49:00.000] <efaust>
+decoder: yep. today.
+
+[17:49:01.000] <gkw>
+nbp: it's the "Clone this bug" workflow :)
+
+[17:49:48.000] <nbp>
+/me finished his review queue … let's start to work now …
+
+[18:00:05.000] <nbp>
+efaust: I cannot even ask fuzzers for help, because if there is an issue this is likely to be a timeout issue.
+
+[18:00:24.000] <nbp>
+efaust: because of an infinite re-entry loop on OSR, or something similar :/
+
+[18:14:36.000] <efaust>
+nbp: is there a cli for your feature? maybe differential testing?
+
+[18:14:56.000] <efaust>
+cls, I guess
+
+[18:14:59.000] <nbp>
+efaust: this is a tiny patch, and no.
+
+[18:15:16.000] <efaust>
+OK, then I guess you gotta dig in mochitests...
+
+[18:18:18.000] <gkw>
+nbp: ok, that seems to be all for now
+
+[18:18:50.000] <gkw>
+~13, though I think there might only be 3-4 core issues
+
+[18:18:56.000] <nbp>
+gkw: You know, opening more bugs does not implies that I will fix them faster.
+
+[18:19:29.000] <efaust>
+nope, it's just a tracking mechanism :)
+
+[18:19:32.000] <gkw>
+nbp: Oui, monsieur
+
+[18:19:45.000] <gkw>
+nbp: but hopefully me speaking French will :D
+
+[18:19:59.000] <nbp>
+Yeah, I am thinking of removing ni? from my-self and give them to no one …
+
+[18:20:18.000] <efaust>
+why?
+
+[18:20:29.000] <gkw>
+nbp: I didn't ni? you, I merely assigned you
+
+[18:20:46.000] <gkw>
+;0
+
+[18:20:48.000] <gkw>
+;)
+
+[18:20:50.000] <nbp>
+gkw: yes, except on the meta bug, but I am keeping this one for now
+
+[18:20:58.000] <gkw>
+sure
+
+[18:21:16.000] <nbp>
+gkw: I am thinking about some old bugs … such as 10m / 7m old
+
+[19:13:30.000] <bbouvier>
+nbp: needinfo other people? (PSA: i don't belong to the category of "other people" unless it's vaguely related to asm.js / wasm / SIMD :-})
+
+[19:54:23.000] <nbp>
+bbouvier: not even Simd and similar?
+
+[20:26:26.000] <efaust>
+bbouvier: "needinfo someone else?" "OK, how about you?" "no, you misunderstand. Someone *else*"
+
+
+2016-02-03
+[16:29:26.000] <nbp>
+bbouvier: MIRTypeToSimdType has no way to return the SimdType for Uint32x4, as we have no MIR Type?
+
+[16:30:05.000] <bbouvier>
+nbp: haaa, that's correct
+
+[16:31:47.000] <bbouvier>
+nbp: the fact that i haven't caught that means we miss a lot of tests
+
+[16:32:00.000] <bbouvier>
+sounds like a basic uint32x4 test would have caught that, right?
+
+[16:32:21.000] <bbouvier>
+or would it just affect performance? (no template object => no inlining)
+
+[16:32:23.000] <nbp>
+bbouvier: this is a recover instruction / gc issue.
+
+[16:32:48.000] <nbp>
+bbouvier: so, no so basic tests.
+
+[16:33:06.000] <bbouvier>
+nbp: we have some recover instructions tests which exerce this particular path
+
+[16:33:20.000] <bbouvier>
+nbp: i'm leaning towards having the simdType set on the MSimdBox's ctor
+
+[16:33:29.000] <bbouvier>
+nbp: it's a bit more intrusive, but that's something we can do
+
+[16:33:31.000] <nbp>
+bbouvier: I tihnk we only have one recover instruction test for Simd.
+
+[16:33:57.000] <nbp>
+bbouvier: why don't we want to have additional MIRType?
+
+[16:34:16.000] <nbp>
+jolesen: ^ ?
+
+[16:34:35.000] <bbouvier>
+nbp: uint32x4 is very trivial and practically all its opreations are the same as int32x4
+
+[16:34:53.000] <bbouvier>
+nbp: only differences might be value conversions, hence the SimdSign
+
+[16:36:21.000] <jolesen>
+The different operations are compares, float conversions, and extractLane. Everything else is the same for int32x4 and uint32x4.
+
+[16:36:40.000] <jolesen>
+Did I miss something in the recovery instructions?
+
+[16:39:10.000] <jolesen>
+MSimdBox::writeRecoverData() writes out the SimdTypeDescr. Isn't that enough?
+
+[16:39:55.000] <bbouvier>
+it is enough
+
+[16:40:04.000] <bbouvier>
+jolesen: ohhh your uint32x4 patch hasn't landed yet, has it?
+
+[16:40:31.000] <nbp>
+jolesen: the problem is that we have TSan issue, and inferring the SimdType from the MIRtype will not work.
+
+[16:40:34.000] <jolesen>
+bbouvier: Yes, I think so. There's no Odin support yet.
+
+[16:40:51.000] <nbp>
+jolesen: really ? :(
+
+[16:41:07.000] <bbouvier>
+jolesen: so there might be missing something (code + test)
+
+[16:41:16.000] <nbp>
+jolesen: nor JS then?
+
+[16:41:43.000] <jolesen>
+nbp: JS + Ion has Uint32x4. Only asm.js is missing.
+
+[16:42:03.000] <bbouvier>
+jolesen: namely there's something with this line: https://dxr.mozilla.org/mozilla-central/source/js/src/jit/Recover.cpp?from=Recover.cpp#1388
+
+[16:42:19.000] <bbouvier>
+/me afk, back in a hour or so
+
+[16:42:43.000] <jolesen>
+Wow. That's an oversight.
+
+[16:43:21.000] <nbp>
+jolesen: ok, so bbouvier patch to fix the TSan issue did not land.
+
+[16:43:35.000] <nbp>
+jolesen: so the MIRType issue is not yet present.
+
+[16:44:10.000] <jolesen>
+nbp: Where does that show up?
+
+[16:44:51.000] <bbouvier>
+jolesen: yeah, it's well hidden :/
+
+[16:45:30.000] <jolesen>
+bbouvier: Do you have a patch for that assertion, or should I put something together?
+
+[16:46:21.000] <bbouvier>
+jolesen: not a patch, feel free to steal
+
+[16:46:23.000] <bbouvier>
+fwiw, https://pastebin.mozilla.org/8858508
+
+[16:46:25.000] <bbouvier>
+/me really afk this time
+
+[16:47:59.000] <nbp>
+/me loves the ucefault function :)
+
+[16:47:59.000] <jolesen>
+bbouvier: Thanks, I'll steal it.
+
+[16:48:13.000] <jolesen>
+nbp: Is there a bug number for the TSan issue?
+
+[16:49:11.000] <nbp>
+jolesen: Bug 1244254
+
+[16:50:25.000] <nbp>
+jolesen: FYI, ucefault is a way to use inlining of monomorphic call site to cheat UCE, by inlining a function which return a boolean, and later replace it by a function which returns another value.
+
+[16:51:09.000] <jolesen>
+nbp: Thanks. I thought that NYI assertion was firing. I'll file a new bug for that.
+
+[16:52:30.000] <nbp>
+jolesen: the replacement of the function cause an invalidation of the code, and cause us to bailout, which execute the recover instruction.
+
+[16:53:16.000] <nbp>
+jolesen: such that baseline can see the expected Object instead of the raw SimdVector which is pushed on the stack during the bailout.
+
+[16:54:08.000] <nbp>
+jolesen: to make it short: http://nbp.github.io/slides/RInstruction/?full#recover-instruction-build
+
+[16:55:17.000] <jolesen>
+nbp: Can you get the SimdType from the template object instead of from the MIRType?
+
+[16:56:01.000] <jolesen>
+nbp: Like MSimdBox::writeRecoverData() does.
+
+[16:56:05.000] <nbp>
+jolesen: I guess you can, but there might be some tweaks to do to the constructor for the EagerSimdUnbox
+
+[16:56:39.000] <nbp>
+jolesen: oh, you mean having it as an operand of the Recover isntruction …
+
+[16:57:16.000] <jolesen>
+nbp: That's not what I meant, but that would work too ;-)
+
+[16:58:05.000] <nbp>
+jolesen: having it as an argument of the recover instruction implies that we add an extra MIR operand to the instruction and use a MConstant with the template object.
+
+[16:58:48.000] <nbp>
+jolesen: the problem being that we should not write the template object as we write the SimdType, because this address space is not marked.
+
+[17:00:19.000] <jolesen>
+nbp: I'm not sure I follow. We only have one template object per SimdType, right?
+
+[17:00:28.000] <nbp>
+jolesen: yes.
+
+[17:00:48.000] <nbp>
+jolesen: are you suggesting to save the SimdType instead of the templateOBject?
+
+[17:01:07.000] <nbp>
+jolesen: the templateObject is used by the CodeGenerator::visitSimdBox, I guess.
+
+[17:01:24.000] <nbp>
+jolesen: for cloning the current TypedArray.
+
+[17:01:44.000] <jolesen>
+nbp: I don't think I understand the problem well enough.
+
+[17:02:03.000] <nbp>
+jolesen: reading the templateObject to get the SimdType is racy.
+
+[17:02:15.000] <nbp>
+jolesen: I have no clue from where the race comes from :/
+
+[17:03:00.000] <nbp>
+So we have to either find another way to get this SimdType, either from the MIRType as bbouvier tried, or maybe saved on the MSimdBox instruction in addition to the templateObject.
+
+[17:04:51.000] <jolesen>
+nbp: How about a member variable on the MSimdBox class? You don't need MConstant etc.
+
+[17:05:05.000] <nbp>
+jolesen: yes, this would work
+
+[17:06:10.000] <jolesen>
+nbp: That actually feels more solid than looking up the template object. But that's probably because I don't really understand template objects. ;-)
+
+[17:07:20.000] <nbp>
+jolesen: templateObjects are objects allocated by baseline fallback path which are used to short-cut the inlining of the allocation & initialization of objects.
+
+[17:07:50.000] <nbp>
+jolesen: when we allocate, we basically do a memcpy with a few details, and we have a new object.
+
+[17:08:32.000] <jolesen>
+nbp: makes sense
+
+[17:10:39.000] <jolesen>
+nbp: I'll fix this one: https://bugzilla.mozilla.org/show_bug.cgi?id=1245547
+
+[17:11:16.000] <nbp>
+jolesen: ok.
+
+[17:11:45.000] <jolesen>
+nbp: Would you like me to to the MSimdBox change too?
+
+[17:12:15.000] <nbp>
+jolesen: bbouvier started, you should see with him ;)
+
+[17:12:27.000] <jolesen>
+nbp: OK.
+
+[17:13:24.000] <jolesen>
+nbp: Second reason or not adding MIRType_Uint32x4: WebAssembly will not have signed/unsigned SIMD types, it will have signed/unsigned operators on a single I32x4 type instead.
+
+[17:13:45.000] <nbp>
+jolesen: ok.
+
+[17:14:02.000] <jolesen>
+nbp: I'm adding Uint32x4 to Odin now. It will be in asm.js, but not in wasm. Fun.
+
+[17:14:36.000] <jolesen>
+nbp: I guess like Signed/Unsigned in asm.js both map to I32.
+
+[17:15:28.000] <nbp>
+jolesen: Probably.
+
+[17:36:20.000] <bbouvier>
+i'm back
+
+[17:37:11.000] <bbouvier>
+glad to see we're agreeing the member would be the best solution :-)
+
+[18:09:36.000] <bbouvier>
+jolesen: ping -- so we need to pass SimdType down the boxSimd function, which is called in a handful of places
+
+[18:09:59.000] <jolesen>
+bbouvier: Makes sense.
+
+[18:10:00.000] <bbouvier>
+jolesen: talking about this SimdType offthread read bug, and MCallOptimize in particular
+
+[18:10:24.000] <jolesen>
+bbouvier: I think I know what you're talking about
+
+[18:10:43.000] <bbouvier>
+jolesen: so do you feel it's better to retrieve MIRType/SimdSign in inlineSimd directly, and pass it down with SimdType sometimes, or just pass down SimdType to all inline* functions and they are responsible for retrieving MIRType/SimdSign as they need?
+
+[18:11:56.000] <jolesen>
+bbouvier, Oh, because we're passing down the MIRType instead of the SimdType
+
+[18:12:33.000] <bbouvier>
+jolesen: yes, we can't infer uint32x4 from the MIRType
+
+[18:12:38.000] <jolesen>
+bbouvier: Or, extract the SimdType from the template object? It won't be a race during IonBuilder, right?
+
+[18:12:59.000] <bbouvier>
+jolesen: oh you're super correct
+
+[18:13:01.000] <bbouvier>
+indeed
+
+[18:13:21.000] <jolesen>
+bbouvier: boxSimd() is already sniffing around in the template object for the initial heap
+
+[18:15:14.000] <jolesen>
+bbouvier: Your testcase for Uint32x4 SimdBox recovery is failing alright, but not with the NYI assertion as I expected
+
+[18:15:29.000] <jolesen>
+bbouvier: Assertion failure: input()->isRecoveredOnBailout() == mustBeRecovered_ (assertRecoveredOnBailout failed during compilation)
+
+[18:15:40.000] <jolesen>
+bbouvier: Any idea what I am missing?
+
+[18:18:26.000] <bbouvier>
+jolesen: ha, maybe the uint32x4 constructor or operation isn't inlined at all
+
+[18:18:58.000] <jolesen>
+bbouvier: Good point. Let me check.
+
+[18:20:42.000] <jolesen>
+bbouvier: Nice! SimdTypeToMIRType() didn't have a Uint32x4 branch!
+
+[18:21:01.000] <bbouvier>
+jolesen: here we go
+
+[18:21:15.000] <bbouvier>
+jolesen: i'm actually currently looking at the dual, MIRTypeToSimdType, and this one cannot ever return uint32x4
+
+[18:21:55.000] <jolesen>
+bbouvier: No, you would need to add a SimdSign argument for that. Can we get rid of the function instead?
+
+[18:22:37.000] <bbouvier>
+jolesen: looking into that, yes
+
+[18:26:29.000] <jolesen>
+bbouvier++ I got the NYI crash now for the recovery.
+
+[18:30:23.000] <bbouvier>
+yay \o/
+
+[18:37:01.000] <jolesen>
+bbouvier: Are you adding a SimdSign to MSimdUnbox too? Looks like we need it.
+
+[18:38:51.000] <bbouvier>
+jolesen: i was actually adding SimdType to MSimdUnbox
+
+[18:39:01.000] <bbouvier>
+jolesen: wait, are you suggesting to add SimdSign to MSimdBox, or SimdType?
+
+[18:39:06.000] <bbouvier>
+maybe i've misread
+
+[18:39:54.000] <bbouvier>
+jolesen: it seems that if we add SimdType to MSimdUnbox, all MSimd* instructions will need their SimdType :-/
+
+[18:39:58.000] <bbouvier>
+this is a rabbit hole
+
+[18:41:56.000] <jolesen>
+bbouvier: Sorry, braino! I meant adding a SimdType field. That's more logical to me anyway.
+
+[18:42:15.000] <jolesen>
+bbouvier: Oh, why would all instructions need that?
+
+[18:42:48.000] <bbouvier>
+jolesen: because in TypePolicy, we call MaybeSimdUnbox which creates MSimdUnbox,
+
+[18:42:56.000] <bbouvier>
+jolesen: and this would need a SimdType argument right there
+
+[18:43:34.000] <jolesen>
+bbouvier: woot! :-/
+
+[18:47:18.000] <jolesen>
+bbouvier: Meanwhile, over in OdinMonkey, I'm fighting the same problems.
+
+[18:49:08.000] <jolesen>
+bbouvier: Can you unbox aggressively in IonBuilder instead of using the TypePolicy to do it?
+
+[18:50:02.000] <jolesen>
+bbouvier: If we add unsigned MIRTypes, wasm will be really annoying.
+
+[18:50:03.000] <bbouvier>
+jolesen: probably, but phis might still be an issue
+
+[18:50:51.000] <efaust>
+nbp: do we have a full idea what the data dependency relationship between the passes even is?
+
+[18:51:12.000] <efaust>
+nbp: my intuition is still that they're fairly tightly related
+
+[18:52:02.000] <nbp>
+efaust: We could run Range Analysis as soon as we finish with IonBuilder …
+
+[18:52:11.000] <jolesen>
+bbouvier: The eager unboxing pass would always be able to get the SimdType from the existing box/unbox ops, I think.
+
+[18:52:45.000] <nbp>
+efaust: but we work with the result of GVN simplifications.
+
+[18:52:59.000] <bbouvier>
+jolesen: right
+
+[18:53:39.000] <efaust>
+nbp: yeah, but that's just one case. Do we have an understanding of the full set?
+
+[18:53:48.000] <bbouvier>
+jolesen: i've posted my patch as a WIP, calling it a day for today. I'll try to think of a different solution, because this is very invasive, please let me know if you find something else that's better :)
+
+[18:54:08.000] <nbp>
+efaust: the question is what is the critical path.
+
+[18:54:12.000] <efaust>
+nbp: like, I concede that there are some cases that make sense, but how many? How many cases don't make sense? What's the tradeoff, there?
+
+[18:54:51.000] <nbp>
+efaust: and the answer depends on how fine grain the pattern matches are.
+
+[18:54:53.000] <efaust>
+nbp: we should be able to figure that out right now, right?
+
+[18:55:14.000] <nbp>
+efaust: which, from what I suggested should be dust-like size.
+
+[18:55:36.000] <efaust>
+that doesn't answer my question :)
+
+[18:56:02.000] <nbp>
+efaust: it does, because the data dependency is the only dependent ot the input of the matches.
+
+[18:56:20.000] <nbp>
+efaust: do you want to talk with a video chat?
+
+[18:56:33.000] <jolesen>
+bbouvier: Thanks. This is indeed a rabbit hole.
+
+[18:57:21.000] <efaust>
+nbp: I mean in principle, which passes depend on each other
+
+[18:57:34.000] <efaust>
+not "well, for this input, we can do this or that"
+
+[18:57:42.000] <efaust>
+nbp: because I don't believe we'll ever get the second idea right
+
+[18:57:54.000] <nbp>
+efaust: a few foldsTo and LICM depend on Alias Analysis, and 
+
+[18:59:08.000] <nbp>
+efaust: Scalar Replacement is currently stuck before Apply Types, but only because we have not teach it how to deal with types, because it got designed to fit in one location.
+
+[18:59:49.000] <nbp>
+efaust: I would say that our compiler might be tied, but for a lot of wrong reasons.
+
+[19:00:07.000] <efaust>
+that's it? so we run two passes: everything else, and then foldsTo and AliasAnalysis?
+
+[19:00:25.000] <nbp>
+efaust: the restrictions we have today are due to the fact that we never thought of the opportunity that we would have.
+
+[19:00:45.000] <efaust>
+but we can rewrite the passes to be agnostic first, if that's really true?
+
+[19:00:58.000] <nbp>
+efaust: You are still thinking in coarse grain terms …
+
+[19:01:51.000] <efaust>
+nbp: I am trying to understand how we maintain conventional sanity-based invariants :P
+
+[19:02:24.000] <nbp>
+efaust: we add dependencies / constraints on data.
+
+[19:02:34.000] <efaust>
+as soon as you split the passes up into multiple fine-grained passes, you have to reason /very/ carfully about what's going on
+
+[19:02:39.000] <efaust>
+reasoning that has never been done before
+
+[19:02:52.000] <efaust>
+and which will be quite buggy for a long time, no? :P
+
+[19:03:04.000] <nbp>
+efaust: no because we have fuzzers :)
+
+[19:03:38.000] <efaust>
+weren't you just saying you wrote a pass that the fuzzers couldn't save you from yesterday?
+
+[19:04:04.000] <efaust>
+also, aren't the passes hard enough to reason about already?
+
+[19:04:15.000] <nbp>
+efaust: because we have no way to test IonMonkey as a standalone thing.
+
+[19:04:41.000] <nbp>
+efaust: which is something which is worth doing, especially with what we suggested on Monday
+
+[19:04:43.000] <efaust>
+how do you mean, "standalone thing"
+
+[19:04:54.000] <nbp>
+efaust: serialize/deserialize the MIR
+
+[19:05:13.000] <efaust>
+di we suggest this?
+
+[19:05:54.000] <nbp>
+efaust: no we suggested changing the format of the graph … except that one representation is really trivial to serialize and deserialized ( guess which one ;) )
+
+[19:06:09.000] <efaust>
+either?
+
+[19:06:18.000] <nbp>
+efaust: "really easy"
+
+[19:06:25.000] <efaust>
+I'm not convinced that serializing the MIR is hard :)
+
+[19:06:27.000] <nbp>
+s/easy/trivial/
+
+[19:07:04.000] <efaust>
+but did we talk about serialization at all? in what context?
+
+[19:07:25.000] <nbp>
+My point is that we are making a prototype, but if we commit to it, I would probably object on the fact that we reuse IonMonkey.
+
+[19:07:51.000] <nbp>
+efaust: we talk about changing the graph from one representation to another, and back.
+
+[19:08:01.000] <efaust>
+at the moment, my objection is to the lack of concrete design on which to iterate, not in making a prototype
+
+[19:08:19.000] <efaust>
+we keep talking about it, with my raising one design question after another and you're like "don't worry, I have something for that"
+
+[19:08:20.000] <nbp>
+concrete design? I can explain it to you …
+
+[19:09:06.000] <nbp>
+efaust: I can give you a concrete design as soon as I get time to write it down.
+
+[19:09:40.000] <nbp>
+efaust: currently I am stuck making slides and comenting on bugs … even forgetting to get branch pruning landed …
+
+[19:09:53.000] <efaust>
+heh
+
+[19:10:24.000] <efaust>
+fair enough
+
+[19:11:04.000] <efaust>
+I would love to read that document. It would be even better if it had a sketch of what a merge algorithm might look like, so that we can talk about that in detail, as well.
+
+[19:11:30.000] <nbp>
+document?  You mean code?
+
+[19:12:30.000] <nbp>
+efaust: Find me a way to stop doing everything which is on my plate … ;)
+
+[19:12:39.000] <efaust>
+i'd settle for a few diagrams and a text explanation of the algortihm in sufficient detail to discuss intimately.
+
+[19:13:08.000] <efaust>
+nbp: I'll gladly wait a week or two while things clear :) Switching projects takes a long time, unfortunately :/
+
+[19:13:43.000] <efaust>
+nbp: the reason why I say "document" is because the design should be easier to discuss than the code, and also easier to write up, I think
+
+[19:14:03.000] <nbp>
+efaust: hum … not really.
+
+[19:14:46.000] <efaust>
+what makes you believe that?
+
+[19:15:01.000] <nbp>
+efaust: problems are not always coming by thinking harder.
+
+[19:16:16.000] <efaust>
+right, but you can build similar frameworks without investing in code, is my idea
+
+[19:16:37.000] <efaust>
+code has high specificity, but because of that, high writing time
+
+[19:16:56.000] <efaust>
+diagrams and text have admittedly lower specificity, but enough for our purposes, with drastically increased writing speed
+
+
+2016-02-05
+[11:30:39.000] <arai>
+in my WIP patch for Array#concat, _DefineDataProperty call is compiled to LStoreElementHoleT.  I guess if it can be LStoreElementT it becomes faster, right?
+
+[11:46:19.000] <arai>
+if so, is there any way to allocate array with non-hole elements?
+
+[13:14:22.000] <arai>
+hmmmm... using 3 ways depending on the array length could hit best performance, but I don't think this is the best solution :/
+
+[13:16:12.000] <arai>
+I guess I should look into more macro benchmark than optimizing too much for this micro benchmark
+
+[14:00:52.000] <nbp>
+gkw: I guess I should ni? you in the bug to fuzz with an extra command line argument?
+
+[14:05:59.000] <nbp>
+h4writer: ok, my bad again … I thought this was the Phi::foldsTo :/
+
+[14:06:36.000] <h4writer>
+nbp, ah. No, totally not ;)
+
+[14:07:50.000] <h4writer>
+nbp, shouldn't make a difference for Phi::foldsTo, normally ;)
+
+[14:10:51.000] <nbp>
+h4writer: indeed.
+
+[14:11:03.000] <nbp>
+h4writer: the only concern might be the split-edge blocks
+
+[14:11:19.000] <nbp>
+h4writer: unless we ran FoldTest before the SplitEdge phase?
+
+[14:11:26.000] <h4writer>
+nbp, yes we did
+
+[14:11:37.000] <nbp>
+h4writer: ok, then that should be fine.
+
+[14:11:39.000] <h4writer>
+nbp, else it was too hard to find "the correct structure"
+
+[14:12:03.000] <nbp>
+h4writer: but to be honest I am not happy when we add code to IonBuilder.
+
+[14:12:19.000] <h4writer>
+nbp, yeah me neither
+
+[14:13:28.000] <h4writer>
+nbp, would love to get that off thread or something
+
+[14:17:25.000] <gkw>
+nbp: yes, please. Ideally a run-time flag
+
+[14:17:49.000] <gkw>
+err ok just read bugmail
+
+[14:17:49.000] <nbp>
+gkw: run-time, as a setJitOption?
+
+[14:18:06.000] <gkw>
+no, the way in the bugmail is fine
+
+[14:18:21.000] <gkw>
+though being able to tweak whilst running is a bonus
+
+[14:18:45.000] <nbp>
+gkw: this one would be harder to tweak while running, unfortunately
+
+[14:18:59.000] <gkw>
+nbp: it's alright then
+
+[14:21:54.000] <h4writer>
+nbp, in bug 1245154, why do you put the ballast check suddenly inside the New operator? In all other code we assumed New is infallible if there is enough ballast ...
+
+[14:22:11.000] <h4writer>
+nbp, wouldn't it be better to put the ballast check in the for loop instead
+
+[14:22:19.000] <h4writer>
+nbp, so we don't violate that?
+
+[14:22:51.000] <nbp>
+h4writer: because the code already check for ooms most of the time, and this is the shortest path for making a fix.
+
+[14:23:47.000] <nbp>
+h4writer: for LiveRange, also not all loop iterations were doing allocations, so it made sense to move it deeper in the for loops.
+
+[14:23:54.000] <h4writer>
+nbp, hmm. I think it's better to not make New fallible, I think. Especially to have it mixed
+
+[14:24:08.000] <nbp>
+h4writer: FallibleNew ?
+
+[14:24:28.000] <h4writer>
+nbp, r+ with that
+
+[14:25:20.000] <nbp>
+h4writer: ok.  By the way there is another bug which deals with LiveBundle, and has the same naming issue.
+
+[14:25:33.000] <h4writer>
+nbp, yeah I remeber r+'ing that already
+
+[14:28:00.000] <h4writer>
+nbp, found it: bug 1243397
+
+[14:28:21.000] <h4writer>
+nbp, I removed that r+, since the bug 1245154 is more complete
+
+[14:28:43.000] <h4writer>
+nbp, woops, now I'm going too fast :P
+
+[16:22:02.000] <nbp>
+jandem: Do we have a way to record that we should not enter on some loopentry?
+
+[16:22:25.000] <nbp>
+jandem: the patch that I made for frequent bailout seems to cause some issues to baseline ICs.
+
+[16:22:38.000] <nbp>
+jandem: or at least to the collections of types at loop entry.
+
+[16:23:07.000] <jandem>
+nbp: hm weird, i don't know what could cause that
+
+[16:23:33.000] <nbp>
+jandem: Hopefully it does not prevent the loop from walking its way forward but for some reasons we keep adding a typebarrier in the OSR block, and this is never recorded.
+
+[16:30:50.000] <nbp>
+jandem: I guess we should invalidate if we fail to enter in an OSR block.
+
+[16:31:55.000] <jandem>
+nbp: did the previous code end up doing that?
+
+[16:32:35.000] <h4writer>
+nbp, I do know there is a testcase in jit-tests that will always fail on OSR. Even after invalidating. Somehow a typebarrier always fails
+
+[16:33:11.000] <nbp>
+h4writer: jit-test/tests/basic/testTypedArrayInit.js  ?
+
+[16:33:14.000] <h4writer>
+nbp, though I didn't went full detective on it. But it might show us an issue
+
+[16:33:18.000] <h4writer>
+nbp, no, it was another
+
+[16:33:24.000] <h4writer>
+/me tries to remember the name
+
+[16:34:02.000] <h4writer>
+/me fails :(
+
+[16:35:25.000] <nbp>
+jandem: Do you know if there is a way to dump the content of a TypeSet / TemporaryTypeSet in a human readable format?
+
+[16:36:04.000] <jandem>
+nbp: typeset->print(nullptr)
+
+[16:36:27.000] <jandem>
+although that may not print a newline; i always want to fix that
+
+[16:36:53.000] <h4writer>
+jandem, hehe. It bugged me too :P
+
+[16:38:10.000] <jandem>
+:D
+
+[16:40:31.000] <nbp>
+jandem: done
+
+[16:40:45.000] <nbp>
+jandem: I will push it somewhere …
+
+[16:41:33.000] <jandem>
+nbp: make sure the INFERFLAGS=results spew still looks sane, it calls that function i think
+
+[16:41:55.000] <nbp>
+jandem: bool fromDebugger = !fp;
+
+[16:42:40.000] <jandem>
+nbp: ah ok
+
+[16:55:40.000] <h4writer>
+nbp, ok, it might actually be testTypedArrayInit :0
+
+[16:55:51.000] <nbp>
+ok, the problem seems to come from a Phi which is ealerlier in the pipeline, where we have  Phi(TypeBarrier(Call()), NewObject())  and the TemporaryTypeSet comes from the NewObject()
+
+[16:56:06.000] <h4writer>
+nbp, yes it is
+
+[16:57:05.000] <h4writer>
+nbp, the thing I found out was that we want a particular Type, but we get a arbitrary value (which I would assume is double, since it has not know type tag), but I don't see where we would get a doulbe
+
+[16:57:18.000] <h4writer>
+nbp, as a result we are always bailing
+
+[17:02:13.000] <nbp>
+the call is: "call debugcheckselfhosted… phi… constant…" in probably the generic constructor of one of the TypeArray.
+
+[17:03:02.000] <nbp>
+I guess the problem might be that we do not record that we have a new TypeArray type, with a different ObjectGroup.
+
+[17:03:46.000] <nbp>
+Thus the problem might only be related to the inlining of the ctor.
+
+[17:04:26.000] <nbp>
+or to the baseline IC that we use for the NewObject … I will look.
+
+[17:51:43.000] <nbp>
+h4writer: indeed, there is a double coming in, but I don't know yet from where it come from.
+
+[17:52:20.000] <nbp>
+h4writer: sadly I had to stop rr to use   masm.breakpoint()   to investigate this OSR block bailout.
+
+[18:10:16.000] <nbp>
+h4writer: ok, I think I found the issue!
+
+[18:10:49.000] <nbp>
+h4writer: we don't OSR with a double, but with  $jsmagic(JS_OPTIMIZED_OUT)
+
+[18:11:08.000] <nbp>
+h4writer: which is probably inserted by the previous bailout.
+
+[18:12:09.000] <nbp>
+h4writer: as Ion is able to see that baseline does not care about this value it replaces it by the optimized out magic, and fails to OSR with it as we try to unbox it.
+
+[18:20:12.000] <nbp>
+I think I can make a dedicated test case to assert that we do not regress this.
+
+[22:04:47.000] <h4writer>
+nbp, great find
+
+
+2016-02-06
+[17:09:56.000] <arai>
+does MConstant with JSObject mean the shape of the object is also constant?
+
+[17:18:40.000] <arai>
+or... maybe I should call addShapeGuard with that object and current shape?
+
+[18:04:05.000] <evilpie>
+arai: MConstant just means the reference to the JSObject is known at compile time, as far as I understand it, it can still change
+
+[18:04:57.000] <arai>
+evilpie: thanks :)   so I should add shape guard
+
+[18:05:24.000] <evilpie>
+that depends on what you are doing :)
+
+[18:06:23.000] <arai>
+now working on https://bugzilla.mozilla.org/show_bug.cgi?id=887016#c95
+
+[18:07:14.000] <arai>
+RegExpPrototypeOptimizable instruction checks the shape of the passed object
+
+[18:07:32.000] <evilpie>
+ah ok
+
+[18:07:53.000] <arai>
+maybe, I can emit MConstant if the shape is also constant
+
+[18:08:43.000] <evilpie>
+I think for certain properties you can use TI to check that e.g. a property exists etc.
+
+[18:08:57.000] <evilpie>
+and when the property goes away we recompile the JIT code
+
+[18:11:27.000] <arai>
+how can I use TI?
+
+[18:12:59.000] <evilpie>
+I can't really explain it
+
+[18:13:18.000] <evilpie>
+IonBuilder::getPropTryInferredConstant for example is using TI to inline a constant property valu
+
+[18:13:46.000] <arai>
+ah, okay, I'll check it :)
+
+
+2016-02-08
+[07:35:57.000] <arai>
+can getter like RegExp.prototype.global be inlined with IonBuilder::inlineNativeGetter ?
+
+[07:36:09.000] <arai>
+looks like currently only typed array length is inlined there
+
+[07:40:46.000] <arai>
+most of RegExp getters just returns values stored in slot, so I guess they could be inlined in straightforward way
+
+[07:41:07.000] <arai>
+I hope it helps self-hosted RegExp methods performance
+
+[07:42:55.000] <arai>
+at least, IonBuilder::inlineNativeGetter is called with regexp_global now
+
+[09:52:30.000] <arai>
+hmm, it improves octane/regexp score about 300 in bug 887016's WIP patch, but bug 887016's current WIP patch is slower than 10 days ago, about 250.  looks like I broke something :/
+
+[10:07:20.000] <arai>
+if it could improve 300 from the 10 days ago's score, it could be almost same as current m-c score...
+
+[10:09:24.000] <lth>
+did anyone fix any LICM bugs recently, notably, anything to do with hoisting computations that should not have been hoisted because of side effects?
+
+[13:38:12.000] <nbp>
+arai: I will review the MAcroAssembler patches tomorrow.
+
+[13:38:22.000] <arai>
+nbp: thank you :D
+
+[15:30:08.000] <lth>
+arai: i'll finally get to your reviews tomorrow
+
+[15:30:27.000] <arai>
+lth: thank you! :D
+
+[15:38:49.000] <decoder>
+lth: ping
+
+[15:38:58.000] <lth>
+decoder: yes
+
+[15:39:19.000] <decoder>
+lth: hi! ive hit bug 1136598 yesterday but today the test didnt reproduce anymore. I guess this issue is still unfixed though, right?
+
+[15:40:10.000] <lth>
+decoder: yes, i've not had a chance to go after that
+
+[15:40:21.000] <decoder>
+okay. ill just comment in the bug then and link my bucket to that bug
+
+[15:40:24.000] <decoder>
+instead of filing a new one
+
+[15:41:01.000] <lth>
+decoder: sure, sounds fine
+
+[17:50:12.000] <nbp>
+gkw: Thanks for adding --ion-pgo=on, apparently we already have a few differential behaviour reports which do not even involve ion :/
+
+[17:55:13.000] <nbp>
+gkw: oh, these are --no-asmjs differential behaviour :/
+
+
+2016-02-09
+[00:48:26.000] <gkw>
+nbp: yep
+
+[11:37:17.000] <decoder>
+anyone already awake? :)
+
+[12:07:41.000] <decoder>
+ahahaha
+
+[12:07:47.000] <decoder>
+wasm regular fuzzing: 8 execs/s
+
+[12:08:05.000] <decoder>
+wasm persistent fuzzing with my custom C++ wasmLoop : 1500 execs/s
+
+[12:24:57.000] <decoder>
+nbp: ping
+
+[13:20:01.000] <nbp>
+decoder: pong
+
+[13:46:33.000] <decoder>
+nbp: do you know if --unboxed-arrays is default now?
+
+[13:46:37.000] <decoder>
+or do I need that option for fuzzing
+
+[13:46:56.000] <nbp>
+decoder: I don't think it is, I think we only have unboxed objects.
+
+[13:48:08.000] <nbp>
+decoder: yes, you will need this option to check unboxed arrays.
+
+[13:48:43.000] <nbp>
+decoder: also, I requested to Gary to check for --ion-pgo=on, as I intent to turn it on, as soon as I can figure out a timeout on Try.
+
+[13:51:22.000] <decoder>
+nbp: yea, thats why I was asking, I was revisiting options for adding pgo
+
+
+2016-02-10
+[12:44:48.000] <evilpie>
+jandem: https://github.com/Microsoft/ChakraCore/commit/f097293ed98b1115e3bbf61984aaa400fe1493ca is interesting.
+
+[12:45:23.000] <evilpie>
+allow/disallow jit code generation per thread on windows
+
+[12:51:29.000] <jandem>
+evilpie: pretty cool
+
+[12:52:06.000] <jandem>
+evilpie: these APIs seem to be undocumented.. searching for PROCESS_MITIGATION_DYNAMIC_CODE_POLICY etc
+
+[12:57:26.000] <evilpie>
+jandem: oh indeed. But my old friend Process Hacker seems to have definitions
+
+[13:01:07.000] <evilpie>
+jandem: I wonder how this compiles, ThreadDynamicCodePolicy doesn't seem to be defined anywhere
+
+[13:01:31.000] <evilpie>
+maybe in some windows header, but undocumented?
+
+[13:03:21.000] <jandem>
+evilpie: hm yeah maybe.. i don't get any hits on google/github
+
+[13:50:25.000] <nbp>
+jandem: Do you think this would be a good solution to add a new BArrierKind to represent OOM?
+
+[13:50:53.000] <nbp>
+jandem: the other solution would be to add an out-param and to return it with a dummy BarrierKind.
+
+[13:51:17.000] <nbp>
+jandem: a thrid solution would be to have OOMUsafe regions in the compilers :(
+
+[13:51:41.000] <jandem>
+nbp: was there an OOM we didn't handle?
+
+[13:52:08.000] <nbp>
+jandem: under PropertyReadNeedsTypeBarrier
+
+[13:52:45.000] <nbp>
+jandem: we remove the OOM handling a while back.
+
+[13:53:20.000] <nbp>
+jandem: I really don't like the approach a using "break" as a way to handle OOM, as we might collect wrong information, which is kind of worse.
+
+[13:54:22.000] <nbp>
+jandem: I also agree that in practice we are likely to OOM over and over, but as the compiler is running on multiple threads, we might in fact free space on the main thread while we are compiling.
+
+[13:54:45.000] <nbp>
+^ s/on multiple threads/on a different thread/
+
+[13:55:18.000] <nbp>
+jandem: so using "break" to handle OOM leave rooms for additional bugs :/
+
+[13:56:16.000] <nbp>
+jandem: (Bug 1245160)
+
+[13:57:12.000] <nbp>
+jandem: another idea I had was to collect OOM flags in a scope, similar to OOMUnsafe, but only report oom in the caller.
+
+[13:57:23.000] <nbp>
+jandem: this is kind of similar to the out-param solution.
+
+[13:58:30.000] <jandem>
+nbp: a lot of TI code tries to handle OOM gracefully, not sure if we should change that
+
+[13:59:07.000] <nbp>
+jandem: that is not the feeling that I got in these function :/
+
+[13:59:27.000] <nbp>
+jandem: then I am not sure what gracefully means.
+
+[14:00:22.000] <nbp>
+jandem: does that mean test cases which are even harder to reproduce?
+
+[14:01:25.000] <jandem>
+nbp: so what's the context here, we're doing an infallible allocation and expect ballast space?
+
+[14:02:47.000] <nbp>
+jandem: I "guess" what happens is that we are doing infallible / fallible allocations within the PropertyReadNeedsTypeBarrier / addTypes, and exhaust the ballast space for allocating MIR instructions.
+
+[14:03:47.000] <nbp>
+jandem: the reason I guess so is that this seems to be the only code which contains an allocating for loop.
+
+[14:04:27.000] <nbp>
+jandem: I guess we could add a OOMUnsafe section in these functions, and ensure that we have enough ballast space.
+
+[14:04:48.000] <jandem>
+nbp: do we call ensureBallast for each jsopcode? i wonder how much we're allocating there
+
+[14:05:00.000] <nbp>
+jandem: but this sounds that we might add failure where we used to have "graceful failures"
+
+[14:05:21.000] <nbp>
+jandem: yes, we do call ensureBallast before all the jsopcode.
+
+[14:06:11.000] <nbp>
+jandem: BallastSize = 16 KiB
+
+[14:09:22.000] <jandem>
+nbp: maybe the TI code is overzealous and fixing it will also improve performance? i mean that's a lot to allocate for a single jsop
+
+[14:10:45.000] <nbp>
+jandem: as I commented we are doing something which iterates over the number of objectCount * objectCount and allocate a vector which is also expressed in objectCount.
+
+[14:11:46.000] <nbp>
+jandem: I guess I could make a MemoryProfiler, and see if we have any extreme case similar to this one in our test suite.
+
+[14:51:34.000] <nbp>
+jandem: did you know that the ballast space is not continous?
+
+[14:52:23.000] <nbp>
+or, that we are not effectively requesting 16k, but only 4k
+
+[14:57:36.000] <jandem>
+nbp: hm
+
+[14:58:01.000] <nbp>
+jandem: these are early results, so there might be something wrong in the way I report/interpret data
+
+[14:58:52.000] <nbp>
+jandem: but now that I tihnk about it, by adding extra ensureBallast we might effectively not use a lot of the memory reserved in the LifoAlloc :/
+
+[15:01:01.000] <nbp>
+jandem: oh, I think I might have found one issue in ensureUnusedApproximate
+
+[15:01:26.000] <nbp>
+jandem: currently the allocator only look at the last chunk, while the ensureUnusedApproximate look for the remaining space of all pages.
+
+[15:03:43.000] <nbp>
+jandem: so, with enough fragmentation, caused by the allocation of 2 large consecutive vectors, we might actually always return true to ensureBallast()
+
+[15:06:00.000] <nbp>
+jandem: oh, getOrCreatechunk(…)
+
+[15:07:05.000] <nbp>
+jandem: still ensureBallast check for the remaining space, but it does not consider the fact the fragmentation as being an issue
+
+[15:07:23.000] <nbp>
+s/as being/is/
+
+[15:55:29.000] <jandem>
+nbp: hm i see
+
+[17:08:29.000] <nbp>
+jandem: our MIR is HUGE.
+
+[17:09:59.000] <nbp>
+jandem: among the largest infallible allocations I've seen so far we have:  [280 bytes] MBasicBloc, [208] MPhi (I guess we can do worse), [184] MDiv::New, …
+
+[17:23:02.000] <nbp>
+gkw: I think I found a nice way to locate all the OOM bugs by running the test suite :)
+
+[17:23:59.000] <nbp>
+gkw: This is unfortunately a bit slow, but I got interesting results so far, and a lot of future issues to fix.
+
+[17:25:06.000] <nbp>
+gkw: I will attach the patch & methodology to the meta bug.
+
+[18:17:19.000] <arai>
+are mips32/64 maintained yet?
+
+[19:40:44.000] <nbp>
+arai: they used to, are they not building anymore?
+
+
+2016-02-11
+[04:56:54.000] <arai>
+nbp: looks like, wasm related changes are not applied to mips tree
+
+[05:39:41.000] <arai>
+mostly, js::wasm::JumpTarget
+
+[05:43:45.000] <arai>
+hmm, https://hg.mozilla.org/mozilla-central/diff/abae331f049c/js/src/jit/mips-shared/Assembler-mips-shared.cpp
+
+[05:44:16.000] <arai>
+I'll apply some changes to mips macro assembler before moving branch* methods
+
+[05:44:29.000] <arai>
+to make it at least buildable
+
+[10:05:04.000] <nbp>
+arai: if mips is too hard to figure out, you can CC the persons who maintain the mips backend as you add such functions.
+
+[10:05:28.000] <nbp>
+bbouvier: ^
+
+[10:06:04.000] <bbouvier>
+nbp: i don't maintain the mips backend, sorry
+
+[10:06:18.000] <nbp>
+bbouvier: That's exactly what I am saying.
+
+[10:07:04.000] <arai>
+nbp: okay.  posted a patch fixes mips32/64 to bug 1245112, with it, I can build for mips32 and mip64
+
+[10:07:33.000] <arai>
+there are now 2 not-yet-implemented methods tho
+
+[10:07:56.000] <arai>
+I think it's out of the scope of bug 1245112
+
+[10:13:12.000] <nbp>
+jandem: We don't have any JitActivations which are made in masm, as far as I know, except maybe for asmjs, right?
+
+[10:13:51.000] <jandem>
+nbp: right, asm.js has an "inactive" one i think that's set to active later
+
+[11:40:35.000] <nbp>
+arai: ping
+
+[11:40:44.000] <arai>
+nbp: pong
+
+[11:41:12.000] <nbp>
+arai: in the branchTest32 patch, any reason to not move branchIfRope in the check_macroassembler_style section?
+
+[11:41:38.000] <nbp>
+arai: or you intent to move the declarations and definitions in later patches?
+
+[11:42:02.000] <arai>
+oh, is it supposed to move into the section?
+
+[11:42:15.000] <nbp>
+arai: everything which case, should.
+
+[11:42:37.000] <nbp>
+arai: the only detail is that they would have no annotation of architecture.
+
+[11:42:51.000] <arai>
+I see, I'll move it as Part 11
+
+[11:42:57.000] <nbp>
+arai: ok :)
+
+
+2016-02-12
+[03:18:06.000] <decoder>
+can someone with arm knowledge look into bug 1247832?
+
+[03:18:09.000] <decoder>
+it's an unboxed-arrays bug
+
+[03:18:56.000] <decoder>
+nbp: i already found a pgo bug. ill file tomorrow asap :)
+
+[10:02:41.000] <nbp>
+decoder: cool :)
+
+[13:58:29.000] <nbp>
+decoder: pgo issues have the potential of being existing issues :/
+
+[13:58:38.000] <nbp>
+gkw: ^
+
+[14:00:00.000] <nbp>
+decoder: just easier to trigger as the condition for removing branches is far less complex than what we have today.
+
+[14:21:04.000] <gkw>
+nbp: got it, thanks!
+
+[18:56:46.000] <nbp>
+jandem: we have Register64 types.
+
+[18:56:58.000] <jandem>
+nbp: i know
+
+[18:57:20.000] <nbp>
+ok, I was just reading the summary of the patch, going to do the feedback…
+
+[18:57:36.000] <jandem>
+nbp: but that's for the Registers, whereas this is for the LAllocations..
+
+[18:58:16.000] <nbp>
+I see
+
+[18:58:23.000] <jandem>
+(LAllocation / Register <-> LBoxAllocation / ValueOperand)
+
+[18:58:57.000] <jandem>
+maybe LInt64Allocation / Register64 later
+
+[19:03:45.000] <nbp>
+jandem: I like the fact that we have BOX_PIECES  which now becomes a tangible argument of the constructors, as the others.
+
+[19:04:33.000] <nbp>
+still, I recall that LAllocation was kind of overcrowded :/
+
+[19:05:55.000] <nbp>
+but I guess this is me having hard time following the hiearchy of classes based on reinterpret_cast of structures.
+
+[19:07:29.000] <nbp>
+I guess you will not change any of the internal, just make LInt64Allocation also be a set of 2 LAllocation, and not change anything in it.
+
+[19:09:03.000] <nbp>
+jandem: would it make sense to have something like:  LVirtual<ValueOperand> / LVirtual<Register>  / LVirtual<Register64> ?
+
+[19:09:04.000] <jandem>
+nbp: that's right
+
+[19:10:02.000] <nbp>
+jandem: in which case the type that we would have in the CodeGen appears as a parameter of the virtual register class (which uses LAllocation)
+
+[19:10:55.000] <jandem>
+nbp: hm.. i was also thinking instead of ValueOperand/Register64 we could have ValueRegister/Int64Register
+
+[19:12:01.000] <nbp>
+ValueOperand -> ValueRegister , I approve, getting rid of "Operand" from the MacroAssembler point of view is a good thing.
+
+[19:12:31.000] <nbp>
+Operand  fits more in the Assembler level today, as each architecture provide its own.
+
+[19:13:19.000] <nbp>
+Then I agree, that Int64Register makes more sense in relation to FloatRegister / ValueRegister
+
+[19:17:57.000] <nbp>
+Fun, I found a ResumePoint in Gecko's code base which has 21 out of 26 operands which values are "optimized-out"
+
+[19:26:36.000] <jandem>
+nbp: heh
+
+[19:26:59.000] <jandem>
+nbp: thanks for the quick feedback, will finish the patch next week
+
+[19:27:20.000] <nbp>
+jandem: no problem.
+
+[19:34:14.000] <nbp>
+jandem: baseline does not add any optimized-out value?
+
+[19:34:31.000] <jandem>
+nbp: i don't think so
+
+[19:35:05.000] <nbp>
+I am failing at mapping a resume point with the reconstructed frame of bl-bails
+
+[19:39:34.000] <nbp>
+I really don't understand how we could have a type-barrier triggering during OSR, if we are supposed to invalidate each time we observe a new type.
+
+[19:40:09.000] <nbp>
+jandem: ^ ?
+
+[19:40:49.000] <nbp>
+and in the current case, this is not even a new type, this is the same and unique object which ever got allocated.
+
+[19:42:44.000] <jandem>
+nbp: hm that's weird
+
+[19:43:42.000] <jandem>
+nbp: is it a local variable or an argument?
+
+[19:44:12.000] <nbp>
+jandem: oh, my bad, this is the result of a call from an XPCom function.
+
+[19:46:10.000] <jandem>
+nbp: ah
+
+[19:46:53.000] <nbp>
+somewhere on this line https://dxr.mozilla.org/mozilla-central/source/toolkit/crashreporter/test/browser/crashreport.sjs#60-61
+
+[19:52:20.000] <nbp>
+ok, seems to be that we have a typebarrier which triggers on the iterator of a BinaryInputStream
+
+[19:52:48.000] <nbp>
+or something nearby :/
+
+
+2016-02-13
+[20:42:34.000] <evilpie>
+I tried adding a cache for Proxy getelem, but the result is extremely modest
+
+[20:42:39.000] <evilpie>
+seems almost slower
+
+
+2016-02-15
+[13:01:50.000] <nbp>
+h4writer: ping?
+
+[13:07:58.000] <arai>
+nbp: can I land patches in bug 1245112 now ?  I'm going to prepare remaining part after that
+
+[13:08:39.000] <nbp>
+arai: sure, otherwise it might bitrot.
+
+[13:08:45.000] <arai>
+thanks :)
+
+[13:08:50.000] <nbp>
+arai: don
+
+[13:08:58.000] <nbp>
+'t forget the leave-open keyword
+
+[13:09:05.000] <arai>
+okay
+
+[13:15:29.000] <h4writer>
+nbp, pong
+
+[13:15:50.000] <nbp>
+h4writer: What do you think of the removal of onIonCompilation hook?
+
+[13:16:03.000] <nbp>
+h4writer: do you want us to keep it / remove it?
+
+[13:16:17.000] <nbp>
+h4writer: would you take over the maintenance of this hook?
+
+[13:18:27.000] <h4writer>
+nbp, if you don't want/need it anymore, we should indeed remove it. I don't think it is used anywhere else?
+
+[13:19:11.000] <nbp>
+h4writer: I had hopes that the devtools would use it, but have not heard from them last week.
+
+[13:22:03.000] <h4writer>
+nbp, yeah. If they are not interested, we shouldn't keep it. It has introduce some annoying bugs also. And if they ever want it back they can always request it. Adding it back doesn't seem that hard
+
+[13:25:00.000] <nbp>
+ok, sounds like I will just be sad, and land it then.
+
+[15:54:48.000] <jandem>
+h4writer: nice improvement from that windows bug
+
+[15:55:06.000] <h4writer>
+jandem, thanks. It was indeed a good start :D
+
+[15:55:37.000] <h4writer>
+jandem, hopefully I can go on some investigation soonish again
+
+[15:55:47.000] <h4writer>
+jandem, first need to get my backlog fixed ;)
+
+[15:56:12.000] <jandem>
+h4writer: yeah cool we're working on this
+
+[15:56:25.000] <h4writer>
+jandem, currently looking at 3d-morph in Edge. I'm not sure, but I suspect they have some optimization for "sin"
+
+[15:58:14.000] <h4writer>
+jandem, still need to find out if it is a cache or some clever optimization
+
+[15:59:07.000] <jandem>
+h4writer: hm the math cache was added for 3d-morph i think, maybe they have a better cache? ;)
+
+[15:59:15.000] <jandem>
+very cool we have the source code now
+
+[15:59:27.000] <h4writer>
+jandem, yeah indeed :D
+
+[16:17:09.000] <h4writer>
+jandem, cannot find any caching :0
+
+[16:18:07.000] <jandem>
+the plot thickens..
+
+[16:40:24.000] <h4writer>
+jandem, oh wow!
+
+[16:41:15.000] <h4writer>
+jandem, just found out what trick they pulled on 3d-morph
+
+[16:41:23.000] <h4writer>
+jandem, actually nothing shady
+
+[16:42:23.000] <h4writer>
+jandem, they swap inner with outer loop. And as a result don't need to compute the 'sin' for every innerloop (and outerloop), but only outerloop
+
+[16:53:05.000] <jandem>
+h4writer: ah interesting!
+
+[16:55:57.000] <nbp>
+h4writer: swap loop?
+
+[16:56:23.000] <h4writer>
+    for (var i = 0; i < nz; ++i) {
+
+[16:56:24.000] <h4writer>
+        for (var j = 0; j < nx; ++j) {
+
+[16:56:24.000] <h4writer>
+            a[3*(i*nx+j)+1]    = sin((j-1) * PI2nx ) * -f30
+
+[16:56:24.000] <h4writer>
+        }
+
+[16:56:24.000] <h4writer>
+    }
+
+[16:56:24.000] <h4writer>
+to
+
+[16:56:31.000] <h4writer>
+for (var j = 0; j < nx; ++j) {
+
+[16:56:31.000] <h4writer>
+    var b = sin((j-1) * PI2nx ) * -f30
+
+[16:56:31.000] <h4writer>
+    for (var i = 0; i < nz; ++i) {
+
+[16:56:32.000] <h4writer>
+            a[3*(i*nx+j)+1]  = b
+
+[16:56:34.000] <h4writer>
+        }
+
+[16:56:36.000] <h4writer>
+    }
+
+[16:57:12.000] <decoder>
+/me suggests renaming nx and nz as the variable names are too long and give away too much information
+
+[16:57:24.000] <decoder>
+oh and pi2nx is a no go
+
+[16:57:25.000] <nbp>
+h4writer: whoa …
+
+[16:57:31.000] <decoder>
+i could imagine what it actually means ;D
+
+[16:58:11.000] <h4writer>
+decoder, haha
+
+[16:59:02.000] <h4writer>
+nbp, I assume working around our bailing mechanism to accomplish that will be a pain :S
+
+[16:59:18.000] <nbp>
+h4writer: not exactly.
+
+[17:00:05.000] <jandem>
+h4writer: that requires some careful analysis btw; can't have any unknown side effects or bailouts
+
+[17:00:20.000] <h4writer>
+jandem, yeah indeed!
+
+[17:00:31.000] <nbp>
+h4writer: Currently bhackett made us generate tons of resume points because this help us keep shorter live-time, but to do so, this implies that we have to resume at the beginning of the loop.
+
+[17:00:50.000] <nbp>
+jandem: bailouts are not much of an issue here.
+
+[17:01:06.000] <nbp>
+jandem: but we should not re-enter after a bailout :P
+
+[17:01:49.000] <jandem>
+nbp: well you're filling the array differently so you have to know that's not observable after a bailout (inside a pruned branch or something)
+
+[17:02:25.000] <jandem>
+/me dinner
+
+[17:03:01.000] <nbp>
+h4writer: sounds to me that it would make much more sense to LICM a cache which is local to the function, and do something like:  for (var j =…) tmp[j] = sin(…) * …;  and then do the usual for-loops.
+
+[17:03:54.000] <h4writer>
+nbp, that would be easier indeed
+
+[17:04:57.000] <nbp>
+h4writer: that seems to be easy enough to do, and we could even allocate it on the stack, or have a pool of allocations for the cached values.
+
+[17:05:14.000] <nbp>
+h4writer: ^ for the caching vectors.
+
+[17:06:24.000] <h4writer>
+nbp, seems like nx might be quite large
+
+[17:06:41.000] <h4writer>
+nbp, therefore not sure about using the stack
+
+[17:07:15.000] <nbp>
+h4writer: using the stack make sense for small numbers, if nz is large.
+
+[17:08:17.000] <h4writer>
+nbp, does scalar replacement do something like this, that we can reuse?
+
+[17:09:21.000] <nbp>
+h4writer: Yes, but it is quite early in the pipeline, and it only does it with constant "nx" with no random accesses.
+
+[17:09:43.000] <nbp>
+h4writer: so, only if you use the array as an object :/
+
+[17:10:41.000] <h4writer>
+nbp, I was mostly thinking about reusing the MIR nodes of it?
+
+[17:11:01.000] <jandem-away>
+h4writer, nbp: they do this in the bytecode generator looks like? https://github.com/Microsoft/ChakraCore/blob/4e05cc2969af78179c3c39a4a4184ecc039e7263/Lib/Runtime/ByteCode/ByteCodeGenerator.cpp#L3956
+
+[17:11:26.000] <h4writer>
+jandem-away, hehe
+
+[17:13:20.000] <nbp>
+(only for loops around single assignment
+
+[17:13:33.000] <jandem-away>
+yeah that's some serious benchmarketing right there
+
+[17:13:36.000] <h4writer>
+jandem-away, that explains why += didn't work
+
+[17:13:46.000] <nbp>
+I wonder if this is something which is that frequent in image processing.
+
+[17:14:32.000] <nbp>
+jandem-away: h4writer: I think it would make sense to check if this applies a lot in gecko.
+
+[17:15:21.000] <h4writer>
+jandem-away, feels like doing something like nbp described: having a cache for loop invariant statements would also catch this and be more globally and make sense, I think?
+
+[17:15:47.000] <h4writer>
+and not be benchmark specific!
+
+[17:16:00.000] <nbp>
+h4writer: This would probably be possible to integrate to LICM.
+
+[17:17:00.000] <h4writer>
+nbp, would make most sense indeed
+
+[17:30:07.000] <h4writer>
+nbp, https://webkit.org/blog/5852/introducing-the-b3-jit-compiler/
+
+[17:30:15.000] <h4writer>
+nbp, => Reducing Pointer Chasing
+
+[17:30:32.000] <h4writer>
+nbp, seems like they also introduced this
+
+[17:30:54.000] <h4writer>
+nbp, IIUC that is one of the things you wanted to experiment with, right?
+
+[17:32:37.000] <nbp>
+h4writer: doing a pointer analysis is really easy on JavaScript, because the language does not give you much possibilities.
+
+[17:33:08.000] <h4writer>
+nbp, the paragraph is about using array of blocks/MIR's, instead of linked lists
+
+[17:33:41.000] <nbp>
+h4writer: oh … I haven't read it yet.
+
+[17:33:46.000] <nbp>
+/me will read …
+
+[17:34:05.000] <nbp>
+h4writer: and yes, but as a mean, not as a goal
+
+[17:34:31.000] <h4writer>
+nbp, even as a mean, it might be a good goal ;)
+
+[17:44:42.000] <nbp>
+oh, they have interesting ideas :)
+
+[17:52:26.000] <nbp>
+h4writer: hum … sounds a lot like THM.
+
+[17:52:35.000] <h4writer>
+nbp, THM?
+
+[17:52:53.000] <nbp>
+h4writer: Three Headed Monkey
+
+[17:53:04.000] <h4writer>
+nbp, ah :P
+
+[17:53:56.000] <nbp>
+h4writer: at least, they have all the concepts for the next step.
+
+[17:55:50.000] <nbp>
+h4writer: except maybe for one.
+
+[17:57:23.000] <h4writer>
+nbp, yes?
+
+[17:59:42.000] <nbp>
+h4writer: basically they answer the question, of is it possible to make a compiler faster by using a completely new graph representation.
+
+[17:59:57.000] <nbp>
+h4writer: which is good, this is one thing we do not have to proove anymore :)
+
+[18:00:57.000] <h4writer>
+nbp, hhehe :d
+
+[18:23:43.000] <nbp>
+"Tail duplication […] resulted in a >2% speed-up in the Octane geomean score."
+
+[20:17:53.000] <nbp>
+jandem: I think I figured one way this could happen, which is extremlly sad as this might happen quite frequently.  The problem is the following   for (…) { /* interpreter */ var x = alloc(); for (…) { /* baseline, fail OSR in Ion */ } }
+
+[20:18:00.000] <nbp>
+jandem-away: ^
+
+[20:18:45.000] <nbp>
+jandem-away: Thus, as we no longer monitor in the interpreter, we have missing type information for the result of the alloc() function.
+
+[20:19:21.000] <nbp>
+jandem-away: and when we attempt to OSR in the innermost loop, we bailout immediately because of the type barrier.
+
+[20:19:57.000] <nbp>
+jandem-away: which would mean that we wasted some compilation time, and an OSR + bailout for being stuck in Baseline.
+
+[20:20:16.000] <nbp>
+jandem-away: If this is true, I am quite stun we never noticed before :(
+
+
+2016-02-16
+[10:51:02.000] <nbp>
+h4writer: Apparently they removed the DSL that I mentionned, otherwise that's what it used to be: https://github.com/WebKit/webkit/blob/a00b4d86590c2504457059f5c049c9c40fa7a811/Source/JavaScriptCore/b3/B3AddressMatcher.patterns
+
+[11:02:54.000] <nbp>
+jandem: ping
+
+[11:09:08.000] <nbp>
+jandem: ok, I do not understand, the type is monitored in the interpreter, but it does not show up in IonCompilation.
+
+[11:09:39.000] <nbp>
+oh, because we have no baseline script yet …
+
+[11:34:47.000] <h4writer>
+nbp, yeah. we don't monitor types in the interpreter anymore
+
+[11:36:37.000] <h4writer>
+gkw++
+
+[11:51:36.000] <jandem>
+nbp: right
+
+[12:09:13.000] <nbp>
+jandem: would it make sense to monitor them in CanEnterAtBranch ?
+
+[12:09:59.000] <nbp>
+jandem: or to inject the Value of the baseline frame as part of the typeset of the OSR entry?
+
+[12:10:35.000] <jandem>
+nbp: aren't we doing that here? https://dxr.mozilla.org/mozilla-central/source/js/src/jit/IonBuilder.cpp#7659
+
+[12:11:02.000] <jandem>
+nbp: maybe that's not working for some reason?
+
+[12:11:58.000] <jandem>
+nbp: oh hm maybe we need to use this same information where we add the barriers
+
+[12:12:58.000] <nbp>
+jandem: I think we only do that for arguments and variables, but not for stack one.
+
+[12:13:31.000] <nbp>
+jandem: hum … this should be a varTypes.
+
+[12:13:48.000] <nbp>
+jandem: I will double check the result type set of the MPhi of the pre-header.
+
+[12:14:50.000] <jandem>
+nbp: ok
+
+[12:34:35.000] <nbp>
+jandem: I am not yet sure, but I think we set the backedge type to the loop header when we OSR, but we do not set the backedge type to the OSR / pre-header block.
+
+[12:35:14.000] <nbp>
+jandem: and the pre-header & osr are created before the loop header, with the types of the loop entry, and not the type of the backedge.
+
+[12:35:25.000] <nbp>
+jandem: I think this might the issue.
+
+[12:35:29.000] <jandem>
+nbp: ah makes sense
+
+[12:35:43.000] <jandem>
+nbp: weird we didn't run into this sooner
+
+[12:36:48.000] <nbp>
+jandem: indeed, because this is the kind of bug which would prevent us from doing OSR on the first loop iteration of the outer loop and cause us to invalidate the compilation.
+
+[12:37:07.000] <nbp>
+jandem: while running the innermost loop in baseline.
+
+[12:37:45.000] <nbp>
+jandem: the patch for re-entering on OSR after a bailout emphasized this issue, but I have no clue why we never noticed it before.
+
+[12:38:36.000] <jandem>
+nbp: maybe some benchmarks will show some improvements..
+
+[13:01:49.000] <nbp>
+jandem: ok, I found the issue.
+
+[13:02:16.000] <nbp>
+jandem: https://dxr.mozilla.org/mozilla-central/source/js/src/jit/IonBuilder.cpp#7652-7653
+
+[13:03:47.000] <jandem>
+nbp: oh this is an iterator? i see
+
+[13:04:02.000] <nbp>
+jandem: yes, this is code added with for-of.
+
+[13:04:25.000] <nbp>
+jandem: we have the issue in the browser, and since recently also in Array's for-of loops
+
+[13:04:40.000] <jandem>
+nbp: ah
+
+[13:04:48.000] <jandem>
+good find
+
+[13:05:11.000] <nbp>
+jandem: this is one of the damn f**k blocker of branch pruning :(
+
+[13:05:53.000] <nbp>
+/me use * to remain pollite :)
+
+[13:06:28.000] <jandem>
+nbp: yes landing large changes can be painful :(
+
+[13:07:23.000] <nbp>
+jandem: To be honest this is not even a large change, just a large bunch of modification.
+
+[13:08:03.000] <nbp>
+jandem: and I bet all the problem I see with branch pruning have been in the engine since ages …
+
+[13:08:39.000] <jandem>
+sure..
+
+[13:09:55.000] <nbp>
+jandem: any reason why we did not consider other stack slots as being valuable?
+
+[13:10:52.000] <jandem>
+nbp: i think it used to be that we didn't have for-of so the only values on the stack when we osr are for-in iterators, and we don't use their type information
+
+[13:11:14.000] <nbp>
+jandem: ok, make sense.
+
+[13:56:29.000] <gkw>
+h4writer: :)
+
+[13:56:44.000] <gkw>
+hopefully I have helped you folks w/ the huge influx on differential testing bugs these few days
+
+[13:57:18.000] <h4writer>
+gkw, I'm very happy for the testcase in bug 1247257 ;)
+
+[13:58:01.000] <h4writer>
+gkw, still need to work / clean my needinfo on those differential bugs. Was on pto last week.
+
+[13:58:34.000] <h4writer>
+I'll do them as quickly as possible
+
+[13:58:36.000] <gkw>
+h4writer: I see. I think I have cleared out my backlog of differential testing bugs. Once more gets fixed, more will be found hopefully in the future
+
+[13:58:50.000] <gkw>
+h4writer: no rush except for s-s ones, and fuzzblockers
+
+[13:59:30.000] <h4writer>
+gkw, having strange behaviour in JS isn't a security issue, but is still annoying for devs ;)
+
+[13:59:36.000] <gkw>
+sure, it is
+
+[13:59:44.000] <gkw>
+h4writer: what's so special about bug 1247257 ?
+
+[13:59:55.000] <h4writer>
+gkw, it is blocking enabling shared stubs
+
+[14:00:09.000] <h4writer>
+gkw, and I could only reproduce on try
+
+[14:00:27.000] <gkw>
+I see
+
+[14:00:38.000] <gkw>
+I'm glad I helped :)
+
+[14:02:14.000] <h4writer>
+you definitely did ;)
+
+[14:10:01.000] <nbp>
+jandem: apparently this is not the major issue with misc-basic-array-forof :/
+
+[14:13:02.000] <gkw>
+h4writer: I've separately got a weird stack from clang Linux builds with stock jsfunfuzz (impossible to reproduce): https://pastebin.mozilla.org/8859890
+
+[14:13:15.000] <gkw>
+nbp / jandem ^ does it ring a bell?
+
+[14:14:16.000] <nbp>
+gkw: This is a crash in the Jit or after smashing the stack.
+
+[14:14:32.000] <nbp>
+gkw: the last frame is a bogus non-rewrited stack slot.
+
+[14:14:39.000] <nbp>
+gkw: (usually)
+
+[14:15:42.000] <nbp>
+gkw: hum … a VMFunction.cpp, this might still be a plausible stack, can you use Tom gdb scripts to get better details?
+
+[14:16:46.000] <h4writer>
+gkw, yeah. Looks like Ion calling GreaterThan
+
+[14:16:58.000] <h4writer>
+gkw, stack doesn't look too strange
+
+[14:17:46.000] <h4writer>
+gkw, might be interesting to find out what the values of lhs and rhs are
+
+[14:22:15.000] <gkw>
+nbp / h4writer: more gdb output: https://pastebin.mozilla.org/8859892
+
+[14:22:59.000] <gkw>
+I don't think we can get the values of lhs rhs from that alone 
+
+[14:23:13.000] <nbp>
+gkw: (gdb)  x /512a $sp
+
+[14:23:38.000] <gkw>
+nbp: this output is already after-the-fact
+
+[14:23:47.000] <gkw>
+(they are reports in FuzzManager)
+
+[14:24:00.000] <nbp>
+gkw: oh … :(
+
+[14:29:51.000] <gkw>
+nbp / h4writer: will it still be useful if I file?
+
+[14:30:07.000] <nbp>
+gkw: I don't think so.
+
+[14:30:41.000] <h4writer>
+gkw, yeah. We currently lack enough information to do anything.
+
+[14:30:51.000] <gkw>
+:(
+
+[16:01:43.000] <h4writer>
+/me is a week gone and doesn't recognize MConstant anymore!
+
+[17:36:14.000] <nbp>
+h4writer: Do you recall the MPow issue?
+
+[17:36:28.000] <h4writer>
+nbp, which one :P
+
+[17:36:37.000] <nbp>
+h4writer: the Range Analysis one.
+
+[17:36:51.000] <h4writer>
+nbp, not by heart
+
+[17:38:56.000] <nbp>
+/me looking for tabs …
+
+[17:51:20.000] <nbp>
+h4writer: Bug 1239075
+
+[17:51:58.000] <nbp>
+h4writer: so this is not an MPhi issue.
+
+[17:53:29.000] <nbp>
+h4writer: do you think we might be able to reproduce a similar issue with other math operations?
+
+[17:54:02.000] <nbp>
+h4writer: I am starting to think that this is not possible because other math operations are truncatable, while MPow is not.
+
+[17:54:45.000] <nbp>
+h4writer: the MToInt32 added by IonBuilder is the one which is effectively removing branches.
+
+[17:55:21.000] <nbp>
+h4writer: branches where on one side we have the double branch and on the other side we have the int32 branch
+
+[17:56:06.000] <nbp>
+h4writer: If we were to remove a branch, we would flag all the operands of the resume point as having removed uses.
+
+[17:56:28.000] <h4writer>
+nbp, I don't think I blamed MPhi here
+
+[17:56:40.000] <nbp>
+h4writer: in which case range analysis will save the result for recovery.
+
+[17:57:05.000] <h4writer>
+nbp, and noted there was a larger issue here
+
+[17:57:12.000] <nbp>
+h4writer: so, I think the problem is in IonBuilder, when we insert the MToInt32.
+
+[17:57:42.000] <h4writer>
+nbp, Not sure about that. ToInt32 does what is requested
+
+[17:58:21.000] <nbp>
+h4writer: because we are lying to Range Analysis inputs.
+
+[17:58:44.000] <h4writer>
+nbp, lying?
+
+[17:59:09.000] <nbp>
+h4writer: we let Range Analysis beleive that MPow can return a number with no fractional part.
+
+[17:59:29.000] <nbp>
+h4writer: which is true, if the exponent has no fractional part.
+
+[17:59:48.000] <nbp>
+h4writer: and is not negative.
+
+[17:59:52.000] <h4writer>
+nbp, we say that we never observed a non-integer there and that we can assume in the future that will also be true
+
+[18:00:01.000] <h4writer>
+nbp, and as soon as that is not true we need to baiout
+
+[18:00:05.000] <h4writer>
+*bailout
+
+[18:00:07.000] <h4writer>
+and update our types
+
+[18:00:10.000] <nbp>
+h4writer: which is the same as removing a branch
+
+[18:00:30.000] <h4writer>
+nbp, we do this all the time... Everywhere where we can bailout, we didn't cover something
+
+[18:00:37.000] <nbp>
+h4writer: bailouts are branches which are removed from IonMonkey analysis.
+
+[18:00:39.000] <h4writer>
+nbp, MAdd can go from Integer to double upon overflow
+
+[18:00:45.000] <h4writer>
+nbp, that is a branch that is removed ...
+
+[18:01:07.000] <h4writer>
+nbp, this is not specific to MPow and MToInt32
+
+[18:01:28.000] <nbp>
+h4writer: but MAdd can only have a fractional part of one of its inputs has a fractional part.
+
+[18:01:28.000] <h4writer>
+nbp, that is also why I was saying: "I'm not sure how to fix this. My quick response would be to be thoroughly and mark everything as needing 'shouldClone'. Which would possible cause regressions..."
+
+[18:01:39.000] <nbp>
+h4writer: which is not the case of MDiv.
+
+[18:02:14.000] <nbp>
+h4writer: almost certainly, as we don't know how to recover Phi nodes.
+
+[18:02:22.000] <h4writer>
+nbp, yeah indeed
+
+[18:03:08.000] <nbp>
+h4writer: I tend to think that the issue comes from the early specialization of the code.
+
+[18:03:37.000] <nbp>
+h4writer: I guess the question is, can we reproduce the same issue with MDiv?
+
+[18:04:05.000] <nbp>
+h4writer: and otherwise, why would MDiv be covered, and not MPow
+
+[18:05:03.000] <h4writer>
+nbp, good question
+
+[18:08:39.000] <h4writer>
+nbp, gonna keep this open for tomorrow with a fresher head
+
+[18:13:26.000] <nbp>
+h4writer: oh … this fails with MDiv as well :(
+
+[18:13:55.000] <nbp>
+h4writer: Math.pow(x / 2, x) --> x / 2
+
+[18:30:42.000] <nbp>
+h4writer: FYI, the OSR-bailout patch which does not change  forof results is enough to fix the Gecko issue that I had, which prevented branch pruning from landing.
+
+[18:32:59.000] <nbp>
+\o/ as soon as I land branch pruning  forof would be only 2x slower than a simple C-like for loop.
+
+
+2016-02-17
+[14:05:49.000] <nbp>
+h4writer: ping, should we terminate the FxOS phones benchmarks?
+
+[14:06:02.000] <nbp>
+h4writer: I am thinking of using them as simple ARM board instead.
+
+[14:06:34.000] <nbp>
+h4writer: which would be probably way less noisy than running FxOS with it.
+
+[14:06:44.000] <h4writer>
+nbp, I think there is indeed no need to run benchmarks specific on FxOS
+
+[14:07:20.000] <h4writer>
+nbp, I'll still keep the android running. (If it doesn't fail too often)
+
+[14:07:37.000] <nbp>
+h4writer: are they noisy?
+
+[14:07:44.000] <nbp>
+h4writer: as noisy as FxOS?
+
+[14:08:06.000] <h4writer>
+nbp, less noisy
+
+[14:08:14.000] <nbp>
+h4writer: I think the devices might still be good as simple ARM board.
+
+[14:08:19.000] <h4writer>
+nbp, same ballpark as running browser on desktop
+
+[14:08:46.000] <nbp>
+h4writer: in which case we would have Fx for Android  vs Shell on the same device.
+
+[14:09:51.000] <h4writer>
+nbp, shell might be even better to have!
+
+[14:10:06.000] <h4writer>
+nbp, esp for regression detection
+
+[14:11:33.000] <nbp>
+h4writer: ok, I will keep that in mind if I ever get some spare time to shutdown these phones …
+
+[14:11:46.000] <h4writer>
+nbp, cool, thanks!
+
+
+2016-02-18
+[02:07:36.000] <hev>
+nbp: whether there are a real 64bits value compare with other value via branchTest32 on 64-bit platform?
+
+[10:25:29.000] <nbp>
+hev: I looked at all the paths calling into brannchTest32, and there is at least one in baseline.
+
+[10:26:27.000] <nbp>
+hev: IIUC, you just need to do a 32bits move to it-self on the register which is not loaded.
+
+[10:26:43.000] <nbp>
+hev: do you think this would be extremly costly?
+
+[10:27:43.000] <arai>
+what would be the best way to generate code for `!!(LoadFixedSlot(obj, SLOT) & MASK)` when inlining native function?
+
+[10:27:57.000] <arai>
+now I'm trying to use (MNot (MNot (MBitAnd MLoadFixedSlot MConstant)))
+
+[10:28:13.000] <arai>
+is there any other special instruction for these case?
+
+[10:28:58.000] <arai>
+the slot contains int32value
+
+[10:29:20.000] <arai>
+and mask is also int32 (actually fits into int8)
+
+[10:31:15.000] <arai>
+the problem with MBitAnd is that I cannot use infer method to specialize as int32, and need special constructor like MBitAnd::NewAsmJS
+
+[10:31:51.000] <arai>
+and now I'm wondering whether I'm going wrong way
+
+[10:51:02.000] <arai>
+this is the place I want to use that https://hg.mozilla.org/try/rev/de4aeab0f491#l3.24
+
+[11:03:43.000] <h4writer>
+arai, I think that might work. Another solution would be to add MToBoolean (like MToString, MToInt32, MToDouble...). We just didn't create it yet, since we didn't need it
+
+[11:05:16.000] <h4writer>
+arai, if you do. Feel free to update MNot::foldsTo to work on MNot(MNot()) and fold that to MToBool ;)
+
+[11:05:47.000] <h4writer>
+arai, (currently we only support some constants and triple MNot
+
+[11:06:25.000] <arai>
+h4writer: thanks, I'll look into it :)
+
+[11:08:47.000] <arai>
+h4writer: how do you think about adding MBitAnd::NewInt32Mask method to specialize as int32?
+
+[11:08:59.000] <arai>
+https://hg.mozilla.org/try/rev/de4aeab0f491#l4.13
+
+[11:09:11.000] <arai>
+it's actually same function as NewAsmJS
+
+[11:11:18.000] <h4writer>
+arai, I don't see big issues with it ;)
+
+[11:11:36.000] <arai>
+thank you :D
+
+[11:12:23.000] <h4writer>
+arai, for shared arrays, I made a MBinaryArithInstruction to have public "setInt32Specialization"
+
+[11:12:54.000] <h4writer>
+arai, as a result it might also be possible to do this with MBinaryBitwiseInstruction
+
+[11:13:39.000] <h4writer>
+arai, though the current approach seems also good
+
+[11:14:33.000] <arai>
+ah, it would be better
+
+[11:15:27.000] <nbp>
+arai: I am not sure to understand the context "when inlining native function" ?
+
+[11:15:45.000] <arai>
+it's RegExp flag getter
+
+[11:15:54.000] <nbp>
+arai: you are loading from a JSObject?
+
+[11:16:02.000] <arai>
+yes
+
+[11:16:12.000] <nbp>
+arai: the the value is in a reserved slot?
+
+[11:16:18.000] <arai>
+yes
+
+[11:16:56.000] <nbp>
+ok, so you are making attempts to hard-code the type information of this reserved slot?
+
+[11:17:23.000] <nbp>
+would there be any issue with the GC, as you are saving non-Value in a reserved slot?
+
+[11:17:57.000] <arai>
+I'm going to use single Int32Value for all RegExp flags
+
+[11:18:11.000] <arai>
+https://hg.mozilla.org/try/rev/de4aeab0f491#l7.56
+
+[11:18:52.000] <arai>
+so I think I can hardcode the type in MCallOptimize
+
+[11:20:23.000] <nbp>
+arai: hum … so your are trying to folds the reads of the flags.
+
+[11:21:08.000] <arai>
+yeah, I thought it could be possible, but not yet done
+
+[11:21:28.000] <arai>
+I was just trying to reduce the RegExpObject size
+
+[11:22:14.000] <nbp>
+doing so will also enable Alias Analysis & GVN to folds the reads into a single one.
+
+[11:23:04.000] <nbp>
+we don't have generic load/store in the MIR, which is sad.
+
+[11:23:26.000] <nbp>
+but also prevents some complex pointer aliasing rules.
+
+[11:25:22.000] <arai>
+will check iongraph to see if they're folded
+
+[11:25:47.000] <nbp>
+arai: looks for the "memory" annotations.
+
+[11:26:48.000] <arai>
+nbp: what is that?
+
+[11:27:19.000] <nbp>
+arai: this is the "dependeny" fields filled by alias analysis.
+
+[11:29:10.000] <arai>
+may I ask what those fields are?
+
+[11:42:06.000] <arai>
+looks like flag accesses in RegExp.prototype.flags are all folded into single LoadFixedSlot + multiple bitand's
+
+[11:43:16.000] <h4writer>
+/me spend too much time in codegenerator. Wrote: masm.peek(-1) instead of current->peek(-1)
+
+[11:43:20.000] <h4writer>
+arai, cool :D
+
+[11:44:21.000] <arai>
+and looks like MNot+MNot are disappeard at some point
+
+[11:46:18.000] <arai>
+they're in func00-pass08-Alias analysis-mir.gv, but not in func00-pass09-GVN-mir.gv
+
+[11:52:22.000] <arai>
+https://gist.github.com/arai-a/b3c481be3cb2aa54e3f0
+
+[11:53:00.000] <arai>
+nbp: there are some "memory ***" in the graph, do you mean them?
+
+[12:03:34.000] <h4writer>
+arai, yes: because of MTest::foldsTo understanding MNot ;)
+
+[12:04:50.000] <arai>
+h4writer: so, MToBoolean is not needed for this case?
+
+[12:04:58.000] <h4writer>
+arai, though without a test, like: "this.a = !!b;" will not get removed
+
+[12:05:27.000] <h4writer>
+arai, not required, but a nice follow-up bug ;)
+
+[12:06:08.000] <arai>
+I see :)
+
+[12:07:04.000] <arai>
+oh, just noticed that the flag accesses are folded into 2 loadfixedslot's, not single
+
+[12:07:08.000] <arai>
+I overlooked 2nd one
+
+[12:10:22.000] <arai>
+there are 5 accesses (global, ignoreCase, multiline, unicode, sticky), and loadfixedslot is done before global and unicode
+
+[12:11:35.000] <arai>
+maybe tweaking the RegExp.prototype.flags will remove 2nd one
+
+[12:47:27.000] <nbp>
+arai: yes, the *** represent the last aliasing instruction.
+
+[12:47:47.000] <nbp>
+arai: or the last instruction of the loop geader.
+
+[12:48:58.000] <arai>
+there are several "memory 3", and 3 is "3 start"
+
+[12:56:31.000] <arai>
+hmm, after tweaking RegExp.prototype.flags to get all flags at once, 2nd loadfixedslot disappears but MNot+MNot is not removed until LIR generation
+
+[12:57:02.000] <arai>
+anyway, not+not is not generated as JIT code in this case too
+
+[13:00:11.000] <nbp>
+arai: memory 3 (start)  are used to show that this does not alias anything but the input of the function.
+
+[13:00:47.000] <arai>
+ah, that make sense, thanks
+
+[15:52:33.000] <sstangl>
+everyone saw that JSC switched away from LLVM, yes?
+
+[15:54:33.000] <bbouvier>
+yep
+
+[16:31:40.000] <gkw>
+/me poked and saw https://trac.webkit.org/wiki/FTLJIT
+
+[16:32:09.000] <gkw>
+or https://webkit.org/blog/5852/introducing-the-b3-jit-compiler/
+
+[16:42:44.000] <nbp>
+h4writer: the link to the tracelogger example graphs is no longer valid: https://developer.mozilla.org/fr/docs/Mozilla/Projects/SpiderMonkey/Hacking_Tips#Using_the_TraceLogger_%28JS_shell%29
+
+[17:19:20.000] <nbp>
+gkw: Hannes posted the link a few days ago.
+
+[17:19:33.000] <nbp>
+gkw: Thanks :)
+
+
+2016-02-19
+[09:09:41.000] <h4writer>
+hev, thanks for the quick patch to fix MIPS!
+
+[10:02:14.000] <arai>
+h4writer: sorry I was totally wrong about the bug 1249235's patch Part 2
+
+[10:03:30.000] <arai>
+I need to be more careful :P
+
+[10:04:52.000] <arai>
+so, it loads fixed slot separately for checking unicode flag (UnicodeFlag = 0x10)
+
+[10:06:14.000] <arai>
+even after Part 2 :/
+
+[10:06:37.000] <h4writer>
+arai, so that .js change, doesn't make a difference?
+
+[10:06:57.000] <arai>
+h4writer: yes
+
+[10:07:36.000] <h4writer>
+arai, interesting and strange
+
+[10:07:47.000] <h4writer>
+arai, in that case, please land everything without the .js change
+
+[10:07:56.000] <arai>
+okay, thanks :)
+
+[10:08:11.000] <arai>
+I'll try modifying RegExpFlag value to see if the value of mask affects the load
+
+[10:08:38.000] <h4writer>
+arai, ok
+
+[10:10:51.000] <h4writer>
+nbp, ping
+
+[10:19:46.000] <h4writer>
+/me is not happy
+
+[10:29:03.000] <h4writer>
+Ow upon rereading it sounds like I'm unhappy because of nbp. Which I totally not intended. The reason for unhappiness is an unsettling discovery I made
+
+[10:32:10.000] <arai>
+even after swapping the value of StickyFlag(=0x08) and UnicodeFlag(=0x10), only unicode flag uses different register, that is loaded from different loadfixedslott
+
+[10:32:21.000] <arai>
+so the value of flag mask is not the reason
+
+[10:34:11.000] <h4writer>
+arai, maybe you can look at GVN and find out why it doesn't see them as equal?
+
+[10:34:31.000] <h4writer>
+arai, IONFLAGS=gvn and MLoadFixedSlot::foldsTo
+
+[10:35:13.000] <arai>
+h4writer: thanks, I'll try it
+
+[11:03:14.000] <nbp>
+h4writer: pong, I'll be back after lunch …
+
+[11:09:15.000] <h4writer>
+nbp, in that case can you pong after your break?
+
+[11:13:19.000] <arai>
+before GVN, only R.p.unicode doesn't have guardshape for loadfixedslot operand
+
+[11:18:03.000] <arai>
+the different what I can see is that regexp_unicode_impl doesn't receive `this` value as Rooted.  not sure if it's related tho
+
+[11:19:34.000] <arai>
+hm, changing regexp_unicode_impl doesn't change anything
+
+[11:26:18.000] <arai>
+swapping the order in R.p.flags doesn't change, still only R.p.unicode doesn't have guardshape
+
+[11:26:47.000] <arai>
+maybe I missed something when I add R.p.unicode?
+
+[11:46:11.000] <h4writer>
+nbp, jandem bug 1246200 comment 1 needs some serious discussion
+
+[11:58:04.000] <arai>
+this seems to be the reason https://dxr.mozilla.org/mozilla-central/source/js/src/vm/ObjectGroup.cpp#587
+
+[11:58:16.000] <arai>
+I guess, I should've removed flags from there
+
+[11:58:22.000] <arai>
+and source
+
+[11:58:30.000] <arai>
+as they're not property
+
+[12:02:57.000] <h4writer>
+arai, or should you add unicode there?
+
+[12:03:13.000] <arai>
+h4writer: yeah, both fixed the issue.
+
+[12:04:00.000] <arai>
+the line adds type information about the *own* property, right?
+
+[12:04:16.000] <arai>
+if not, I should add unicode there
+
+[12:05:09.000] <h4writer>
+arai, hehe. I'm grepping and navigating through the code to answer that. But that is not something I know too weel
+
+[12:05:12.000] <h4writer>
+well
+
+[12:05:24.000] <h4writer>
+arai, maybe jandem can answer it better
+
+[12:05:34.000] <arai>
+h4writer: thanks :)
+
+[12:06:06.000] <h4writer>
+my gut feeling would be to add it
+
+[12:10:36.000] <arai>
+filed bug 1249588 for it
+
+[12:11:08.000] <arai>
+I'll land bug 1249235 patch after fixing it
+
+[12:16:57.000] <nbp>
+h4writer: pong
+
+[12:24:19.000] <jandem>
+arai: ok i'll take a look soon
+
+[12:24:32.000] <arai>
+jandem: thank you :D
+
+[12:28:52.000] <jandem>
+np :)
+
+[12:30:31.000] <h4writer>
+nbp, https://bugzilla.mozilla.org/show_bug.cgi?id=1246200#c1
+
+[12:30:38.000] <nbp>
+h4writer: reload
+
+[12:30:42.000] <h4writer>
+ok :D
+
+[12:31:46.000] <nbp>
+h4writer: Recover instruction assume that we are working on the initial data flow, I agree.
+
+[12:31:56.000] <h4writer>
+nbp, indeed
+
+[12:32:54.000] <h4writer>
+nbp, so in that comment, you want to maintain (1) right?
+
+[12:33:30.000] <nbp>
+h4writer: yes, this is the initial idea.
+
+[12:34:07.000] <h4writer>
+nbp, how does that combine with GVN which happens before "sinking"
+
+[12:34:25.000] <h4writer>
+nbp, and GVN making decisions based on e.g. input type
+
+[12:36:53.000] <nbp>
+h4writer: currently GVN only do some constant propagation.
+
+[12:37:03.000] <nbp>
+h4writer: so this does not hurt recover instructions.
+
+[12:37:59.000] <h4writer>
+MCompare MIRType_Int32 MIRType_Boolean sticteq
+
+[12:38:03.000] <h4writer>
+nbp, ^^ not true
+
+[12:38:05.000] <nbp>
+h4writer: if we were to do some mutation of the data flow which are only valid in the int32 range, but not in the double range, then we would have this issue
+
+[12:38:33.000] <h4writer>
+nbp, we do this all the time ...
+
+[12:38:41.000] <nbp>
+h4writer: MCompare is not recovered on bailout
+
+[12:38:59.000] <nbp>
+h4writer: see MMathFunction::foldsTo
+
+[12:39:12.000] <h4writer>
+nbp, that is not needed.
+
+[12:39:18.000] <nbp>
+h4writer: I only see constant propagation
+
+[12:39:28.000] <h4writer>
+nbp, if we GVN MCompare, the uses have no uses and can be recovered
+
+[12:40:27.000] <h4writer>
+nbp, the problem is that an instruction that "can bail" has side effects, which we don't account for in the MIRGraph
+
+[12:40:52.000] <h4writer>
+nbp, and recover instructions can make them recovered and during recovery see that we executed the side effect
+
+[12:40:58.000] <h4writer>
+nbp, but our graph doesn't represent that
+
+[12:41:12.000] <h4writer>
+nbp, as a result the recover instruction don't represent that
+
+[12:41:20.000] <h4writer>
+nbp, and we can compute wrong results
+
+[12:41:24.000] <nbp>
+h4writer: indeed, which is why we have to keep the same data flow of recovered instructions.
+
+[12:41:57.000] <nbp>
+h4writer: ^ for instructions which are recovered on bailout, before making any destructive optimization.
+
+[12:42:01.000] <h4writer>
+nbp, that means the "recovered instructions" must be taken before "ANY" optimization
+
+[12:42:49.000] <nbp>
+h4writer: as soon as we want to make destructive optimization to some path, which is what range analysis is doing.
+
+[12:43:57.000] <nbp>
+h4writer: which does not mean that this has to be the first thing we ever do.
+
+[12:44:24.000] <nbp>
+h4writer: nor that recover instruction will replicate the whole data-flow a second time.
+
+[12:46:00.000] <nbp>
+h4writer: but this might imply that we have to duplicate uses, to recover them on bailout too if we want to make a destructive optimizations, which is not done anywhere yet.
+
+[12:46:34.000] <h4writer>
+nbp, I don't really agree that GVN isn't a destructive optimization
+
+[12:47:22.000] <h4writer>
+nbp, the compare I showed, will get translate into MConstant false. Where we do all sort of optimization with
+
+[12:47:40.000] <h4writer>
+nbp, but all code in between the MCompare and the eventually bailout, will assume that answer is always false
+
+[12:47:43.000] <nbp>
+h4writer: then we should create recover instructions in destructive optimizations made by the foldsTo functions too …
+
+[12:48:00.000] <h4writer>
+nbp, yes
+
+[12:49:16.000] <h4writer>
+nbp, which brings another problem
+
+[12:50:43.000] <nbp>
+h4writer: what surprizes me, is that recover instructions have been around for almost 2y, and we only discover these issues now.
+
+[12:50:46.000] <h4writer>
+nbp, recovering is destructive in itself. As a result if we marked and replaced something with a recover instruction, we cannot do this in a subsequent pass now
+
+[12:50:56.000] <nbp>
+h4writer: so, is this really a recover instruction issue?
+
+[12:51:33.000] <h4writer>
+nbp, I did bring this up a long time ago too
+
+[12:51:44.000] <nbp>
+h4writer: where? when?
+
+[12:51:55.000] <nbp>
+h4writer: I do not recall reading that.
+
+[12:52:05.000] <h4writer>
+nbp, I've discussed to make all bailing instructions not recoverable
+
+[12:52:14.000] <h4writer>
+nbp, which was the same issue we are seeing now
+
+[12:52:26.000] <nbp>
+h4writer: recently, in the Range Analsysi issue of MPow?
+
+[12:52:50.000] <h4writer>
+nbp, I think it is already a year ago or something and convinced me of another approach
+
+[12:52:57.000] <h4writer>
+nbp, this was with MinMax I think
+
+[12:53:46.000] <h4writer>
+nbp, I think the reason we only see this now, is because recover instructions are only getting used now. We used to have the system but it didn't trigger often
+
+[12:53:51.000] <nbp>
+h4writer: I think I recall.
+
+[12:54:42.000] <nbp>
+h4writer: we have no more uses of recover instruction than since scalar replacement got added, a bit more than 1y ago.
+
+[12:55:43.000] <h4writer>
+nbp, indeed. A separate issue might be to make sure fuzzers can find issues in recover instructions faster!
+
+[12:56:34.000] <h4writer>
+nbp, and it took me a long time to be convinced this was a structural issue. And not some other bug
+
+[12:56:41.000] <nbp>
+h4writer: converting instruction to recover instruction is destructive, but I think we could always do it, and a pointer to all MDefinition* that there is a Recovered-on-bailout replacement for this input.
+
+[12:57:12.000] <nbp>
+s/and a pointer/and add a pointer/
+
+[12:57:39.000] <nbp>
+h4writer: this way, even if it is destructive, we can still have a pointer to the original data-flow.
+
+[12:57:45.000] <h4writer>
+nbp, right
+
+[12:57:59.000] <h4writer>
+nbp, that might work.
+
+[12:58:42.000] <h4writer>
+nbp, and recovering need to always recover those operands
+
+[12:59:07.000] <nbp>
+h4writer: only if we made destructive optimizations, which is not always the case.
+
+[12:59:27.000] <h4writer>
+nbp, I mean: "those operands if present"
+
+[12:59:42.000] <h4writer>
+nbp, which are only added upon destructive optimization
+
+[13:00:33.000] <nbp>
+h4writer: sounds like you have a good idea of what this might look like, do you want to do it, before taking over the Sink pahse?
+
+[13:00:57.000] <h4writer>
+nbp, that would also fix https://bugzilla.mozilla.org/show_bug.cgi?id=1246200#c3 without juggling with passes
+
+[13:01:40.000] <nbp>
+h4writer: yes, but this might require better instrumentation in all the phases.
+
+[13:01:50.000] <h4writer>
+nbp, I agree this is a potential fix. (I'm not making comments or made my mind about which is the best solution)
+
+[13:02:20.000] <nbp>
+h4writer: this is the incremental approach of the fix.
+
+[13:02:22.000] <h4writer>
+nbp, since this is structural I think it would be best to get all potential fixes and see the benifits/problems before going ahead
+
+[13:02:38.000] <h4writer>
+*a list of potential fixes
+
+[13:03:24.000] <h4writer>
+nbp, though it seems one of the better ones. But it also means we need to create a pointer in every MIR that might duplicate all operands of it
+
+[13:03:49.000] <h4writer>
+nbp, as a result, the better recover instructions become the more places we will have doulbe the amount of operands
+
+[13:04:27.000] <h4writer>
+nbp, ... just saying that it is easy to neglect that, without having a list of solutions and plus and minus points
+
+[13:04:45.000] <nbp>
+h4writer: if we do it eagerly at the beginning, we might still need a pointer anyway, because we would not want to capute the input of operations which are not changed with destructive operations, but only recall their results.
+
+[13:04:58.000] <nbp>
+s/capute/capture/
+
+[13:05:49.000] <h4writer>
+nbp, oh. I think in space requirements, duplicating eagerly or doing it upon destructive operations looks the same
+
+
+2016-02-22
+[12:33:29.000] <nbp>
+arai: do you think it would be doable to have a fake-architecture which correspond to the coding of Values, would this help factor implementation of branchTestInt32 / testInt32 / splitTag ?
+
+[13:15:31.000] <nbp>
+h4writer: re-pong?
+
+[13:15:48.000] <h4writer>
+nbp, hey
+
+[13:16:08.000] <nbp>
+h4writer: apparently I ponged you, just after you left
+
+[13:16:30.000] <h4writer>
+oh did I disconnect :(
+
+[13:16:39.000] <h4writer>
+I didn't know
+
+[13:16:52.000] <h4writer>
+nbp, so I was thinking about this: "we need to keep original graph"
+
+[13:17:15.000] <h4writer>
+nbp, and how we could do this with "keeping track of every destructive operation"
+
+[13:17:34.000] <h4writer>
+nbp, but I think that might not cut it
+
+[13:18:01.000] <h4writer>
+nbp, "the original graph" = "the jsbytecode code"
+
+[13:18:17.000] <h4writer>
+nbp, not the ionbuilder MIR graph
+
+[13:18:34.000] <nbp>
+h4writer: simple, if every instruction has a pointer to the original returned value, we could have 3 states:  null ~= original graph; 1 ~= new instruction; …else… ~= pointer to the original graph
+
+[13:18:49.000] <h4writer>
+nbp, since we need all instructions to work like they would in "jsbytecode"
+
+[13:19:00.000] <nbp>
+h4writer: this is not true.
+
+[13:19:07.000] <h4writer>
+nbp, the MIR graph is already a shortcut from the jsbytecode and doesn't cover everything
+
+[13:19:32.000] <nbp>
+h4writer: ok, but we cannot execute jsbytecode instruction in recover instructions.
+
+[13:19:40.000] <h4writer>
+nbp, indeed!
+
+[13:20:21.000] <nbp>
+h4writer: also, we transcode some operation into multiple MIR, which can be recovered independently
+
+[13:20:43.000] <h4writer>
+nbp, but the MIR (even multiple) don't exactly describe what would have happened if we ran in jsbytecode
+
+[13:21:17.000] <h4writer>
+nbp, the MIR could only work for some types. We could have used TI to infer information that is not correct anymore ...
+
+[13:21:47.000] <nbp>
+h4writer: technically the MIR should be able to handle everything and TI should annotate the bytecode.
+
+[13:22:03.000] <h4writer>
+nbp, we could have specialized a native call after checking the input types
+
+[13:22:03.000] <h4writer>
+nbp, those can all be wrong now!
+
+[13:22:13.000] <nbp>
+h4writer: so, technically we should be able to have no MIR, and do the inlining based on the bytecode.
+
+[13:22:40.000] <h4writer>
+nbp, in our current code, "the MIR should be able to handle everything and TI should annotate the bytecode." is not true
+
+[13:22:44.000] <nbp>
+h4writer: This is why I hate IonBuilder.
+
+[13:22:58.000] <h4writer>
+nbp, that is why I wanted something called HIR too
+
+[13:23:28.000] <nbp>
+h4writer: I wnted to have jsbytecode :P
+
+[13:23:40.000] <nbp>
+h4writer: a control flow graph of jsbytecode.
+
+[13:23:47.000] <h4writer>
+nbp, but sadly we don't have that now
+
+[13:24:57.000] <h4writer>
+nbp, and we might need that, if the proposed solution of Friday needs to work
+
+[13:26:18.000] <h4writer>
+nbp, any other ideas that might be easier/quicker?
+
+[13:26:27.000] <nbp>
+h4writer: Welcome to the world of unplanned modifications :(
+
+[13:26:53.000] <nbp>
+h4writer: We can move the sink phase earlier in the pipeline.
+
+[13:27:17.000] <h4writer>
+nbp, before IonBuilder? Since else I don't see how it fixes the issue?
+
+[13:28:04.000] <arai>
+nbp: what does "fake-architecture" mean?
+
+[13:28:18.000] <nbp>
+arai: nan-boxing architecture?
+
+[13:28:30.000] <nbp>
+arai: pun-boxing architecture?
+
+[13:28:57.000] <arai>
+nbp: so, adding them to the hierarchy of MacroAssembler?
+
+[13:29:01.000] <nbp>
+arai: such that we can distinguish / factor by other terms than the targetted architecture, but by terms which are common to multiple.
+
+[13:29:51.000] <nbp>
+arai: no, just having other files to define the MacroAssembler::* functions
+
+[13:30:27.000] <nbp>
+arai: DEFINED_ON(32bitspacking, 47bitspacking)
+
+[13:30:31.000] <arai>
+nbp: ah, nice
+
+[13:30:57.000] <nbp>
+arai: or  PER_BOXING_TYPE
+
+[13:31:13.000] <h4writer>
+nbp, since we do this optimizations already in IonBuilder. E.g. MCallOptimize, e.g tryGetPropXXX ...
+
+[13:31:37.000] <arai>
+sometimes I was thinking it would be nice to have shared code for 32bit/64bit
+
+[13:32:15.000] <arai>
+nbp: do they always same as 32bit/64bit ?
+
+[13:32:31.000] <nbp>
+arai: unfortunately no.
+
+[13:32:34.000] <arai>
+oh
+
+[13:35:11.000] <arai>
+anyway, I agree that making fake-architecture would be a nice idea
+
+[13:35:54.000] <arai>
+there are still copy-pasted or almost-copy-pasted code between each archs
+
+[13:36:05.000] <nbp>
+arai: the question, is how much code would this save.
+
+[13:37:35.000] <arai>
+hm, okay, I'll try applying it to branch-related methods to see the benefit
+
+[13:43:06.000] <h4writer>
+nbp, anything else we can do?
+
+[13:44:23.000] <nbp>
+h4writer: so, the goal is to make sure we never miss the original graph?
+
+[13:44:39.000] <nbp>
+h4writer: the one on which no TI / no optimization got made?
+
+[13:45:09.000] <nbp>
+h4writer: One of the question I wonder is, if this is necessary to consider all the graph.
+
+[13:45:27.000] <nbp>
+h4writer: can we only consider the part of the graph that we can recover on bailout?
+
+[13:46:01.000] <nbp>
+h4writer: because, if we cannot recover it on bailout, then we are not allowed to do any destructive optimizations (apart from opitimized_out values)
+
+[13:46:28.000] <h4writer>
+nbp, the goal is to find a strategy to get have recover instructions without encoding wrong statements that could lead to wrong results
+
+[13:46:53.000] <nbp>
+h4writer: so, knowing that we do generate some optimized_out values based on the implicitlyUsed / UseRemoved flags, I am confident that even if our graph does not look like the original jsbytecode, it is quite close.
+
+[13:47:42.000] <h4writer>
+nbp, it is indeed quite close, but it is on the details it fails ...
+
+[13:48:11.000] <nbp>
+h4writer: ok, can you find an issue which does not involve recover instruction which would fail on bailout?
+
+[13:48:33.000] <nbp>
+h4writer: due to a destructive optimization?
+
+[13:48:45.000] <h4writer>
+nbp, as far as I understand, this issue is only present when recovering instructions that can bail
+
+[13:49:37.000] <h4writer>
+nbp, since the bails/guards are made to make sure we stop executing during that instructions, since the operations behind that instructions assume things
+
+[13:50:04.000] <nbp>
+h4writer: because we are not supposed to do any destructive optimizations, if we are unable to recover them properly, which is why the implictlyUsed/ USeRemoved flags are made for.  They are made to prevent optimizations if we know that we don't have a way to find all the uses in which the value is supposed to flow into.
+
+[13:50:53.000] <nbp>
+h4writer: Ok, guards … We do not set UseRemoved flag to any instruction when we add a guard?
+
+[13:51:52.000] <h4writer>
+nbp, guards are already not allowed to be on recover path because of this:
+
+[13:51:52.000] <h4writer>
+https://dxr.mozilla.org/mozilla-central/source/js/src/jit/Sink.cpp?case=true&from=Sink.cpp#60
+
+[13:52:58.000] <nbp>
+h4writer: the fact that we do not recover guards is something else.
+
+[13:53:48.000] <h4writer>
+nbp, and we can do destructive optimization in between the "recovere instruction that can bailout" and the "bailing instruction" even with " implictlyUsed/ USeRemoved flags" on the "recover instruction that can bailout"
+
+[13:54:06.000] <nbp>
+h4writer: "guards are made to make sure we stop executing …", which implies that there is a branch in which the dataflow is different, or that dataflow has different implictations.
+
+[13:54:58.000] <h4writer>
+nbp, we are in some undefined behaviour/state when we are in between that "recover instruction that can bailout" and the "bailing instruction". Since we assume the recover instruction won't bailout
+
+[13:55:10.000] <h4writer>
+nbp, but we cannot fix the mess if we happen to get into that state
+
+[13:55:16.000] <nbp>
+h4writer: UseRemoved / ImplicitlyUse are made to account that we removed part of the data-flow, but a guard does not remove a part of the data-flow, it removes part of the types/annotations that would have been on the dtaa-flow
+
+[13:55:30.000] <h4writer>
+/me is not talking about guards anymore
+
+[13:55:58.000] <h4writer>
+/me just wanted to refresh your memory we already don't allow guards to be recovered
+
+[13:56:22.000] <nbp>
+h4writer: Yes, recover instruction are sinkable instructions, like math.
+
+[13:56:37.000] <nbp>
+h4writer: which have no side-effect.
+
+[13:57:23.000] <nbp>
+h4writer: I know that we do not recover guards, but guards are changing the data-flow, thus the original graph, thus what we are expecting to recover
+
+[13:57:59.000] <h4writer>
+nbp, how does bailing not change data-flow?
+
+[13:58:07.000] <nbp>
+h4writer: Thus we make destructive changes to the data-flow, because we do not expect any changes to the data-flow
+
+[13:58:18.000] <h4writer>
+nbp, in most cases we change data-flow
+
+[13:58:53.000] <nbp>
+h4writer: bailing does not change the "data"-flow, it just reorder the instruction, but the data-flow should remain the same.
+
+[13:59:21.000] <nbp>
+h4writer: the problem is what the guards are doing.
+
+[13:59:34.000] <nbp>
+h4writer: or what they are implictly doing to this data-flow
+
+[14:00:13.000] <h4writer>
+nbp, bailing is a cheap word for saying: "I don't support this case in my opcode. Please bail to baseline that does support this. And hopefully when I rebuild my ion graph I adjust the assumptions made and we don't have to bailout anymore"
+
+[14:00:24.000] <h4writer>
+nbp, as a result this change "data"-flow
+
+[14:00:39.000] <nbp>
+h4writer: no.
+
+[14:00:51.000] <h4writer>
+,
+
+[14:00:51.000] <h4writer>
+?
+
+[14:01:15.000] <nbp>
+h4writer: if bailing were to change the data-flow then we would have correctness issues on allo bailouts.
+
+[14:01:29.000] <nbp>
+s/allo/all/
+
+[14:01:57.000] <h4writer>
+no
+
+[14:02:01.000] <h4writer>
+nbp, It changes the data-flow ON the uses of the instruction
+
+[14:02:47.000] <nbp>
+h4writer: that's not the bailout which change the data-flow, that's the destructive optimization which should have been prevented during the compilation.
+
+[14:03:19.000] <h4writer>
+nbp, been prevented?
+
+[14:04:58.000] <h4writer>
+nbp, no. After a normal bail. We can assume (=destructive optmiziation I think you are talking about) that all uses will only see the types/constants/... of that non-bailed instructions
+
+[14:05:06.000] <nbp>
+h4writer: we made an optimization, which modified the data flow, because we added a guard/bailout which did not reflected the filtered information on the data-flow, thus did not prevent the destructive optimization from removing a BitAnd, thus caused the recover instruction to encode an invalid data-flow, thus cause the correctness issue
+
+[14:05:48.000] <nbp>
+h4writer: the bailout does not change the data-flow.
+
+[14:06:01.000] <nbp>
+h4writer: the miss-guided optimization did.
+
+[14:06:17.000] <h4writer>
+nbp, nothing is wrong with the optimization ...
+
+[14:06:18.000] <nbp>
+h4writer: then the question is what information is missing to prevent this optimization.
+
+[14:06:30.000] <h4writer>
+nbp, the optimization can and should happen!
+
+[14:06:45.000] <nbp>
+h4writer: or to ensire that we can do this optimization, while recovering the initial graph.
+
+[14:08:39.000] <nbp>
+h4writer: the optimization modified the data-flow, without keeping a copy for the recovered-on-bailout path.
+
+[14:08:56.000] <nbp>
+h4writer: This is the bug.
+
+[14:09:33.000] <h4writer>
+nbp, the reason I'm not agreeing is: "the optimization modified the data-flow"
+
+[14:10:06.000] <nbp>
+h4writer: DoA -> DoB -> DoC  is transformed into  DoA -> DoC ?
+
+[14:10:14.000] <h4writer>
+nbp, "the optimization" we are talking about here is: "Ion in totality"
+
+[14:11:06.000] <nbp>
+h4writer: Do we have the same problem if we prevent all instructions to be recovered-on-bailout?
+
+[14:11:13.000] <h4writer>
+nbp, even a clean MIR graph without optimization passes enabled, is not a good graph to base our recover instructions on
+
+[14:11:35.000] <nbp>
+h4writer: I disagree.
+
+[14:11:37.000] <h4writer>
+nbp, " Do we have the same problem if we prevent all instructions to be recovered-on-bailout?" explain?
+
+[14:12:20.000] <nbp>
+h4writer: If we disable recovered instruction, then we should Always reconstruct baseline frames, with no destructive optimizations allowed?
+
+[14:13:01.000] <nbp>
+h4writer: Thus, without recovered instruction, our data-flow is correct, and we do not make destructive optimizations.
+
+[14:13:07.000] <h4writer>
+nbp, "If we disable recovered instruction, then we will Always reconstruct baseline frames", yes
+
+[14:13:13.000] <nbp>
+h4writer: unless we also have to problem?
+
+[14:13:44.000] <nbp>
+h4writer: correction, we will always reconstruct "correct" baseline frames, without correctness issue?
+
+[14:13:54.000] <h4writer>
+nbp, yes
+
+[14:14:12.000] <nbp>
+h4writer: Good, so our data-flow is correct, when we have no recover instruction?
+
+[14:14:14.000] <h4writer>
+nbp, and only because of those "bailing instructions"
+
+[14:14:18.000] <h4writer>
+nbp, yes
+
+[14:15:36.000] <nbp>
+h4writer: ok, so these bailing instructions are mutating the information on the data-flow?
+
+[14:16:46.000] <nbp>
+h4writer: recover instructions are capturing one data-flow to execute it later on.  In no way it mutate the data-flow, correct?
+
+[14:17:10.000] <h4writer>
+nbp, the bailing instructions "guard" that everything after this instruction OR (1) has the correct type in order that the next instructions are correct (2) upon unsupported type/value, bail into a space that can handle it.
+
+[14:18:32.000] <nbp>
+"or" does not bailout.
+
+[14:18:32.000] <h4writer>
+nbp, recover instruction delay the execution and as a result makes: "unsupported types/value, go further in the graph, without going to a space that can handle it"
+
+[14:18:58.000] <nbp>
+h4writer: ^ I disagree
+
+[14:19:37.000] <nbp>
+h4writer: unsupported types/value go futher in the graph, because the graph which is encoded does not supports it.
+
+[14:20:13.000] <nbp>
+h4writer: That's not recover instruction fault, if the graph which is encoded with recover instruction does not support the inputs it receive.
+
+[14:20:39.000] <nbp>
+h4writer: right?
+
+[14:21:19.000] <nbp>
+h4writer: The problems is not from recover instruction, but from the graph that we encode with recover instructions.
+
+[14:22:02.000] <nbp>
+h4writer: the problems comes from the fact that when we encode this graph with recover instruction, this is already too late because the graph is already mutated.
+
+[14:22:50.000] <nbp>
+h4writer: the graph is already mutated, because we assumed that it was safe base on the result type / Range analysis / …
+
+[14:23:18.000] <nbp>
+h4writer: the problem is that we should have created recover instruction before mutating this graph.
+
+[14:23:36.000] <h4writer>
+nbp, which is what I'm saying. If the recover instructions would recover "jsopcodes graph". Everything would be fine
+
+[14:23:37.000] <nbp>
+h4writer: So, we are lacking information to tell us that the graph is not safe for mutation.
+
+[14:24:02.000] <h4writer>
+nbp, since it wouldn't encounter MIR's that can bail
+
+[14:24:25.000] <nbp>
+h4writer: but jsopcode are not safe for recovery, because of side-effects.
+
+[14:26:34.000] <h4writer>
+[Block 1]
+
+[14:26:34.000] <h4writer>
+((1) ......) <- resume point
+
+[14:26:34.000] <h4writer>
+...
+
+[14:26:35.000] <h4writer>
+MAdd
+
+[14:26:37.000] <h4writer>
+...
+
+[14:26:39.000] <h4writer>
+...
+
+[14:26:41.000] <h4writer>
+MCall
+
+[14:26:43.000] <h4writer>
+((1) ........) <- resume point
+
+[14:26:45.000] <h4writer>
+damn
+
+[14:26:47.000] <h4writer>
+f
+
+[14:26:49.000] <h4writer>
+f
+
+[14:26:51.000] <h4writer>
+f
+
+[14:26:53.000] <h4writer>
+f
+
+[14:26:56.000] <h4writer>
+[Block 1]
+
+[14:26:57.000] <h4writer>
+((1) ......) <- resume point
+
+[14:26:59.000] <h4writer>
+...
+
+[14:27:01.000] <h4writer>
+MAdd
+
+[14:27:05.000] <h4writer>
+...
+
+[14:27:07.000] <h4writer>
+...
+
+[14:27:09.000] <h4writer>
+MCall
+
+[14:27:11.000] <h4writer>
+((2) ........) <- resume point
+
+[14:27:13.000] <h4writer>
+If we look at this example
+
+[14:27:15.000] <h4writer>
+MAdd can bail
+
+[14:27:35.000] <h4writer>
+it has a resumepoint (1) which is correctly encoded and makes sure that there is no correctness issues
+
+[14:28:01.000] <h4writer>
+Now think about the fact that MAdd is recovered ?
+
+[14:28:15.000] <h4writer>
+in that case the MCall will bail and will take resumepoint (2)
+
+[14:29:06.000] <h4writer>
+Since MAdd should bailout, resumepoint (2) is incorrect
+
+[14:29:45.000] <h4writer>
+every resumepoint after (1) is incorrect if MAdd should have been bailed, but couldn't because it is now on the recover path
+
+[14:29:46.000] <nbp>
+h4writer: Which is why we recover Double-Add.
+
+[14:29:55.000] <nbp>
+h4writer: an not Int32-Add
+
+[14:30:32.000] <h4writer>
+nbp, but the resume point (2) cannot handle "result of double add"
+
+[14:30:56.000] <h4writer>
+nbp, it never know how to do that. It was only aware that it could be int
+
+[14:31:20.000] <h4writer>
+nbp, and that has all these consequences
+
+[14:31:23.000] <nbp>
+h4writer: how could it be aware?  By what data-flow?
+
+[14:31:37.000] <h4writer>
+nbp, indeed data-flow
+
+[14:31:39.000] <nbp>
+if we have a data-flow, then why do we recover it?
+
+[14:32:25.000] <h4writer>
+nbp, why do we recover it? Since it has no uses
+
+[14:32:54.000] <nbp>
+h4writer: ^ so how do we assume the path, if it has no uses?
+
+[14:33:12.000] <nbp>
+h4writer: if it has no uses, then it cannot be part of the control flow.
+
+[14:33:30.000] <h4writer>
+nbp, oh hocus pocus of a jit compiler!
+
+[14:33:49.000] <h4writer>
+nbp, anything can do that...
+
+[14:34:27.000] <h4writer>
+nbp, any optimization. Any ionbuilder MIR thing
+
+[14:34:54.000] <h4writer>
+nbp, and even if it has uses. It could be uses that also become recovered ...
+
+[14:35:49.000] <nbp>
+h4writer: so your claim is that all the guards are bogus, because we do not capture the recover-instruction equivalent when we are in IonBuilder?
+
+[14:36:44.000] <h4writer>
+nbp, "so your claim is that all the guards are bogus" explain this to me? Since that is nothing  I said
+
+[14:36:44.000] <nbp>
+h4writer: my claim is that it is safe to have recover instructions, as long as we do not make destructive optimizations, which would change the data-flow.
+
+[14:37:06.000] <nbp>
+h4writer: which is what we do, we change the data-flow of the double-computed math when we are doing Int32 optimizations.
+
+[14:38:52.000] <nbp>
+h4writer: you said this are guards inserted by IonBuilder which are changing things by some "hocus pocus" of the jit compiler, and we should only recover jsbytecode.
+
+[14:39:37.000] <h4writer>
+nbp, so how did I say that guards are bogus?
+
+[14:40:25.000] <nbp>
+ok, you asked me for a better solution than recovering jsbytecode?
+
+[14:40:51.000] <h4writer>
+nbp, yeah. Since I don't see that doable as a solution in short-term
+
+[14:41:15.000] <nbp>
+What I told you, is look for guards which are mutating the data-flow of instructions which are recovered, and flag the code to keep the original data-flow before making any mutation to the graph.
+
+[14:42:13.000] <h4writer>
+nbp, what you told me is a solution. Which with the minute become more elaborate and harder to implement every time I think about it.
+
+[14:43:15.000] <nbp>
+I have no better solution.
+
+[14:43:44.000] <h4writer>
+nbp, damn. Me neither
+
+[14:44:00.000] <nbp>
+The code breaks the assumption of recover instructions, the other option would be to disable them.
+
+[14:44:36.000] <h4writer>
+nbp, totally disable recover instructions :0
+
+[14:44:44.000] <h4writer>
+nbp, that seem drastic
+
+[14:45:08.000] <nbp>
+h4writer: no, only the parts which have assumptions which are not accounted by the graph.
+
+[14:45:22.000] <nbp>
+h4writer: which basically means all Math recover instructions.
+
+[14:45:39.000] <nbp>
+h4writer: which is still drastic.
+
+[14:46:27.000] <h4writer>
+nbp, is that similar to disable "every instruction that can bail"? Or are there differences in these two statements?
+
+[14:48:01.000] <nbp>
+h4writer: There is a difference.
+
+[14:48:13.000] <nbp>
+h4writer: it is in the "either" choice which is before.
+
+[14:48:45.000] <nbp>
+h4writer: that we can do it, if we recover the original instruction before making changes which are breaking recover instruction assumptions.
+
+[14:49:20.000] <nbp>
+h4writer: which is doable.
+
+[14:50:15.000] <nbp>
+h4writer: the problem is not that MAdd Int32 can bailout, the problem is that optimization made on MAdd Int32 are not valid on MAdd Double.
+
+[14:50:36.000] <nbp>
+h4writer: and if this breaks the data-flow, this breaks recover instruction assumption.
+
+[14:55:07.000] <h4writer>
+nbp, can you prototype such a solution? So I understand better?
+
+[14:59:10.000] <nbp>
+h4writer: not soonish, I still have bugs to look at first.
+
+[15:00:49.000] <h4writer>
+nbp, (sidenote: I'm afraid that this might eventually be quite similar to 'every instruction that can bail' as in how often this prohibits an optimization. And that the small changes, won't outweigh the added code complexity. But with a small prototype it might be easy to decide. Also with the fact that the best fix, would be to make sure it works with bailing instructions. Might be better to do a quick fix which disables recoverin
+
+[15:00:50.000] <h4writer>
+g on bailing instructions and use the extra energy to start doing the big thing to get it fixed ...)
+
+[15:07:29.000] <nbp>
+h4writer: out of curiosity, what is blocking you each time you are thinking of a solution?
+
+[15:10:06.000] <h4writer>
+nbp, the fact that we should have a solution short-term that fixes the issue. And every solution seems to grow towards a nice quarterly goal with a lot of extra code
+
+[15:10:26.000] <nbp>
+h4writer: ?
+
+[15:11:45.000] <nbp>
+h4writer: The way I see it would be to add a pointer to all Math operations, and everytime we make an int32 optim which change the data-flow, we would clone the math instruction and add it in the graph.
+
+[15:12:14.000] <nbp>
+h4writer: do you see any additional issue?
+
+[15:12:33.000] <h4writer>
+nbp, every other recover instruction that can bail?
+
+[15:13:10.000] <nbp>
+h4writer: can you name some?
+
+[15:19:50.000] <arai>
+hmm, mips has totally different structure for branch related code...
+
+[15:21:21.000] <h4writer>
+nbp, currently I think only any mathematic op.
+
+[15:22:59.000] <nbp>
+h4writer: so let's focus on the math instructions first and think of the rest when we would face it, ok?
+
+[15:23:19.000] <nbp>
+arai: and arm64 as well :/
+
+[15:23:39.000] <arai>
+without extra abstraction, we cannot split compare and branch
+
+[15:24:57.000] <nbp>
+arai: https://dxr.mozilla.org/mozilla-central/source/js/src/jit/MacroAssembler.h?from=MAcroAssembler.h#216-309 :P
+
+[15:25:43.000] <arai>
+nbp: oh, it's already there?
+
+[15:26:04.000] <h4writer>
+nbp, "and everytime we make an int32 optim which change the data-flow, we would clone the math instruction and add it in the graph."
+
+[15:26:34.000] <h4writer>
+nbp, can you describe how we would compute "we make an int32 optim which change the data-flow" for an instruction
+
+[15:26:41.000] <nbp>
+arai: It's a wrapper for the BranchTest* functions, so this does not solve your issue.
+
+[15:27:10.000] <h4writer>
+nbp, every use that assumes integer input would do that
+
+[15:27:14.000] <nbp>
+h4writer: anything in RangeAnalsysis or in foldsTo function.
+
+[15:27:40.000] <nbp>
+h4writer: something like "grep MIRType_Int32"
+
+[15:28:04.000] <nbp>
+h4writer: and which mutate the graph.
+
+[15:28:32.000] <nbp>
+h4writer: such as the bit-ops removal of Range Analysis
+
+[15:30:43.000] <h4writer>
+nbp, and what about instructions that assume integer inputs? Should we mark those as "not allowing recover instructions inputs too"?
+
+[15:31:08.000] <nbp>
+h4writer: which one?
+
+[15:31:14.000] <arai>
+nbp: I see. will look into it and try prototyping similar thing
+
+[15:31:49.000] <nbp>
+arai: honestly, this is a much bigger task, and this is something which goes along the line of making a real LIR.
+
+[15:33:37.000] <nbp>
+arai: This Branch class is sweet for one thing, which is that we can speak of the last added branch without knowing what kind of branch this is.
+
+[15:33:44.000] <h4writer>
+nbp, e.g RegExpMatcher
+
+[15:33:59.000] <h4writer>
+nbp, which expects integer as argument
+
+[15:34:14.000] <nbp>
+h4writer: The recover instruction expect int32 arguments?
+
+[15:34:35.000] <h4writer>
+nbp, the inlining in IonBuilder.cpp. 
+
+[15:34:42.000] <nbp>
+h4writer: what should happen if these are not int32 arguments?  Does that follow the same semantic as the rest of JS?
+
+[15:34:56.000] <h4writer>
+nbp, good question.
+
+[15:36:19.000] <arai>
+nbp: do you think it would be better working on it after bug 996602 ?
+
+[15:36:32.000] <nbp>
+h4writer: ok, sounds like the RRegExpMatcher::recover has a bug, because toInt32() cannot be assumed in recover instructions.
+
+[15:36:58.000] <nbp>
+arai: probably.
+
+[15:37:26.000] <arai>
+nbp: okay, will finish them first
+
+[15:37:28.000] <nbp>
+arai: I do not think this is a priority knowing our involvment in it at the moment.
+
+[15:37:35.000] <h4writer>
+nbp, do you understand know "out of curiosity, what is blocking you each time you are thinking of a solution?"
+
+[15:37:37.000] <h4writer>
+*now
+
+[15:38:17.000] <h4writer>
+nbp, it is not that easy to deduce for every op that everything is fine and make sure that recover instructions can recover much more things in the future without causing extra bugs
+
+[15:38:26.000] <nbp>
+h4writer: Yes, the problem is that people let things go through during reviews, without paying attention of the constraints of recover instructions.
+
+[15:38:36.000] <h4writer>
+nbp, or with making sure that adding a new pass, doesn't cause all sort of new bugs
+
+[15:39:28.000] <h4writer>
+nbp, we don't want to get a new Jaegermonkey, where everything was linked so badly. It was so easy to create bugs
+
+[15:39:48.000] <nbp>
+h4writer: This is hard to not do that in a compiler.
+
+[15:40:24.000] <nbp>
+h4writer: even if JeagerMonkey was really bad, and that IonBuilder starts to look like it.
+
+[15:40:45.000] <h4writer>
+nbp, IonBuilder doesn't look at all like JaegerMonkey
+
+[15:41:37.000] <nbp>
+h4writer: you mean that manually writting multiple phases in one iteration is not a design flaw?
+
+[15:42:03.000] <nbp>
+h4writer: should I remind you that we do backtrack in IonBuilder?
+
+[15:43:13.000] <h4writer>
+nbp, haha. Don't make an elephant out of a mouse. Yes there are issues with IonBuilder. But there are with a lot of passes we have. And yes, heaven would look different. But Jaegermonkey was way way way worse than IonBuilder is currently
+
+[15:43:54.000] <nbp>
+h4writer: ok LICM is not yet integrated in IonBuilder :P
+
+[15:44:20.000] <nbp>
+h4writer: and IonCaches are not yet integrated in IonBuilder ·D
+
+[15:44:40.000] <h4writer>
+nbp, most things aren't :0
+
+[15:44:59.000] <h4writer>
+nbp, don't make an elephant out of a mouse, just to win an argument
+
+[15:47:02.000] <h4writer>
+nbp, I was merely pointing out, that recover instructions scare the hell out of me, especially with this bug we have now and that it isn't as easy for me (like for you) to understand everything going on. And that I want to make sure we have a good fix. And not something like you proposed in bug 1246200, which actually didn't fix it.
+
+[15:48:06.000] <h4writer>
+nbp, and also something that works for the future of recover instructions, that doesn't kill it eventually and doesn't cause so many extra problems
+
+[15:48:25.000] <nbp>
+h4writer: it did fix the one bug which was reported, by making sure that bit-ops mutations are made after we flag them as recovered on bailout.
+
+[15:48:46.000] <h4writer>
+nbp, but not the "fundamental issue"
+
+[15:51:08.000] <nbp>
+gkw: The last OOM issues which are reported are in IonBuilder, I've no clue what is exhausting the ballast space and hope that you can reproduce it on any of your computers.
+
+[16:51:58.000] <nbp>
+jolesen: bbouvier|travel: I see that MSimdShuffleBase has an arity_ field, but it does not seems to be set to anything different than 4.  Can we remove it?
+
+[16:52:51.000] <jolesen>
+nbp: ATM, Ion only supports 32x4 vectors, but I will add 8x16 and 16x8 vectors soon
+
+[16:53:23.000] <jolesen>
+nbp: I think the arity field will be useful then. Maybe
+
+[16:53:46.000] <nbp>
+jolesen: couldn't this be infered with the MIRType?
+
+[16:54:00.000] <nbp>
+jolesen: as we have the number of lanes as part of the MIRType
+
+[16:54:13.000] <jolesen>
+nbp: Yes, I think you are right.
+
+[16:54:40.000] <jolesen>
+nbp: Nuke it
+
+[16:54:47.000] <nbp>
+jolesen: ok.
+
+[16:56:39.000] <jolesen>
+nbp: About the sign_ field in MSimdConvert
+
+[16:57:19.000] <jolesen>
+nbp: We need that because Float32x4 -> Uint32x4 and Float32x4 -> Int32x4 are different operations
+
+[16:58:15.000] <nbp>
+jolesen: ok.
+
+[17:46:29.000] <nbp>
+Whoa, that's amazing how writting data differently can change your mind about how it should be written.
+
+[19:19:48.000] <nbp>
+MIR.h depends on MacroAssembler.h … what?!
+
+[20:03:11.000] <sstangl>
+everything depends on everything else, nbd
+
+[20:03:43.000] <sstangl>
+spiderwebs are the best graph for catching bugs !
+
+[20:33:08.000] <nbp>
+I am sure C++ compilers love to include all headers to make sure that a lot of unused symbols are declared.
+
+[21:09:21.000] <evilpie>
+so I have 4.0G of JS files from the top 10k websites, anyone interested?
+
+[21:41:24.000] <gkw>
+nbp: got it. fwiw, I'm less concerned about those, since those are mostly related to clang-compiled js shells on Linux which we don't even run testsuites on yet
+
+[21:41:57.000] <gkw>
+note: clang-compiled js shells != asan js shells
+
+[21:41:59.000] <gkw>
+so I might just pull them off fuzzing
+
+
+2016-02-23
+[10:39:05.000] <nbp>
+gkw: FYI, we got such issue in real world, with people running out of virtual space due to fragmentation issues.
+
+[14:11:48.000] <h4writer_>
+nbp, ping
+
+[14:11:53.000] <h4writer_>
+nbp, this time not around noon ;)
+
+[14:12:26.000] <nbp>
+h4writer_: pong, I am looking at Bug 1239075
+
+[14:13:22.000] <nbp>
+h4writer_: I was going to flag all instructions as useRemovedIfTruncated, then I realized that changing the computeTruncateKind function would do amost the same thing by removing code.
+
+[14:13:51.000] <nbp>
+^ flagging all resume point operands.
+
+[14:14:19.000] <h4writer_>
+nbp, oh ok
+
+[14:14:29.000] <h4writer_>
+nbp, I was thinking further about the recover instruction issue
+
+[14:14:41.000] <h4writer_>
+nbp, seems that I'm starting to get on better grounds with it
+
+[14:15:43.000] <h4writer_>
+nbp, there seem to be a lot of unspoken rules in that code. Making it hard to understand and easy to do something wrong
+
+[14:15:51.000] <h4writer_>
+(if one doesn't know the system)
+
+[14:16:49.000] <h4writer_>
+nbp, so if IIUC the recover instruction, can have the type of the MIR instructions + every bailing type that instruction can have
+
+[14:17:12.000] <h4writer_>
+nbp, but not more than that!
+
+[14:17:21.000] <h4writer_>
+(=> which was the confusing part for me)
+
+[14:17:47.000] <h4writer_>
+nbp, and also the fact that this is assumed, but never tested/asserted
+
+[14:18:03.000] <nbp>
+h4writer_: how would you assert that?
+
+[14:18:39.000] <h4writer_>
+nbp, sec
+
+[14:19:26.000] <h4writer_>
+nbp, nexto that, we also only never forward that type to its operands
+
+[14:19:54.000] <nbp>
+h4writer_: "forward"?
+
+[14:20:12.000] <h4writer_>
+nbp, yeah, trying to find a way to best explain this
+
+[14:21:05.000] <h4writer_>
+nbp, if we have MAdd (MSub MMul) and everything is typed as integer (in MIR)
+
+[14:22:12.000] <h4writer_>
+nbp, than MSub (due to bailing) could output the type double/integer during recover
+
+[14:22:18.000] <nbp>
+h4writer_: this is why recover instruction are built in PostOrder (in RangeAnalysis::truncate)
+
+[14:22:40.000] <nbp>
+h4writer_: and why I am making the current patch too :/
+
+[14:23:10.000] <h4writer_>
+nbp, as a result when deciding MAdd could be recoverd. We need to make sure it can take double/integer as input (when recovering)
+
+[14:23:32.000] <h4writer_>
+nbp, currently this is done with hand-waving. "Yes that is not problem at all"
+
+[14:23:48.000] <h4writer_>
+nbp, => with the current set of recover instructions we have
+
+[14:24:11.000] <h4writer_>
+nbp, we should make that robust and allow to test this
+
+[14:29:09.000] <h4writer_>
+nbp, if we have that. I can see that we add something like: MGuardInt32 on the operands when optimizing away MCompare.
+
+[14:29:46.000] <nbp>
+h4writer_: Why would we do that?
+
+[14:30:05.000] <h4writer_>
+nbp, which would be nop, during lowering. And a test for output type "int32" only to know if we can recover
+
+[14:30:10.000] <nbp>
+h4writer_: we should not keep code execution if we can proove it to be wrong.
+
+[14:31:47.000] <nbp>
+h4writer_: s/wrong/always the same outcome/
+
+[14:31:58.000] <h4writer_>
+nbp, ?
+
+[14:32:35.000] <h4writer_>
+nbp, the GuardInt32 would be a recoverable instructions (after checking the input types of the recover operand)
+
+[14:33:07.000] <h4writer_>
+nbp, and would guard us to not recover the operand if the given deduction fails
+
+[14:33:21.000] <h4writer_>
+nbp, which would fix the bug
+
+[14:33:28.000] <h4writer_>
+(in bug 1246200)
+
+[14:34:02.000] <nbp>
+h4writer_: then this is not a guard, if we recover it.
+
+[14:34:17.000] <h4writer_>
+nbp, depends of your definition of guard
+
+[14:34:36.000] <h4writer_>
+nbp, it is a guard, as it guards that we only make it recover instructions if the guard is definitely true
+
+[14:35:03.000] <h4writer_>
+nbp, if we are talking about a MIR "MXXXGuard" that has currently other meanings
+
+[14:35:17.000] <h4writer_>
+nbp, and I can understand the confusion
+
+[14:35:39.000] <h4writer_>
+nbp, the "guard" I'm talking about is merely an annotation for the recover instructions
+
+[14:35:51.000] <nbp>
+h4writer_: I think of guards as being interpreter branches from which we removed the then/else-part, and fallback on a slower execution mode.
+
+[14:36:16.000] <h4writer_>
+nbp, what is in a word ;)
+
+[14:37:11.000] <nbp>
+h4writer_: recover instruction cannot have guards, as they are expected to terminate and have no fallback.
+
+[14:37:40.000] <h4writer_>
+nbp, s/guard/annotation/g (like I said in the previous lines. If you will.)
+
+[14:37:57.000] <nbp>
+h4writer_: So MAnnotateInt32 ?
+
+[14:38:10.000] <h4writer_>
+nbp, for example
+
+[14:38:23.000] <h4writer_>
+nbp, we can discuss the name later-on
+
+[14:38:41.000] <nbp>
+h4writer_: so, is your idea to have a truncate MAdd, with MAnnotateDouble operands?
+
+[14:40:21.000] <h4writer_>
+nbp, not really
+
+[14:40:55.000] <h4writer_>
+nbp, my idea is to make it visible where we made an assumption when doing an optimization
+
+[14:41:34.000] <h4writer_>
+nbp, e.g. MCompare that gets transformed into MConstant(true) has some knowledge why this transformation was possible
+
+[14:41:41.000] <h4writer_>
+nbp, which we don't annotate
+
+[14:41:51.000] <h4writer_>
+(e.g. destructive optimization)
+
+[14:42:01.000] <nbp>
+h4writer_: Could these MAnnotate be flags on the MDefinitions instead?
+
+[14:43:28.000] <h4writer_>
+nbp, definitely. Hower that might add a lot of flags ... AnnotateIn32, AnnotateDouble, AnnotateNumber, AnnotateString, AnnotateBooleanInt32 and any combination of value type
+
+[14:43:35.000] <h4writer_>
+nbp, that was why I was rooting for MIR
+
+[14:43:51.000] <h4writer_>
+*however
+
+[14:50:48.000] <nbp>
+Whoa, I got a major regression on octane locally :/
+
+[14:51:10.000] <nbp>
+Raytrace used to be at 110k and is now around 90k :/
+
+[14:57:58.000] <lth>
+h4writer_: nbp: i believe you both develop on Linux.  Which GCC version do you use (if you use GCC)?
+
+[14:58:26.000] <lth>
+(the reason I ask is bug 1250496)
+
+[14:59:05.000] <h4writer_>
+lth, gcc version 4.8.4 (Ubuntu 4.8.4-2ubuntu1~14.04)
+
+[14:59:26.000] <lth>
+/me curses for being on the bleeding edge once again
+
+[14:59:44.000] <h4writer_>
+lth, just wanted to say: That is too new for me ;)
+
+[15:00:22.000] <lth>
+h4writer_: it's just what Ubuntu installed by default :)  Looks like it's time to go back to something older.
+
+[15:00:32.000] <h4writer_>
+lth, yeah ;)
+
+[15:02:43.000] <nbp>
+lth: I use gcc 4.8, I tried gcc 5 but got overwhelm by the quantity of warning, and I value warning-as-errors, so I switched back to 4.8
+
+[15:03:01.000] <lth>
+nbp: also a fair point, there's a slew of warnings...
+
+[15:03:07.000] <nbp>
+lth: 4.9 used to be buggy
+
+[15:03:51.000] <h4writer_>
+nbp, any input on that approach?
+
+[15:04:28.000] <h4writer_>
+*that idea
+
+[15:04:41.000] <nbp>
+h4writer_: Having new MIR sounds like it would have much more consequences, as existing pattern matching would have to walk through.
+
+[15:05:06.000] <nbp>
+h4writer_: annotating the MIR instruction with flags, or MIRType might be a more practical approach.
+
+[15:06:54.000] <h4writer_>
+nbp, remember in the old case a Use was removed. Now it is replaced. And the MAnnotateXXX wouldn't have any uses. Therefore pattern matching doesn't have to walk through ...
+
+[15:08:32.000] <nbp>
+h4writer_: what about Effective Address Analysis (Transformation!)
+
+[15:09:49.000] <nbp>
+/me wonders if Linux is not responsible for the slow down of Octane Raytrace.
+
+[15:12:05.000] <h4writer_>
+nbp, I'm pretty sure that if there was an "===" in the original code, EAA would work
+
+[15:12:12.000] <h4writer_>
+*wouldn't
+
+[15:13:51.000] <nbp>
+h4writer_: is that only something you planned for MCompare?
+
+[15:14:23.000] <nbp>
+h4writer_: I thaught this was a general way of solving the "forward"-ing of the types.
+
+[15:14:37.000] <nbp>
+s/thaught/thought/
+
+[15:14:39.000] <h4writer_>
+nbp, yeah. I was bouncing of this idea. Before generalizing it fully
+
+[15:16:03.000] <nbp>
+h4writer_: what is AnnotateBooleanInt32 type?
+
+[15:16:13.000] <nbp>
+h4writer_: what would it mean?
+
+[15:16:48.000] <h4writer_>
+nbp, that we did an optimization which depends on the type of that MIR being Boolean or Int32
+
+[15:17:37.000] <nbp>
+h4writer_: wouldn't we have the problem of the multiplicity of cases if this is a MIR Instruction?
+
+[15:17:58.000] <nbp>
+h4writer_: do we always have "or" relations?
+
+[15:18:04.000] <h4writer_>
+nbp, if we call it MAnnotate with ResultTypeSet not
+
+[15:18:13.000] <nbp>
+h4writer_: do we have any "or" / "and" relations?
+
+[15:18:33.000] <h4writer_>
+nbp, a value cannot be And type1 And type2
+
+[15:18:42.000] <h4writer_>
+nbp, a value is or type1 or type2
+
+[15:18:52.000] <nbp>
+h4writer_: Object And Proxy ?
+
+[15:19:21.000] <h4writer_>
+nbp, pretty sure that recover instructions will not go that far
+
+[15:19:35.000] <nbp>
+h4writer_: we already recover the scope chain ;)
+
+[15:20:50.000] <h4writer_>
+nbp, and do we do optimizatoin on that?
+
+[15:21:01.000] <h4writer_>
+nbp, based on the type?
+
+[15:22:04.000] <nbp>
+h4writer_: no, only on the MNewObject / MNewArray / MNewCallObject 
+
+[15:31:34.000] <nbp>
+lth: is there a big plan to update the code base to gcc 4.5?
+
+[15:32:01.000] <nbp>
+lth: If this is the case, then I guess we could make a new coding week to get rid of these warnings.
+
+[15:32:41.000] <lth>
+nbp: not that I know.  It's all Gary's fault.  He's using gcc5 and found a bug that way.
+
+[15:33:01.000] <lth>
+nbp: that said, after uninstalling gcc 5 and gcc 4.9 i'm still getting the same errors... i think my system is possessed.
+
+[15:33:29.000] <nbp>
+lth: did you clobber your ccache?
+
+[15:33:48.000] <lth>
+nbp: i deleted my build dir...
+
+[15:33:52.000] <nbp>
+lth: CCACHE_RECACHE=1, IIRC
+
+[15:36:24.000] <lth>
+/me thinks 'make clean' had better delete whatever caches might exist
+
+[15:43:51.000] <nbp>
+lth: unfortunately, no.
+
+[15:44:23.000] <nbp>
+lth: ccache does not recall the path to the binary, which makes it terrible when you are switching toolchains.
+
+[15:44:59.000] <lth>
+hm
+
+[15:45:00.000] <nbp>
+lth: and depending how you configure it, it will look for the hash of the file as a key.
+
+[15:45:11.000] <lth>
+i don't think i'm using ccache, unless it's employed behind my back
+
+[15:45:21.000] <nbp>
+lth: unless …
+
+[15:45:46.000] <nbp>
+lth: I don't think we do for the shell, but I know that we do it for the browser.
+
+[15:45:48.000] <lth>
+i found a .ccache dir and nuked it, but it appeared empty to begin with
+
+[15:45:50.000] <lth>
+ah
+
+[15:45:55.000] <lth>
+anyway, shell only
+
+[15:46:05.000] <lth>
+finally got a build without a million errors in testing
+
+[16:42:09.000] <nbp>
+lth: deterministic failures for the win \o/
+
+[16:42:27.000] <lth>
+sigh
+
+[17:37:00.000] <gkw>
+nbp: we don't yet run tests on clang-compiled Linux non-asan shells yet. So we'll get back to whether we should fuzz them, *after* we test them on treeherder
+
+[17:37:50.000] <gkw>
+nbp: if you've got a data point about real world scenarios, let's ask sfink and jandem if it changes things significantly to warrant them being on treeherder
+
+[17:37:50.000] <nbp>
+gkw: ok, so feel free to close the 2 remaining one.
+
+[17:38:06.000] <gkw>
+nbp: yep, I've also pulled them off fuzzing for now
+
+[17:38:33.000] <nbp>
+gkw: the only real world scenario was on a Linux x86, somebody running out of virtual space, which appeared as a OOM in the Jit.
+
+
+2016-02-24
+[03:48:55.000] <arai>
+Does Int32Key have any other specific meaning than "Register or Imm32" ?
+
+[04:42:30.000] <arai>
+hmmm, looks like JSVAL_TAG and JSVAL_TYPE is inconsistently mixed in mips branchTest* methods
+
+[06:14:11.000] <arai>
+or perhaps I'm missing something...?
+
+[06:14:32.000] <arai>
+why type and tag can be compared?
+
+[06:18:38.000] <arai>
+ah... maybe I just mis-understand the relation between Value and double
+
+[13:17:03.000] <nbp>
+arai: Int32Key is just Register or Imm32.
+
+[13:17:24.000] <nbp>
+arai: this is a silly shortcut to avoid duplicating code-path in the codegen.
+
+[13:19:19.000] <arai>
+nbp: thanks :)  in that case I agree that branchKey should be renamed to branch32
+
+[18:53:03.000] <nbp>
+arai: I will review the patches tomorrow
+
+[18:53:17.000] <arai>
+nbp: thank you :D
+
+[18:53:21.000] <nbp>
+arai: by the way, are you sleeping?
+
+[18:53:34.000] <arai>
+haha, yes :)
+
+[22:43:44.000] <ehoogeveen>
+Is there any kind of documentation for the macro assembler?
+
+[22:44:14.000] <ehoogeveen>
+I've only touched it a couple of times, but I keep feeling like I just have to guess what things do
+
+
+2016-02-25
+[11:04:07.000] <nbp>
+ehoogeveen: as we refactor the MacroAssembler we are trying to add comment on what each function is doing
+
+[11:04:21.000] <nbp>
+ehoogeveen: so, this is a long standing work in progress.
+
+[11:05:15.000] <nbp>
+ehoogeveen: I guess, that we should start opening bugs for the lack of comments of the already refactored functions …
+
+[11:06:39.000] <nbp>
+ehoogeveen: refactored functions are the one between the //{{{ check_macroassembler_style and //}}} check_macroassembler_style comments.
+
+[11:07:15.000] <nbp>
+ehoogeveen: they should be sorted by category.
+
+[12:35:17.000] <ehoogeveen>
+nbp: Thanks, I see. I did eventually figure out what I needed, but it would be great to have some descriptions like the C++ equivalent, whether or not the source register can be used for the destination (or if this is always possible), how to bake in addresses or data known at compile time, and so on
+
+[12:35:46.000] <ehoogeveen>
+nbp: But I realize this is one of those things that can never quite get priority over fixing bugs :)
+
+[13:46:56.000] <nbp>
+arai: I am have hard time to be convinced by the MacroAssemblerSpecific::*Impl functions.
+
+[13:48:14.000] <nbp>
+arai: from what I understand their only purpose is to provide a single implementation for multiple MacroAssembler:: functions.
+
+[13:48:59.000] <nbp>
+arai: what I wonder, is if we could have them as part of the *-inl.h files, under a new namespace, even if we have to explictly give the macro assembler as argument.
+
+[13:49:56.000] <nbp>
+arai: this is just a Raw idea, but ideally we should not have any remaining MacroAssemblerSpecific::* functions.
+
+[13:50:14.000] <nbp>
+arai: so adding them back is kind of the opposite of the idea.
+
+[13:50:49.000] <nbp>
+arai: another option would be to have them declared as private on the MacroAssembler::*Impl.
+
+[14:13:26.000] <nbp>
+bbouvier: I got a lot of maybe-uninitialized warnings when compiling asmjs/wasm files with an optimizied build.  By experience these could be real issue noticed by the fact that the compiler inline functions.
+
+[14:14:10.000] <nbp>
+bbouvier: and if these are not, they are still easy to fix, usually by giving a default value to local variables.
+
+[15:31:18.000] <arai>
+nbp: to be clear, I was about to remove *Impl functions in next refactoring, as I think we could merge all arch-specific things inside branchTest* function
+
+[15:32:17.000] <arai>
+of course doing some more on bug 1245112 would also be better tho
+
+[15:35:11.000] <arai>
+what I'm thinking is that, implement all branchTest* functions as template function with "test* + branch" style, that is currently used in arm/arm64/x86/x64
+
+[15:46:23.000] <arai>
+maybe I should be better prototyping that first, to see whether we can really remove all *Impl or not.  if not, the *Impl things won't become temporary hack, and they should be moved to generic MacroAssembler
+
+[16:01:28.000] <arai>
+hmm, my current concern is, making all variants (Register/Address/BaseIndex/ValueOperand) into single template might make things unclear
+
+[16:02:09.000] <arai>
+in that case, moving single implementation into *Impl private methods or Impl namespace will help
+
+[16:03:43.000] <arai>
+so, only Register variant takes tag
+
+[16:04:12.000] <arai>
+and there are 4 available variants
+
+[16:05:02.000] <arai>
+if we make them a template, those information will only be in a comment
+
+[16:20:37.000] <nbp>
+arai: I don't know if this is wise to have templates as part of the generic interface.
+
+[16:22:13.000] <nbp>
+arai: exactly, this will certainly make things unclear, because you then loose the ability to match types.
+
+[16:22:13.000] <nbp>
+arai: matching types in your mind.
+
+[16:22:15.000] <arai>
+nbp: okay, in that case, my previous plan doesn't work well
+
+[16:22:56.000] <nbp>
+arai: honestly, I would not mind if we have private template functions.  But I think the public interface should use overloading more than templates.
+
+[16:22:56.000] <nbp>
+jandem: ^ any opignion?
+
+[16:23:19.000] <nbp>
+jandem: we are chatting about the MAcroAssembler interface.
+
+[16:23:21.000] <arai>
+nbp: I think adding *Impl private methods is better than namespace'd functions, as it can also call other private methods
+
+[16:24:14.000] <nbp>
+jandem: and I think using template as part of the generic interface might be confusing as opposed to having overloaded functions which are using a template implementation.  The main difference being that by reading the overloaded function, you have a better understanding of the valid set of types that you can use.
+
+[16:24:29.000] <nbp>
+arai: good point.
+
+[16:26:00.000] <jandem>
+nbp: good point, we don't want some platforms to have more implementations for a template than other platforms, because then it's not clear which ones you can actually use and you have to check all platforms
+
+[16:32:37.000] <arai>
+I'll try moving branchTestInt32Impl to private at first
+
+[16:34:59.000] <nbp>
+arai: ok.
+
+[16:35:03.000] <arai>
+nbp: btw, what part of "truthy" should I describe in the comment for branchTestInt32Truthy ?
+
+[16:35:15.000] <nbp>
+arai: again, thanks for doing this work :)
+
+[16:35:37.000] <arai>
+my pleasure :D
+
+[16:35:45.000] <nbp>
+arai: the part which s enough to distinguish between branchTestInt32.
+
+[16:36:43.000] <nbp>
+arai: yeah, documentation is harder than code.
+
+[16:37:19.000] <arai>
+maybe, describing that "branchTestInt32 performs type-test, and branchTestInt32Truthy supposes given Value is definitely Int32 type" is enough?
+
+[16:37:23.000] <arai>
+haha
+
+[16:38:40.000] <arai>
+I'm not sure what other thing fits there  (like what value is treated as true, that is more generic thing than assembler)
+
+[16:39:47.000] <nbp>
+arai: basically branchTestInt32 check the type of the Value, while   branchTestInt32Thuthy  checks if the value is coerced to true or false when evaluated as a boolean.
+
+[16:40:17.000] <nbp>
+branchTestInt32 check if the Value given as argument as the type Tag for Int32.
+
+[16:41:16.000] <nbp>
+while  branchTestInt32Truthy  assume that it has the Int32 tag, and check if the value it contains evaluates to true or false in a condition.
+
+[16:41:49.000] <nbp>
+Which is a completely different meaning :D
+
+[16:42:36.000] <nbp>
+I guess  Truthy  might not be clear enough.
+
+[16:43:20.000] <nbp>
+branchTestInt32Type / branchTestInt32Value
+
+[16:43:24.000] <arai>
+ah, thank you :)  will update the comment to mention "a condition"
+
+[16:44:55.000] <nbp>
+as soon as this bugs end, I guess I will have to rename some of these functions …
+
+[17:56:45.000] <bbouvier>
+nbp: right, i'll have a look at that.
+
+[17:57:23.000] <bbouvier>
+nbp: most of the time, these are forms like: uint32_t myVar; if (!CallThatInitializesMyVar(&myVar) && myVar > 0) ...
+
+[18:31:43.000] <jandem>
+bbouvier: no wasm meeting?
+
+[18:35:04.000] <bbouvier>
+jandem: yes, it's still happening right now
+
+[18:35:18.000] <jandem>
+bbouvier: it's not in your vidyo room?
+
+[18:36:03.000] <bbouvier>
+oops
+
+[18:36:20.000] <bbouvier>
+jandem: sorry i've misunderstood; we're still at the wasm mini summit, so no wasm meeting
+
+[18:36:44.000] <jandem>
+bbouvier: ah ok
+
+[18:36:48.000] <bbouvier>
+jandem: sorry for not sending an email about that
+
+[18:37:49.000] <jandem>
+bbouvier: no worries
+
+[19:46:39.000] <nbp>
+gkw: decoder: For fuzzing, do you use test cases which are attached to sec-bugs which have no landed test cases yet?
+
+[19:47:55.000] <gkw>
+nbp: nope
+
+[19:47:56.000] <nbp>
+gkw: decoder: I want to mention that some test cases might fail, iff you do not specify --baseline-eager nor --ion-eager.
+
+[19:48:19.000] <gkw>
+nbp: for randorderfuzz, we only use landed testcases
+
+[19:48:36.000] <nbp>
+such as the one attached in Bug 1238592 and Bug 1221872
+
+[19:49:10.000] <gkw>
+nbp: nope
+
+[19:49:29.000] <gkw>
+nbp: anyway, is bug 1147910 also probably related to bug 1186006?
+
+[19:49:42.000] <nbp>
+/me looking
+
+[19:49:54.000] <gkw>
+/me lunch first
+
+[19:51:22.000] <nbp>
+gkw: I don't think so.
+
+[19:52:12.000] <decoder>
+nbp: no i dont. i only use tests landed to central
+
+[19:53:08.000] <nbp>
+decoder: ok, you should probably integrate the one I pointed at, because apparently none of the fuzzers was able to generate such code in the past.
+
+[19:53:15.000] <nbp>
+gkw: ^
+
+[19:56:34.000] <nbp>
+gkw: the difference with bug 1147910 is that it does not go deeper than js::jit::LRecoverInfo::appendResumePoint
+
+[20:41:57.000] <gkw>
+Jesse: nbp mentions we should try and generate the attached testcases in bug 1238592 and Bug 1221872
+
+[20:50:32.000] <Jesse>
+i am trying to understand https://bug1238592.bmoattachments.org/attachment.cgi?id=8709947 and not getting very far
+
+[20:50:58.000] <gkw>
+nbp: ^
+
+[20:51:00.000] <Jesse>
+i guess { f = eval(uneval_f); } is just to throw away what the JIT knows about f
+
+[20:51:25.000] <Jesse>
+what are the arguments (c, unbox, t) for?
+
+[20:53:33.000] <Jesse>
+the evil "f" gadget is something i can put in jsfunfuzz by itself. is it important that the entire function gets replaced?
+
+[20:54:24.000] <Jesse>
+i take it UCE is "unreachable code elimination" and OSR is "on-stack recompilation"
+
+[20:56:33.000] <Jesse>
+jsfunfuzz is reluctant to emit "while" loops that might not terminate. maybe these are patterns that the JIT does not (or cannot) reason about but the fuzzer can? :)
+
+[20:57:26.000] <Jesse>
+i'm surprised you can get away with { while (t == "" && !inJit()) { } }. that's neat.
+
+[20:59:21.000] <Jesse>
+{ while (t == "" && !inJit()); } is a neat gadget too. is there something similar that's self-contained, not needing the free variable "t" to be set correctly?
+
+[21:04:04.000] <Jesse>
+oh, reading #c12
+
+
+2016-02-26
+[10:31:28.000] <nbp>
+Jesse: Yes, the  f = eval(uneval(f))  is just a way to throw away any pre-computed baseline / TI / Ion results.
+
+[10:32:28.000] <nbp>
+Jesse: the ucefault functions (there is another one in the test suite) are triggers that you can only use to trick the engine once.
+
+[10:34:03.000] <nbp>
+Jesse: the inJit() and inIon() functions are stable, they will always return a string if they are called too many times.
+
+[10:34:19.000] <nbp>
+Jesse: or "true".
+
+[10:35:38.000] <nbp>
+Jesse: in this case, the "t" variable is the one which is causing the issue, as it get moved where it should not.  I am not sure, but I don't think it has to be part of the condition, it might have been part of the loop body.
+
+[13:03:39.000] <arai>
+sstangl: ping
+
+[13:13:47.000] <nbp>
+arai: what is your question?
+
+[13:13:58.000] <arai>
+about bug 1250370
+
+[13:14:13.000] <arai>
+https://bugzilla.mozilla.org/show_bug.cgi?id=1250370#c4
+
+[13:15:19.000] <nbp>
+the comment 0 does not seems to be a valid reason …
+
+[13:16:39.000] <arai>
+oh
+
+[13:16:58.000] <nbp>
+arai: checkStackAlignment should be avoided in new code, as we have different kind of alignments.
+
+[13:17:40.000] <nbp>
+arai: For example, the cdecl ABI align before the call, while our jit ABI align after the call.
+
+[13:18:34.000] <nbp>
+arai: I would first recommend to replace the checkAlignment call with the proper expected alignment, and then discuss on the why this does not work.
+
+[13:19:09.000] <arai>
+ah, okay
+
+[13:19:32.000] <nbp>
+arai: I recommend to use https://dxr.mozilla.org/mozilla-central/source/js/src/jit/MacroAssembler-inl.h#594 instead
+
+[13:19:58.000] <nbp>
+arai: which explicit what is the expected alignment  cycle, as well as the expected offset.
+
+[13:20:51.000] <arai>
+iiuc it expects 8 bytes (=sizeof(Value)) alignment. haven't thought about offset tho
+
+[13:21:54.000] <arai>
+now I feel I should forward the review
+
+[13:22:08.000] <arai>
+nbp: can I forward it to you?
+
+[13:22:35.000] <nbp>
+arai: I guess I should not have answered sean question :P
+
+[13:23:11.000] <arai>
+haha
+
+[13:24:10.000] <arai>
+maybe, I should better forwarding it to sstangl first?
+
+[13:25:42.000] <nbp>
+arai: I will comment that I dislike removing such assertion and forward this to Hannes, as he might know better if there is any specific alignment for the baseline stubs.
+
+[13:25:46.000] <nbp>
+h4writer: ^
+
+[13:26:22.000] <jandem>
+nbp: what's the status of pgo?
+
+[13:26:28.000] <arai>
+okay, thank you :D
+
+[13:27:08.000] <nbp>
+jandem: 2 fuzz bugs to investigate, the last blocker got reviewed by Waldo, I have to land them.
+
+[13:27:31.000] <nbp>
+jandem: if by pgo, you meant branch pruning
+
+[13:28:20.000] <jandem>
+nbp: ok :) yes that's what i meant
+
+[13:29:28.000] <nbp>
+jandem: I will send the ""looper"" code to jump again on OSR blocks after a bailout.
+
+[13:29:35.000] <nbp>
+^send to try today
+
+[13:29:52.000] <h4writer>
+arai, I would definitely make sure we still have some assertion checks. E.g. I can understand MIPS wants to not be 16byte aligned. We do have different checks. Lets use one of those to check it is e.g. aligned on 8byte
+
+[13:31:02.000] <nbp>
+h4writer: Are baseline stubs aligned?
+
+[13:31:15.000] <h4writer>
+nbp, I have no idea :P
+
+[13:31:33.000] <nbp>
+h4writer: hum … so I guess I am the next best person to review.
+
+[13:33:03.000] <nbp>
+arai: FYI, we had to introduce these stack alignment checks to ensure that SIMD can safely be spilled to the stack on x86/x64.
+
+[13:33:32.000] <nbp>
+arai: as SIMD operands have restrictions about the alignment of the address at which they can be written.
+
+[13:34:14.000] <nbp>
+arai: so technically this does not concern MIPS, but removing assertions is a bad habit, and this is better when things are correctly defined.
+
+[13:34:30.000] <arai>
+all other archs (arm, arm64, mips32) that have the assertion checks 8bytes alignment
+
+[13:37:26.000] <nbp>
+strangely enough it seems that we have no required alignment for baseline stub frames :/
+
+[13:38:25.000] <nbp>
+so I guess the only restrictipon might be pushing aligned doubles, which means that we should probably check for masm.assertStackAlignment(sizeof(Value), 0)
+
+[13:43:05.000] <arai>
+yeah, that matches to others
+
+[14:25:12.000] <nbp>
+decoder: Do you have some code which uses bz-api to update check for the whiteboard, and update it?
+
+[14:25:53.000] <nbp>
+decoder: is it public?  Would it be easy to use to handle such whiteboard tag Bug 1221872 ?
+
+[15:13:12.000] <jschulte>
+h4writer: ping
+
+[15:13:19.000] <h4writer>
+jschulte, pong
+
+[15:14:25.000] <jschulte>
+h4writer, f? ping for bug 1064543? Or should someone else take a look?
+
+[15:14:45.000] <h4writer>
+jschulte, ow!
+
+[15:14:58.000] <h4writer>
+jschulte, my mistake. I'll do it asap
+
+[15:15:55.000] <jschulte>
+h4writer, no problem, thanks!
+
+[15:17:18.000] <h4writer>
+jschulte, is there a reason "Don't emit FilterTypeSet when unnecessary" hasn't landed yet?
+
+[15:17:38.000] <h4writer>
+jschulte, don't think we need to wait for the other part to f+
+
+[15:18:33.000] <jschulte>
+h4writer, no, not really, will do so!
+
+[16:26:58.000] <h4writer>
+jandem, do we have a mips simulator?
+
+[16:40:48.000] <nbp>
+h4writer: ^ yes
+
+[16:41:03.000] <h4writer>
+nbp, thanks. Just found out myself. Sadly it doesn't build, though
+
+[17:24:18.000] <nbp>
+jandem: If try does not have any issue I should land all the prerequisite for branch pruning tonight.
+
+[17:24:45.000] <nbp>
+jandem: I will check the fuzz bugs next week, and enable branch pruning by default if all goes well.
+
+
+2016-02-27
+[21:29:20.000] <decoder>
+nbp: yes, it's public in jsbugmon. i can take a look tomorrow at the bug. just returned home
+
+[22:13:42.000] <arai>
+what does `[IonBailouts]  bailing from bytecode: nop, MIR: constant [0], LIR: unbox [0]` imply?
+
+[22:36:28.000] <arai>
+hm, maybe I can get more info with bl-bails
+
+
+2016-02-29
+[09:29:46.000] <jandem>
+arai: dvander is no longer working on the js engine (graphics team now) :)
+
+[10:36:58.000] <nbp>
+arai: it means that the snapshot opf the bailout got encoded in the LIR instruction, and that its corresponding mirRaw field was.
+
+[10:37:27.000] <nbp>
+arai: the bracketts are supposed to reflect the id of the lir and the id of the mir instructions.
+
+[10:38:13.000] <nbp>
+arai: basically, if you look at graph produced for the compiled code which is bailing, this would be the id of the LIR in the last LIR graph, and the id of the mir in the last MIR graph.
+
+[10:39:08.000] <nbp>
+arai: bl-bails is also useful, but from my point of view, mostly to know which function is bailing :/
+
+[10:40:41.000] <nbp>
+arai: otherwise it spews the reconstructed baseline frame, which can be useful if you know how to read the stack frames.
+
+[10:41:41.000] <nbp>
+arai: this can be useful if we return a value in a stack slot where we are not supposed to.
+
+[13:05:57.000] <arai>
+nbp: thanks :)  so, the instruction there is not a direct reason of the bailout, but the actual bailout happens after that, right?  I'm try finding the reason why Ion code is discarded, in bug 1233642
+
+[13:07:00.000] <nbp>
+arai: This can be caused by a new type flowing in, or a gc()
+
+[13:07:30.000] <nbp>
+arai: or the fact that we bailed out with an invalidating bailout.
+
+[13:07:54.000] <arai>
+can you give me some pointer how to investigate?
+
+[13:08:13.000] <nbp>
+arai: you should be able to see that by Breaking on the Invalidate function which is in Ion.cpp
+
+[13:08:36.000] <nbp>
+arai: the stack trace should give you some hints on the source of the invalidation.
+
+[13:08:51.000] <arai>
+ah, thank you :D
+
+[15:16:46.000] <arai>
+hmm, clearly function inside stanford-crypto-ccm-data.js is compiled while executing stanford-crypto-pbkdf2
+
+[17:10:03.000] <nbp>
+arai: Sounds like we have a compilation time issue.
+
+[17:10:24.000] <nbp>
+arai: where we should make our compiler faster to avoid such overlaps.
+
+[17:18:38.000] <nbp>
+sunfish: I have not yet look at the graph from the test case, but from what I found on the web page, is that we 2 different loops, and I guess we have an outer-one with a fixup blocks and an inner-one with an OSR block, and then we dedcude that the outer backedge never flow into the outer-loop header.
+
+[17:19:11.000] <nbp>
+sunfish: ^ this is just a blind guess from the few info I gathered.
+
+[17:19:43.000] <nbp>
+sunfish: in which case we attempt to remove the inner loop, while we should have created a fixup block.
+
+[17:20:38.000] <nbp>
+sunfish: Stupid question, could we create a fixup block for all loops which are self-dominated?
+
+[17:21:17.000] <nbp>
+sunfish: Thus instead of removing edges, and adding fixup blocks at the same time, we would have a dummy fixup block which play no role for every loop header.
+
+[17:21:40.000] <nbp>
+for every loop header which is the merge point of OSR and the entry point.
+
+[17:31:53.000] <nbp>
+^ posted in the bug.
+
+[20:17:01.000] <jandem>
+h4writer: the mac 64-bit slave stopped reporting last week
+
+[20:17:29.000] <h4writer>
+really?
+
+[20:17:56.000] <h4writer>
+jandem, strange ss is still running
+
+[20:18:06.000] <h4writer>
+jandem, I'll look at it in a sec
+
+[20:18:10.000] <h4writer>
+jandem, thanks
+
+[20:18:30.000] <jandem>
+h4writer: thanks!
+
+[20:37:34.000] <arai>
+nbp`pto: thanks :)  filed as bug 1252228
+
+[20:41:22.000] <arai>
+oops, I wrote wrong comment in the bug :/
+
+[21:11:53.000] <arai>
+who should I ask about Type Inference?
+
+[21:39:26.000] <h4writer>
+arai, Brian normally
+
+[21:40:13.000] <arai>
+h4writer: thanks :)
+
+[21:44:58.000] <h4writer>
+jandem, seems like jsc patching broke and as a result everything else broke. I think I have it fixed now
+
+[21:45:08.000] <h4writer>
+jandem, if jsc wants to build
+

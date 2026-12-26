@@ -1,0 +1,145 @@
+Thread 2026-09-29-04 in TC39 Delegates
+
+2026-09-29
+[07:08:00.534] <Richard Gibson>
+https://adventures.nodeland.dev/archive/optimizing-objects-with-null-prototypes/ suggests that null-prototype objects _can_ be fast in V8
+
+[07:09:01.323] <Olivier Flückiger>
+Yeah, I will look into if we can deprecate the {__proto__: null} heuristic
+
+[07:09:16.586] <Olivier Flückiger>
+I don't like it either...
+
+[07:09:41.376] <Olivier Flückiger>
+Unfortunately I think websites rely on it.
+
+[07:09:55.680] <ljharb>
+how could they rely on something being slow?
+
+[07:10:05.672] <ljharb>
+especially since it seems the other browsers don't have this problem
+
+[07:12:47.280] <Olivier Flückiger>
+ah, because it can also be slower of course to not go to dictionary mode
+
+[07:13:19.794] <Olivier Flückiger>
+if the site e.g., does use the object as dictionary
+
+[07:14:31.154] <Olivier Flückiger>
+This is probably from before we had Maps...
+
+[07:14:55.404] <Olivier Flückiger>
+But I seem to remember that there was also something about objects being used as modules.
+
+[07:15:26.168] <Ruben>
+I would expect that in most situations, the dictionary mode is not the favored form
+
+[07:15:46.994] <Olivier Flückiger>
+I would not say that at all.
+
+[07:16:40.829] <Richard Gibson>
+if nothing else, `{ __proto__: null, … }` (i.e., with properties defined at initialization) seems less likely to be used as a dictionary than `{ __proto__: null }`
+
+[07:16:46.313] <Olivier Flückiger>
+If you truly do use the object as open dictionary, then tracking, and optimizing for, the current properties adds a lot of overhead.  
+
+[07:17:19.566] <Olivier Flückiger>
+ah, that is actually a good suggestion
+
+[07:17:19.764] <Ruben>
+> <@olivf.o1o.ch:immer.chat> I would not say that at all.
+
+I guess you have better data, it is more about code that I have seen using it
+
+[07:17:56.720] <Richard Gibson>
+I have my moments
+
+[07:19:17.722] <ljharb>
+i still don't understand how "an object can have any properties and you have to account for that" is made slower by "you don't have to look at a prototype chain"
+
+[07:22:44.894] <Olivier Flückiger>
+`{__proto__: false?{}:null}`
+
+[07:23:01.667] <Olivier Flückiger>
+(please don't :) )
+
+[07:23:28.229] <ljharb>
+lol i just benchmarked it, it's slower than the `: null` one
+
+[07:23:29.529] <Olivier Flückiger>
+the cost comes from the fact that any time you add a new property, then the internal type of that object changes
+
+[07:24:14.862] <Olivier Flückiger>
+that has all kinds of possible ripple effects. code becomes invalid, pre-allocated object sizes being off, instances have to be migrated, etc...
+
+[07:24:37.886] <ljharb>
+ok, but that's true with a normal object literal also
+
+[07:24:52.042] <Olivier Flückiger>
+yes
+
+[07:25:11.163] <Olivier Flückiger>
+it's a heuristic
+
+[07:25:33.725] <ljharb>
+so in what scenario is "dictionary mode" ever faster?
+
+[07:25:58.357] <Olivier Flückiger>
+sorry I don't understand. in the scenario I just said
+
+[07:26:06.382] <Olivier Flückiger>
+you use an object as a dictionary
+
+[07:26:14.676] <Olivier Flückiger>
+then dictionary mode from the start is better
+
+[07:26:45.539] <Olivier Flückiger>
+and `{__proto__:null}` we currently treat as a signal that you are going to do that
+
+[07:27:20.475] <ljharb>
+ah ok
+
+[07:27:34.609] <ljharb>
+(btw i was measuring wrong; the ` false ? {} : null` is actually fastest!)
+
+[07:28:11.201] <Olivier Flückiger>
+since this heuristic is probably older than the addition of actual dictionaries to the language, it might not be a good heuristic nowadays
+
+[07:28:55.846] <Olivier Flückiger>
+otoh, you can also find articles online where people did benchmarks and found out that using a `Map` is (or at some point was) slower than using a `{__proto__: null}` as a dictionary.
+
+[07:29:10.176] <Olivier Flückiger>
+and thus argue to do the latter.
+
+[07:29:26.442] <Olivier Flückiger>
+that is why it is kinda difficult to change such heuristics
+
+[07:31:32.129] <ljharb>
+fwiw the fastest one that DCE wouldn't mess up so far is `var NULL = null; var o = { __proto__: NULL };` - sometimes, it changes
+
+[07:38:36.288] <Michael Ficarra>
+Unless that `var` is at the top level (creating a property of the global object), even a very dumb optimiser will inline that. `Math.random() < 1 ? null : {}` would be safer.
+
+[07:58:52.287] <Mathieu Hofman>
+> <@olivf.o1o.ch:immer.chat> ah, that is actually a good suggestion
+
+I suggested that on twitter the other day too. But couldn't tag you as I don't know your handle (if you have any)
+
+[07:59:23.383] <Olivier Flückiger>
+twitter, what is that?
+
+[08:03:26.437] <Mathieu Hofman>
+FYI same for object create. If it has properties descriptors it likely won't be used as a dictionary 
+
+[08:05:21.157] <Mathieu Hofman>
+But what surprises me the most is that for these these dictionary mode objects if the heuristic made a mistake, they never transition away from it (outside of the prototype tricks mentioned)
+
+[15:54:52.934] <bakkot>
+incidentally I was just looking at this same issue for node's sqlite results. node gets to use V8's API directly so I thought it would be able to avoid this by summoning objects of the correct mode from the void, but it turns out there's some bugs which make the approach I was looking at not work
+
+https://issues.chromium.org/issues/557521320
+https://issues.chromium.org/issues/557938121
+
+[15:55:29.702] <bakkot>
+(probably there is a better approach that would work but I gave up at this point)
+

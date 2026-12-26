@@ -1,0 +1,2216 @@
+2017-08-01
+[12:28:56.000] <jandem>
+nbp: i have the callWithABI assertion patch passing jit-tests on x64 so it seems doable
+
+[12:29:46.000] <jandem>
+with the eager flags there are some failures left, nothing too serious probably
+
+[12:50:31.000] <nbp>
+jandem: Nice :)
+
+[12:50:58.000] <nbp>
+jandem: I am on PTO until Friday included, so I will review it later.
+
+[12:51:19.000] <jandem>
+nbp: sure
+
+
+2017-08-02
+[13:57:09.000] <tcampbell>
+Jit team meeting in 5 minutes!
+
+[14:04:42.000] <tcampbell>
+jandem: any updates from you?
+
+[14:09:00.000] <jandem>
+tcampbell: not really, just a lot of perf bugs and some fuzz bugs
+
+[14:10:46.000] <tcampbell>
+sounds good
+
+[14:11:13.000] <arai>
+http://dl.acm.org/citation.cfm?id=2508177
+
+
+2017-08-04
+[18:33:27.000] <decoder>
+ 5:03.50 /srv/repos/mozilla-central/js/src/builtin/Eval.cpp:103:10: internal compiler error: in make_ssa_name_fn, at tree-ssanames.c:151
+
+[18:33:33.000] <decoder>
+fun time, apparently gcc 5 is broken ^.^
+
+[18:39:16.000] <tcampbell>
+always fun
+
+
+2017-08-08
+[10:24:16.000] <nbp>
+jandem: https://crash-stats.mozilla.com/signature/?product=Firefox&product=Thunderbird&address=~0xfff&address=%21~0xffffffff&signature=jit%20%7C%20NOT_JIT_CODE&date=%3E%3D2017-02-08T10%3A18%3A32.000Z&date=%3C2017-08-08T10%3A18%3A32.000Z&_columns=date&_columns=product&_columns=version&_columns=build_id&_columns=platform&_columns=reason&_columns=address&_columns=install_time&_sort=-address&_sort=-date&page=1
+
+[10:25:08.000] <nbp>
+jandem: if you sort by addresses the other way around, it does not sounds like an AMD bug.
+
+[10:26:05.000] <jandem>
+nbp: yeah probably a number of different things :/
+
+[10:27:14.000] <nbp>
+jandem: "AuthenticAMD family 20 model 2 stepping 0 | 2" stands out of the group.
+
+[10:33:00.000] <jandem>
+yeah that's the infamous one
+
+[17:33:03.000] <nbp>
+jandem: r? https://pastebin.mozilla.org/9029146
+
+[17:34:21.000] <jandem>
+nbp: r+
+
+[17:34:37.000] <jandem>
+nbp: i guess not an issue until now because DEBUG implies JS_GC_ZEAL?
+
+[17:35:21.000] <nbp>
+jandem: oh? I never noticed.
+
+[17:35:23.000] <tcampbell>
+oh, nice. I ran into that last week
+
+[17:38:24.000] <nbp>
+what surprize me is that we did not noticed that on treeherder, which makes me wonder if we do not have gc-zeal enabled by default in opt builds.
+
+[17:38:27.000] <tcampbell>
+was building release with --enable-oom-breakpoint
+
+[17:44:03.000] <nbp>
+running valgrind + debug-build + --ion-eager takes ~30 minutes to report a reference error on line 49.
+
+[17:59:26.000] <nbp>
+seriously, gcc generates a prolog and epilog for a virtual function which literaly does "mov 0x8c,eax  ret" ?!
+
+[17:59:59.000] <nbp>
+^ MFoo::op() functions
+
+[17:59:59.000] <tcampbell>
+in an opt build?
+
+[18:00:05.000] <nbp>
+tcampbell: yes
+
+[18:02:48.000] <tcampbell>
+nbp: do we have -fomit-frame-pointer off perfhaps?
+
+[18:03:26.000] <tcampbell>
+although, optimizations should enable be default
+
+[18:03:34.000] <nbp>
+tcampbell: sounds more than likely, I guess this is something we should remove for a few tiny frames.
+
+[18:04:24.000] <nbp>
+I guess the problem might be that profilers won't like the stack they are on, and probably the reason why we have it.
+
+[18:04:50.000] <nbp>
+in which case, it sounds like we should at least do it for the tons of tiny accessors that we have in Ion.
+
+[18:05:12.000] <tcampbell>
+https://searchfox.org/mozilla-central/source/build/autoconf/frameptr.m4#35
+
+[18:05:22.000] <tcampbell>
+you seem to be right. 
+
+[18:07:03.000] <nbp>
+We spend roughtly 1/6 of the cost of our register allocator calling the MFoo::op() functions.
+
+[18:07:22.000] <nbp>
+Sounds like something that should be easy to fix.
+
+[18:07:31.000] <nbp>
+I will open a bug and work on it.
+
+[18:07:47.000] <tcampbell>
+sorry, whats an example of a MFoo::op(). I'm not following the substitution
+
+[18:08:04.000] <nbp>
+tcampbell: ins->isConstant()
+
+[18:08:08.000] <tcampbell>
+got it
+
+[21:25:03.000] <nbp>
+tcampbell: r? ping
+
+[21:25:33.000] <tcampbell>
+nbp: i'm going thing it right now. sorry about delay
+
+[21:25:47.000] <nbp>
+tcampbell: ok ;)
+
+
+2017-08-09
+[13:38:04.000] <nbp>
+Our MIR hash functions contains is computed as an imul instruction, instead of being shift & add & sub.   (hash << 16) + (hash << 6) - hash  ==  hash * (1 << 16 + 1 << 6 - 1)
+
+[13:38:13.000] <nbp>
+fun :)
+
+[13:57:26.000] <jandem>
+nbp: fwiw we should use the stuff in mfbt/HashFunctions.h - we've been fixing a lot of hand-rolled hash functions :)
+
+[14:04:51.000] <nbp>
+/me looking
+
+[14:07:58.000] <nbp>
+jandem: AddUint32ToHash sounds way more complex than our current hash, but the comment also suggest that it might be better because it spreads the bits more.
+
+[14:25:22.000] <tcampbell>
+nbp: still working on last review. Being sick has not been conducive to reasoning about dataflow passes :/
+
+[14:26:22.000] <tcampbell>
+At least I understand code now, but I want to verify a few more cases don't become degenerate
+
+[14:28:05.000] <nbp>
+tcampbell: Thanks.
+
+[14:30:21.000] <nbp>
+tcampbell: There is one thing I understood from practice, is that in graph worlds, a lot of (every?) problem can be expressed by adding a finite set of flags (never removing) and a fix-point.
+
+[14:31:03.000] <nbp>
+tcampbell: I guess not every, because numbering the nodes won't work with a finite set of flags.
+
+[14:31:06.000] <tcampbell>
+Yep
+
+[14:32:04.000] <nbp>
+I am just sad that compilers are not designed in a flag oriented way.
+
+[14:38:11.000] <tcampbell>
+I feel other compilers are better at metadata side-tables than Ion is
+
+[14:43:36.000] <tcampbell>
+I worked on one internal compiler that had a nice way of organizing graph data as effectively database columns so it was very cheap to bind and unbind storage slots by having common indices and struct-of-arrays data layout
+
+[16:06:44.000] <nbp>
+jandem: I see what you mean with ResumePoint and Snapshots being a big part of the compiler. It sounds like we have a huge overhead, and maybe we should move to some form of MDeltaResumePoint, and do something similar for snapshots.
+
+[16:07:54.000] <nbp>
+jandem: the problem is that we have snapshots to capture all the allocations, and we cannot predict that allocations would remain identical, thus this would be the allocator task to allocate these LDeltaSnapshot
+
+[16:08:40.000] <nbp>
+jandem: another issue with LDeltaSnapshots, is that we cannot safely stack them indefinitely, because the SnapshotIterator is not allowed to allocate any memory.
+
+[16:10:19.000] <nbp>
+Also, iterating over operands of MDeltaResumePoint would be huge.
+
+[16:11:26.000] <nbp>
+but I wonder how many times we really need to walk over all the operands of a single resume point …
+
+
+2017-08-10
+[10:35:30.000] <jandem>
+bbouvier: ping
+
+[10:39:18.000] <bbouvier>
+jandem, hi
+
+[10:40:24.000] <jandem>
+bbouvier: hey sfink said in the nursery strings bug "Can you do (or tell me how to do) an awfy try push? Most of mine seem to fail for reasons I don't understand. I've gotten a speedometer v1 run out of it, but no v2."
+
+[10:40:34.000] <jandem>
+bbouvier: is this supposed to work?
+
+[10:41:40.000] <bbouvier>
+jandem, oh right, i meant to comment in this bug and forgot
+
+[10:41:43.000] <bbouvier>
+jandem, it is supposed to work
+
+[10:42:11.000] <jandem>
+bbouvier: do we have docs somewhere? I haven't used this yet :)
+
+[10:43:10.000] <bbouvier>
+jandem, not much, no :/ https://arewefastyet.com/schedule.php
+
+[10:43:43.000] <bbouvier>
+that's a page we could enhance, at the moment one can only test one benchmark per awfy try run
+
+[10:44:15.000] <jandem>
+bbouvier: ah that looks great actually
+
+[10:44:29.000] <jandem>
+bbouvier: so maybe steve used speedometer instead of speedometer-misc?
+
+[10:44:35.000] <bbouvier>
+jandem, yes, definitely could be useful for anyone working on the JITs
+
+[10:44:47.000] <bbouvier>
+jandem, maybe; i think i pinged him on irc to tell him to use misc, though
+
+[10:45:35.000] <bbouvier>
+jandem, if an awfy try run fails, please let me and automation team (bob clary in particular) know
+
+[10:48:34.000] <jandem>
+bbouvier: ok let me try this :)
+
+[12:31:05.000] <nbp>
+tcampbell: is there a JIT meeting today, asmentioned in the pad?
+
+[12:52:11.000] <nbp>
+tcampbell: oh, was this yesterday, or next week?
+
+[12:53:26.000] <nbp>
+tcampbell: I will move the meeting to next wednesday, I don't think I can do any video because my connection is not even stable enough for IRC :/
+
+[12:54:38.000] <bbouvier>
+nbp, are you not in the paris office?
+
+[12:55:27.000] <nbp>
+bbouvier: no, in normandy, using the wifi of the neighbour.
+
+[12:58:37.000] <nbp>
+bbouvier: the troughput is not bad, but it keeps getting disconnecte, which is not ideal for video/audio meetings.
+
+[13:12:47.000] <jandem>
+bbouvier: hm something seems broken https://pastebin.mozilla.org/9029333
+
+[13:13:19.000] <jandem>
+nbp: isn't it supposed to be next Wednesday?
+
+[13:13:23.000] <jandem>
+i thought it was biweekly
+
+[13:14:00.000] <nbp>
+jandem: it was flaged as being on the 9, I just updated it to be next week.
+
+[13:14:28.000] <nbp>
+jandem: I thought that too, but as I was not in the previous meeting, I figured it might have changed.
+
+[13:14:50.000] <nbp>
+jandem: then I realized that we were not Wednesday, and updated the pad.
+
+[13:17:02.000] <bbouvier>
+jandem, ha, it failed to download the build
+
+[13:17:45.000] <jandem>
+nbp: ah right
+
+[13:26:03.000] <tcampbell>
+nbp: yeah, date was just a typo
+
+[13:26:13.000] <nbp>
+ok :)
+
+[13:26:45.000] <tcampbell>
+nbp: I'm really not understanding your interest invariants in the phi analysis patch
+
+[13:27:31.000] <nbp>
+tcampbell: do you understand the need for the useRemoved flag?
+
+[13:27:45.000] <tcampbell>
+nbp: I understand how the original worked and why it can be slow.
+
+[13:28:43.000] <tcampbell>
+I see roughly what the new version is doing, but can't convince myself if it is or isn't full of holes
+
+[13:28:46.000] <nbp>
+tcampbell: this is basically the same, except that instead of looping into inqueries about usage, I do the opposite by pushing the uses to the producer.
+
+[13:29:33.000] <nbp>
+tcampbell: but we have to handle loops, by doing the worklist on loop header/backedges.
+
+[13:29:53.000] <nbp>
+tcampbell: in which case this loop mimic what a fix-point would do.
+
+[13:30:13.000] <tcampbell>
+(I'm still sick and not at my best, but I'm still not seeing the picture)
+
+[13:30:48.000] <tcampbell>
+nbp: we are guaranteed to have structured CFGs in Ion, right?
+
+[13:31:11.000] <nbp>
+tcampbell: structured, as RPO / PO being well defined? yes.
+
+[13:31:23.000] <tcampbell>
+Yeah
+
+[13:31:42.000] <tcampbell>
+We'll, and loop headers being simple
+
+[13:31:48.000] <nbp>
+the only weirdness into that is the OSR entry block which is n⁰2.
+
+[13:32:09.000] <tcampbell>
+Right
+
+[13:32:58.000] <nbp>
+This is one of the effort made in IonBuilder, to make a RPO set of basic blocks.
+
+[13:34:35.000] <tcampbell>
+nbp: is the BPPrevRemoved flag needed at all in the new version?
+
+[13:38:07.000] <nbp>
+tcampbell: yes, it is needed for the following case: …
+
+[13:39:55.000] <nbp>
+tcampbell: var a, b; for (…) {  if (…) { call(a); } else { a = b ; } }   or swap the if-block with the else-block.
+
+[13:40:45.000] <nbp>
+tcampbell: you need to find out that b has removed uses, when removing the branch with the call.
+
+[13:42:55.000] <nbp>
+tcampbell: BPPredRemoved is a way to be able to know that a block is going to be removed when propagating the uses-removed flags.
+
+[13:43:08.000] <tcampbell>
+hmm
+
+[13:44:36.000] <nbp>
+tcampbell: when we add the BPPredRemoved, we do the propagation of the uses-removed flag, but when we cross the back-edge we have to pay attention to the BPPredRemoved flag, to do what would have been done, if we had known that b had removed uses.
+
+[13:45:08.000] <tcampbell>
+nbp: In your use of BPPredRemoved, we use as a guard, and then look at all fan-in and check the status of those blocks. Could you not do the same thing without the BPPredRemoved guard? You are already traversing the operand list in the code below based on phi->block status
+
+[13:45:13.000] <bbouvier>
+jandem, this is actually a quirk of AWFY: the requested revision has to be the top one
+
+[13:45:39.000] <bbouvier>
+jandem, so in our example: https://treeherder.mozilla.org/#/jobs?repo=try&revision=0bcf65f050796d2fc0bb4e67a604a072c85f8400 the top one is 479b80d39f53, not 0bcf65f05079
+
+[13:48:08.000] <nbp>
+tcampbell: you want to propagate the uses-removed flag beyond the BPPredRemoved flag?
+
+[13:48:33.000] <jandem>
+bbouvier: interesting, thanks! I just took the one steve posted in the bug, else i'd have picked the top one :)
+
+[13:48:40.000] <jandem>
+bbouvier: thanks, let me try again with that
+
+[13:49:11.000] <nbp>
+tcampbell: so you want to push all the used-removed to non-removed Phi?
+
+[13:49:48.000] <tcampbell>
+nbp: I'm thrown off by the single BPPredRemoved flag if any Pred block is marked-for-removal, and then you iterate over the Pred's looking if they are marked-for-removal without knowing which indicated
+
+[13:50:50.000] <nbp>
+tcampbell: I think you are right.
+
+[13:51:16.000] <nbp>
+tcampbell: for (…) {  if() {} else {} … … if() {} else {} }
+
+[13:51:29.000] <tcampbell>
+nbp: I don't know if this is a) unneeded, b) an edge case we miss, c) very subtle and needs documentation
+
+[13:52:13.000] <nbp>
+if we flag one Phi has having predecessor being removed, we have to continue iterating over the operands of this Phi.
+
+[13:52:38.000] <nbp>
+at least until we reach a block which we have not yet visited.
+
+[13:53:28.000] <nbp>
+^^ and iterating over the operands of the Phis after it.
+
+[13:53:57.000] <tcampbell>
+/me back in 5-10min
+
+[13:54:56.000] <nbp>
+tcampbell: guess, an easy solution would be to forward the BPPredRemoved flag as well, like is already done for the isUsesRemoved.
+
+[14:11:08.000] <tcampbell>
+nbp: would keeping the original approach, but adding the BPUsed flag help enough? or does it still fall apart when there are too many MPhis that are not used?
+
+[14:18:34.000] <nbp>
+tcampbell: the original approach is going in reverse, which is the costly factor, because we are not caching the used-removed flags.
+
+[14:18:53.000] <tcampbell>
+hmm.. right
+
+[14:20:10.000] <tcampbell>
+nbp: is it alright if I close out this review since at the very least some of this subtlety needs better comments? (happy to keep discussing)
+
+[14:20:46.000] <nbp>
+tcampbell: sure
+
+[14:20:58.000] <tcampbell>
+nbp: sorry it took so long =\
+
+[14:22:05.000] <tcampbell>
+I guess all the compiler transformation stuff had swapped out of my head. I'm always worried about edge cases on this dataflow stuff
+
+[14:26:26.000] <nbp>
+tcampbell: hum … there is also gvn using this code, so it might actually be safer to keep the old algo :( and some caching to it.
+
+[14:27:07.000] <tcampbell>
+nbp: bah
+
+[14:28:04.000] <tcampbell>
+I should probably study our GVN pass one day
+
+[14:28:29.000] <nbp>
+tcampbell: adding caching to it promess to be a wonder of memory allocations :(
+
+[14:29:33.000] <tcampbell>
+nbp: does keeping the BPUsed flag do any help with the worklist, or is it entirely in the wrong order like you mentioned above?
+
+[14:30:13.000] <nbp>
+tcampbell: I guess we could iterate the worklist in reverse order, and flag any phi operands as we go.
+
+[14:30:25.000] <tcampbell>
+hmm...
+
+[14:30:30.000] <nbp>
+/me thinking aloud
+
+[14:30:39.000] <tcampbell>
+/me understands
+
+[14:31:00.000] <tcampbell>
+correctness wise, it all sounds fine
+
+[14:31:04.000] <nbp>
+the instead of only removing it from the work list, we would do the flag propagation that way,\.
+
+[14:33:04.000] <nbp>
+I will try that.
+
+[14:34:31.000] <tcampbell>
+:)
+
+[14:36:05.000] <tcampbell>
+nbp: is there a reason we don't use dominance frontiers to build our SSA in the first place?
+
+[14:36:16.000] <tcampbell>
+(only tangentially related)
+
+[14:36:35.000] <tcampbell>
+do we need very specific Phis to exist for ResumePoints to behave?
+
+[14:36:53.000] <nbp>
+tcampbell: we do it after, but I wanted to avoid doing it twice as branch pruning is removing tons of blocks.
+
+[14:36:59.000] <nbp>
+(potentially)
+
+[14:37:12.000] <nbp>
+GVN reruns the dominator computation at every iteration.
+
+[14:37:30.000] <nbp>
+no we don't need Phi for resume points.
+
+[14:38:06.000] <nbp>
+tcampbell: I guess the main reason is that we had no dominance information from the bytecode.
+
+[14:38:28.000] <nbp>
+tcampbell: since we are generating the CFG during baseline compilation, we might as well do it then.
+
+[14:39:48.000] <nbp>
+tcampbell: oh, I think I got a nicer idea.
+
+[14:39:55.000] <tcampbell>
+nbp: I just remember getting good improvements in a past project when we updated to using the dominance frontier SSA algorithm rather than generating naive Phis and pruning later
+
+[14:40:19.000] <tcampbell>
+I notice that both V8 and JSC use the frontiers algorithms for their SSA
+
+[14:40:59.000] <nbp>
+tcampbell: instead of having the loop to query whether the uses of a Phi have uses them-selfs. we could just add a flag similar to the BPUses, but computed without the BPPredRemoved boundary
+
+[14:41:40.000] <nbp>
+tcampbell: we have dominators.
+
+[14:41:51.000] <nbp>
+tcampbell: they are just being computed later.
+
+[14:42:38.000] <tcampbell>
+nbp: yeah, I understand. The original intent of the algorithm was to avoid generating PHis you will quickly throw away. Avoids memory churn
+
+[14:43:55.000] <nbp>
+tcampbell: ok, what if we unconditionally flag all Phi which have uses or indirect uses in the graph?
+
+[14:44:16.000] <nbp>
+tcampbell: iterating over operands is faster than iterating over the use list.
+
+[14:45:00.000] <tcampbell>
+/me thinking
+
+[14:45:14.000] <nbp>
+tcampbell: Thus, as a first pass, even before Branch Pruning (and GVN too), we would iterate over the graph looking for Phi uses.
+
+[14:46:18.000] <nbp>
+tcampbell: and flag all these Phi with "Used" flags.
+
+[14:47:18.000] <nbp>
+tcampbell: that reminds me … I wanted to split our uses into live/dead uses.
+
+[14:47:19.000] <tcampbell>
+interesting... when does the ImplicitlyUsed flag get set on MPhis?
+
+[14:47:58.000] <tcampbell>
+during IonBuilder?
+
+[14:48:04.000] <nbp>
+haha … it means literaly the same as UsesRemoved, and when we make a call we flag all arguments as having implicit uses.
+
+[14:48:14.000] <nbp>
+yes, when we inline calls.
+
+[14:48:31.000] <tcampbell>
+haha
+
+[14:49:46.000] <nbp>
+I have not get around merging the 2 flags yet …
+
+[14:49:52.000] <nbp>
+I should do that at one point
+
+[14:52:02.000] <nbp>
+the problem of the test case is that we have tons of resume points, I wonder if we should not move the hasUses flag into IonBuilder.
+
+[14:52:44.000] <nbp>
+I guess a better design would be to distinguish the dead uses from the live uses.
+
+[14:53:02.000] <tcampbell>
+I'm not seeing how IonBuilder would help
+
+[14:53:12.000] <nbp>
+hum … maybe we can segregate the uses list, adding live uses at the beginning and dead uses at the end.
+
+[14:53:40.000] <nbp>
+hasLiveUses would then just check the first element of the use list.
+
+[14:53:51.000] <tcampbell>
+nbp: does that give you trouble with MPhi predIndex ordering?
+
+[14:56:28.000] <nbp>
+tcampbell: http://searchfox.org/mozilla-central/source/js/src/jit/MIR.cpp#779
+
+[14:56:39.000] <nbp>
+tcampbell: This is not an uncommon pattern.
+
+[14:58:46.000] <nbp>
+So, if we were to add all resume points to the end of the use list, while all other we add then to the beginning, we could easily spearate the 2.  When looking for resume point uses, this is for asking the isObseravble question, and this would avoid the isResumePoint/isDefinition question.
+
+[15:00:55.000] <nbp>
+ResumePointUsesIterator / DefinitionUsesIterator / and UsesIterator could be used in 2 loops  UsesIterator u(def); for(; u && u.isDefinition(); u++) {}  for (; u; u++) {}
+
+[15:01:22.000] <nbp>
+Thus we can remove one branch from all these loops. :)
+
+[15:01:52.000] <nbp>
+I will file a bug for that and look at it after the JSBC …
+
+[15:03:45.000] <tcampbell>
+oh.. yeah, I see. that makes sense
+
+[15:04:15.000] <tcampbell>
+was confusing myself on uses vs operands
+
+[15:07:37.000] <nbp>
+one issue might be instructions which are recovered-on-bailout, while they are instruction, they are actually similar to a resume point.
+
+[15:08:30.000] <nbp>
+ So we might have to store LiveDef / ResumePoint / RecoveredDef
+
+[15:09:31.000] <nbp>
+or LiveDef / RecoveredDef / Rp, knowing that if there is no Rp we might still have the liveto recovered transition.
+
+[15:12:39.000] <tcampbell>
+yep. bad idea time: If the traversal is really important, we could allocate sentinel uses in the list to seperated
+
+[15:12:57.000] <tcampbell>
+with consumer == null, or whatever
+
+[15:14:05.000] <nbp>
+tcampbell: http://searchfox.org/mozilla-central/search?q=symbol:T_js%3A%3Ajit%3A%3AMUseDefIterator&redirect=false
+
+[15:14:37.000] <nbp>
+tcampbell: sentinell would not be cheap, as they would basically cost memory for each MIR instruction.
+
+[15:15:00.000] <tcampbell>
+yeah, I can't imagine it ever being worth it
+
+[15:27:28.000] <nbp>
+so we have an unused flag for Phi instructions, maybe we should just split the phase in 2, and rely on that for flagging phi as having removed uses, if they don't have a the isUnused flag.
+
+[15:28:30.000] <tcampbell>
+what is the definition of the unused flag? the MPhi has no uses?
+
+[15:28:55.000] <nbp>
+jandem: union constructor seems to pass on Try.
+
+[15:29:15.000] <nbp>
+tcampbell: yes, i-e the opposite of what I am looking for.
+
+[15:29:36.000] <tcampbell>
+nbp: why does that MPhi exist then?
+
+[15:29:38.000] <nbp>
+tcampbell: but the pass in questionworks-around by flagging all Phi ahead of time as being unused :/
+
+[15:30:12.000] <nbp>
+tcampbell: because our bytecode is a stack-based interpreter.
+
+[15:30:45.000] <nbp>
+tcampbell: and we don't know ahead of time if a stack slot is going to be used or not.
+
+[15:31:10.000] <jandem>
+nbp: nice
+
+[15:31:16.000] <nbp>
+tcampbell: and baseline follow the same stack layout as the interpreter
+
+[15:31:27.000] <tcampbell>
+hmm
+
+[15:31:49.000] <nbp>
+tcampbell: and Ion allow it-self to give Magic(OptmizedOut) values to baseline, when some phi are unused.
+
+
+2017-08-14
+[17:35:03.000] <nbp>
+tcampbell: jandem: I tried splitting the use-list of instruction with having the front of the list being Defitnitions and the back being resume points, in order to improve branch predictions in MUseIterator loops.
+
+[17:35:35.000] <nbp>
+so far the results are not talkative on benchmarks, I will try to measure more precisely on Wednesday.
+
+[17:35:59.000] <tcampbell>
+hmm
+
+[17:36:03.000] <nbp>
+^ not talkative, as being under the noise level.
+
+[17:37:07.000] <nbp>
+Strangely enough adding the invariant is really easy to do, as except for one case, we always know the type of the consumer.
+
+[17:37:39.000] <nbp>
+/me off for dinner.
+
+
+2017-08-15
+[18:23:02.000] <evilpie>
+jandem: full circle 
+
+[18:23:07.000] <evilpie>
+https://bugs.chromium.org/p/v8/issues/detail?id=6702
+
+[18:24:33.000] <jandem>
+evilpie: ugh, nice find
+
+[18:25:05.000] <evilpie>
+part of that some gigantic twitter convo I was cced on https://twitter.com/bmeurer/status/897171792871268352
+
+
+2017-08-16
+[12:51:56.000] <nbp>
+JIT meeting in ~1 hours. I might not be able to attend.
+
+[12:53:57.000] <nbp>
+my stand-up: tracking leak of the JSBC (still doing it), landed a few optim of the way we iterate resume points (de-virtualize), tested MUse list segregation of Definition/ResumePoint, still have to measure precisely.  and I have to go back to Branch Pruning optims.
+
+[13:56:07.000] <tcampbell>
+I'll be in jit meeting
+
+[14:07:09.000] <nbp>
+/me connecting …
+
+[14:08:07.000] <nbp>
+I won't speak today, but I can type.
+
+[14:08:18.000] <tcampbell>
+let's just irc
+
+[14:09:07.000] <nbp>
+ok, nothin on the agenda.  So standups only.
+
+[14:10:18.000] <nbp>
+MY main activity for now, is tracking this leak and fixing it. So far I reproduced under rr, and I am looking at the ScriptLoader class ref-counts.
+
+[14:10:54.000] <nbp>
+Does anybody knows a better way to investigate leaks in ref-counted environment exce constantly logging.
+
+[14:11:28.000] <nbp>
+With what I mentioned ~1h ago, that's all for me.
+
+[14:11:37.000] <tcampbell>
+my stand-up: looking at ARES-6 again, one big item in profile is lexical environments in baseline. When I investigated, I found the real issue is that when using a let/const in a generator we treat everything as captured and allocate environments for each scope, loop iterator, etc. I'm looking in to tweaking how we do generator resume in interpreter/baseline
+
+[14:11:37.000] <tcampbell>
+to store the frame on heap, but not explicit environment chains
+
+[14:14:41.000] <tcampbell>
+nbp: logging + a script to scan log seems like it would tell you answer faster than thinking up something clever? I don't have any strategies off my head
+
+[14:15:24.000] <nbp>
+tcampbell: that's basically what I am doing, except that the replay is not something immediate either.
+
+[14:15:35.000] <tcampbell>
+ah, long trace?
+
+[14:15:55.000] <nbp>
+and I do not know if I am looking at the original leak source yet.
+
+[14:16:03.000] <tcampbell>
+oh good
+
+[14:16:27.000] <nbp>
+I don't have the trace, I just captured the addresses of the leaked objects, by using gdb breakpoints on the constructors and destructors.
+
+[14:16:47.000] <nbp>
+I will now focus on a single allocation and iterate on it.
+
+[14:17:33.000] <nbp>
+my first guess would be that there is a cycle, and one of the edges is not traced :/
+
+[14:19:06.000] <tcampbell>
+if you have a replayable rr trace, can you find the address of object that is still around at the end and be clearer you are follwoing the right one?
+
+[14:19:35.000] <nbp>
+tcampbell: a let/const in a generator can escape the scope of the generator, by being captured by an innner function given as a callback to anything?
+
+[14:20:02.000] <nbp>
+tcampbell: that's what I logged so far.
+
+[14:20:17.000] <nbp>
+tcampbell: I have 4 ScriptLoader which are live at the end of the page.
+
+[14:20:28.000] <nbp>
+at the end of the program, I mean
+
+[14:21:49.000] <tcampbell>
+nbp: yes. The issue is that in a normal function, we try to determine which let/const are definitely not captured and can be frameslots. With generators, we force them all into an environment instead to simplify frame/stack suspend/resume
+
+[14:21:51.000] <nbp>
+function foo() { while (true) { let x; foo(() => {x += 1; return x;}); yield; } }
+
+[14:22:40.000] <nbp>
+tcampbell: I see, so we do not optimize them in the Parser / BytecodeEmitter?
+
+[14:22:53.000] <tcampbell>
+we do if not generator
+
+[14:23:22.000] <nbp>
+tcampbell: I do not think that's a Baseline optimization.
+
+[14:24:16.000] <tcampbell>
+baseline relies on bytecode being reasonable
+
+[14:25:02.000] <nbp>
+tcampbell: You should ask jorendorff, or arai.
+
+[14:25:19.000] <tcampbell>
+yeah, chatted with jorendorff yesterday
+
+[14:25:35.000] <tcampbell>
+and jan
+
+[14:26:03.000] <jorendorff>
+I liked jan's idea
+
+[14:26:16.000] <jorendorff>
+store those bindings in the generator object
+
+[14:26:19.000] <tcampbell>
+for dense elements? yeah, me too
+
+[14:26:35.000] <nbp>
+jorendorff: how do you handle captures?
+
+[14:26:48.000] <jorendorff>
+the bytecode generator already handles them
+
+[14:27:07.000] <jorendorff>
+by creating dynamic environment objects (that is, heap-allocating them)
+
+[14:27:35.000] <jorendorff>
+Anything that's captured gets this treatment. We used to do the display optimization but a lot of JS hackers hated it and it got ripped out :)
+
+[14:27:38.000] <nbp>
+isn't there a risk of false aliasing?
+
+[14:28:02.000] <jorendorff>
+In what case?
+
+[14:28:16.000] <nbp>
+or I am miss-understanding how the let are going to out-live their scopes.
+
+[14:28:26.000] <jorendorff>
+I mean, trivially yes because of the halting problem, but what case are we actually talking about?
+
+[14:28:28.000] <tcampbell>
+nbp: captured lets are unchanged
+
+[14:28:39.000] <tcampbell>
+we are dealing with uncaptured lets so they don't suck as much
+
+[14:29:08.000] <nbp>
+oh ok, then yes adding them as part of the generator frame is identical to what we do with locals.
+
+[14:29:19.000] <tcampbell>
+yeah, exactly
+
+[14:29:52.000] <tcampbell>
+they started as locals, but because of the problem is https://searchfox.org/mozilla-central/source/js/src/frontend/SharedContext.h#615-620 , we turn them back to non-locals
+
+[14:30:43.000] <tcampbell>
+so if we can tweak generators to support frameslots, the let/const will work like locals and not be worse than a var in a generator
+
+[14:30:44.000] <nbp>
+/me mind blew up after thinking of the crazy data flow which might happen with captured let of generators.
+
+[14:31:42.000] <tcampbell>
+haha.. I realized that it isn't crazy if your generator is building a stream of events or promises
+
+[14:35:39.000] <jorendorff>
+nbp: how crazy is it?
+
+[14:38:15.000] <nbp>
+jorendorff: you can have a captured let which out-live a scope, which is mutated later in the same generator either by being called by the generator, or while it is stopped at a yield.
+
+[14:38:48.000] <nbp>
+jorendorff: now add multiple let, and don't try to figure what are the potential ordering possible.
+
+[14:39:27.000] <nbp>
+I guess nothing more than what ordinary function can do at the end.
+
+[14:39:36.000] <nbp>
+except for the yield.
+
+[14:40:44.000] <tcampbell>
+I feel it is pretty well defined when you consider the explicit environment chains
+
+[14:41:30.000] <tcampbell>
+certainly could write some horrible code ;p
+
+[14:44:16.000] <nbp>
+I guess that's the same as concurrent programming.
+
+[14:44:56.000] <tcampbell>
+jorendorff: ah, looks like it needs to be on CallObject instead of GeneratorObject or pesky users can observe the slots
+
+[14:45:50.000] <nbp>
+oh, I see, so the idea is to store the locals in the extended object which remains on the heap. I did not knew we were making copies of the heap.
+
+[14:52:18.000] <tcampbell>
+not sure what you mean by copies of the heap. Generators just hold a reference to objects like anything else. They run cooperatively so there are no races, we just need a |yield| to act like a return, but save the data of frame so it can be restored
+
+[17:00:10.000] <jorendorff>
+nbp: eh, one-shot continuations are boring. it's not a real party until you can return multiple times from any function call site
+
+[17:01:22.000] <nbp>
+jorendorff: can we yield within a lambda?
+
+[17:01:57.000] <tcampbell>
+I was both disappointed and relieved to learn that derived class constructors cannot be generators
+
+[17:02:10.000] <jorendorff>
+phew
+
+[17:02:26.000] <jorendorff>
+nbp: I don't think arrow functions can be generators, no
+
+[17:02:57.000] <nbp>
+I figured that it does not matter, as you can write any function, where we can give a lambda.
+
+[17:02:59.000] <bbouvier>
+but arrow functions can be async, and async functions are just syntactic sugar over generators and Promises?
+
+[17:03:19.000] <nbp>
+^ sugar part, yes.
+
+[17:05:52.000] <jorendorff>
+yeah, true
+
+[17:08:53.000] <nbp>
+What?   mRefCntAndFlags &= ~NS_IS_PURPLE
+
+[17:09:52.000] <bbouvier>
+jandem, are you still around?
+
+[17:10:46.000] <jandem>
+bbouvier: yeah a bit
+
+[17:11:27.000] <bbouvier>
+jandem, i'm looking at the reviews of the iterator renaming stuff, thanks btw
+
+[17:11:44.000] <bbouvier>
+jandem, it seems we could get rid of all the OnlyJSJitFrameIter uses, but i'd want to make sure first
+
+[17:12:26.000] <bbouvier>
+jandem, so what's the purpose of the DebugModeOSRVolatileJitFrameIter? it's not clear why we'd need a separate one here, and what happens in a world when wasm and JSJit can be interleaved
+
+[17:13:41.000] <jandem>
+bbouvier: ok so Baseline JIT code that's active (on the stack) can be recompiled when we enable the debugger for certain scripts 
+
+[17:13:55.000] <jandem>
+bbouvier: this process is called BaselineDebugModeOSR
+
+[17:14:12.000] <bbouvier>
+jandem, is that a deoptimization to be able to look at values etc that are on the stack, for which we wouldn't have access with Ion?
+
+[17:14:49.000] <jandem>
+bbouvier: yeah it's a kind of deoptimization - to swap in Baseline code that has debug instrumentation for breakpoints etc
+
+[17:15:20.000] <bbouvier>
+jandem, okay so in interleaved world, we'd need to pass over wasm frames and still do the swapping, right?
+
+[17:15:55.000] <jandem>
+if this baseline recompile can happen when a JitFrameIterator is live, we need to use DebugModeOSRVolatileJitFrameIterator - and then we can update its returnAddressToFp_
+
+[17:16:20.000] <jandem>
+bbouvier: yeah DebugModeOSRVolatileJitFrameIterator::forwardLiveIterators would have to skip wasm frames
+
+[17:17:17.000] <jandem>
+bbouvier: if searchfox is right, this is the only place where we use this iterator: http://searchfox.org/mozilla-central/rev/13148faaa91a1c823a7d68563d9995480e714979/js/src/jit/JitFrames.cpp#628
+
+[17:18:10.000] <bbouvier>
+jandem, right, so we have one case where we really want to iterate over all the frames, and skip wasm frames
+
+[17:18:13.000] <jandem>
+it's probably possible this can call into the Debugger -> wasm -> BaselineDebugModeOSR somehow
+
+[17:18:29.000] <bbouvier>
+if that's the only one, maybe its operator++ can skip wasm frames, and we don't even need the OnlyJSJitFrameIter
+
+[17:18:42.000] <jandem>
+well DebugModeOSRVolatileJitFrameIterator::forwardLiveIterators uses its own linked list
+
+[17:18:54.000] <jandem>
+so that part is fine I think
+
+[17:19:01.000] <bbouvier>
+h
+
+[17:19:31.000] <jandem>
+actually once we have wasm and jsJit in the same activation,
+
+[17:19:43.000] <jandem>
+HandleException should use the iterator that supports both
+
+[17:20:03.000] <jandem>
+so DebugModeOSRVolatileJitFrameIterator should inherit from your JitFrameIter
+
+[17:21:40.000] <bbouvier>
+jandem, hah fun i was wondering where the jits actually handled their exceptions
+
+[17:21:49.000] <bbouvier>
+jandem, cool, thanks for the indications!
+
+[17:23:45.000] <jandem>
+bbouvier: what about something like InvalidateActivation?
+
+[17:23:56.000] <jandem>
+there we want to skip all interleaved wasm frames
+
+[17:24:04.000] <jandem>
+so OnlyJS* makes sense for such ones
+
+[17:25:20.000] <bbouvier>
+right, i haven't gone through the entire list of uses yet
+
+
+2017-08-17
+[07:49:53.000] <dannas>
+/me ogles at the wasm-baseline-perf meta issue https://bugzilla.mozilla.org/show_bug.cgi?id=1316801. Six months since my last patch.
+
+[11:04:10.000] <lth>
+dannas: we're here to help you help us :)
+
+[11:38:39.000] <jandem>
+nbp: i wonder if we should store the MIR op kind in the flags_ word... I still see MConstant::op() as the most-called function on background threads...
+
+[11:39:42.000] <nbp>
+jandem: Oh, that's a good idea.
+
+[11:40:01.000] <nbp>
+jandem: how much space do we have in the flags_ field?
+
+[11:42:38.000] <jandem>
+nbp: i think we use ~13 flags, so we could make that an uint16_t instead of uint32_t
+
+[11:43:30.000] <jandem>
+nbp: another idea would be to devirtualize the MIR completely and instead of the vtable store our own MInstructionInfo pointer
+
+[11:43:38.000] <jandem>
+or is that what you suggested a while ago?
+
+[11:43:45.000] <nbp>
+We have roughtly ~315 MIR instructions
+
+[11:43:56.000] <nbp>
+so 17 bits.
+
+[11:45:24.000] <nbp>
+jandem: what I suggested before was to have vectors for each MIR type, which speeds up passes which are doing a loop over all instructions to find the one of a special MIR type.
+
+[11:45:48.000] <evilpie>
+nbp: 9 bits?
+
+[11:45:58.000] <nbp>
+evilpie: yes
+
+[11:46:19.000] <nbp>
+I thought 16 + 1, instead of 8 + 1
+
+[11:46:50.000] <nbp>
+jandem: what I suggested in this bug was based on a profile that I made and seeing the hit-counts.
+
+[11:48:06.000] <nbp>
+so we have 32 - ~13 + 9, to maybe store some well known alias sets, and the operand length.
+
+[11:48:52.000] <nbp>
+I do not think we should ever have a single instruction with more than 128 operands (maybe resume points)
+
+[11:49:36.000] <nbp>
+Using the flags_ is really cool, as we do not have to add more memory, just making better use of it :)
+
+[11:51:51.000] <jandem>
+nbp: MResumePoint::kind is also pretty high..
+
+[11:52:23.000] <nbp>
+jandem: the MUse list separation should remove a ton of them theoritically.
+
+[11:52:29.000] <jandem>
+nbp: probably from isResumepoint(), I see most calls are from FlagAllOperandsAsHavingRemovedUses and ReorderInstructions
+
+[11:52:40.000] <nbp>
+I just done the measure, I have not yet look in detail for numbers.
+
+[11:53:04.000] <nbp>
+jandem: Yes, this is an algorithm issue which I have to get around.
+
+[11:53:30.000] <nbp>
+jandem: I made a patch to simplify it for Branch Pruning, but forgot this was also used by GVN.
+
+[11:54:10.000] <jandem>
+nbp: ah
+
+[11:54:15.000] <nbp>
+jandem: I will move  setUnused  flagging loop before branch pruning, and simplify this part of the algorithm.
+
+[11:54:26.000] <jandem>
+nbp: sounds good
+
+[11:56:02.000] <nbp>
+oh … numOperands is still a virtual call until we can divide between definitions and resume points, if we move the numOperands in the flags_.
+
+[11:56:33.000] <nbp>
+I guess this is would be good enough.
+
+[11:57:00.000] <jandem>
+nbp: what do you think about devirtualizing MIR completely? it would basically mean having our own vtable that can store the Op, NodeKind and we can use nullptr for "we don't override this hook" etc
+
+[11:57:09.000] <jandem>
+nbp: i guess expressing it in C++ would be a bit ugly
+
+[11:58:40.000] <nbp>
+jandem: I think it makes total sense to devirtualize it from C++ virtual aspects of things.
+
+[11:58:45.000] <jandem>
+i also think with some work we could get rid of MNode::block_ etc 
+
+[11:58:56.000] <nbp>
+jandem: but having some sort of common sets of operations.
+
+[11:59:30.000] <nbp>
+jandem: but this would be a large work to devirtualize all at once.
+
+[11:59:48.000] <jandem>
+nbp: yeah I guess we'd want to do it incrementally, and take the temporary size hit
+
+[12:00:02.000] <jandem>
+start with jut the kind enums, then move one hook at a time
+
+[12:00:14.000] <jandem>
+just*
+
+[12:00:19.000] <nbp>
+jandem: Also normalizing the size is probably the best thing we should aim for, especially if we can fit 1 MIR per cache line (or more)
+
+[12:01:48.000] <nbp>
+The Range* pointers are not needed until we reach the RangeAnalysis phase.
+
+[12:02:54.000] <jandem>
+nbp: ok this all sounds good, I'll write up a proposal and see what people think
+
+[12:03:44.000] <nbp>
+jandem: Sounds like we are going the ThreeHeadedMonkey way after all.
+
+[12:04:17.000] <nbp>
+just one year later that I expected.
+
+[12:06:16.000] <nbp>
+jandem: if you need help to build this proposal, feel free to ask
+
+[12:07:15.000] <jandem>
+nbp: merci
+
+[12:42:31.000] <nbp>
+/me is glad of having spent time learning Awk.
+
+[12:43:24.000] <nbp>
+/me summarized a 116K lines log file into 900 lines with awk.
+
+[13:14:12.000] <dannas>
+lth: "we're here to help you help us", there's a somewhat dubious slogan. :) Looks like there's still a few opened wasm-baseline-perf issues. I'll try reaquanting myself with the code base, and then I'll direct a firehose of questions straight at 'ya.
+
+[13:15:25.000] <lth>
+dannas: that's fine.
+
+[13:15:42.000] <lth>
+dannas: there hasn't been that much pressure on wasm baseline perf lately, we've been busy elsewhere
+
+[13:16:54.000] <dannas>
+ok, last thing I did was trying to "depessimize brtable" and to generate less branchy code for cmp64set. Those are still open so I guess I'll start there.
+
+[13:18:44.000] <lth>
+right, esp the brtable would be nice to fix, though i seem to remember you ran into some interesting problems
+
+[13:26:25.000] <lth>
+hello, world
+
+[13:26:40.000] <lth>
+darn it, too slow
+
+[13:27:12.000] <bbouvier>
+:}
+
+[14:12:05.000] <bbouvier>
+lth, do i understand correctly that i64.extend32_s is different from i64.extend_s/i32 because the former takes i64 as an input while the latter takes i32 as an input?
+
+[17:43:11.000] <nbp>
+jandem: Did you saw the bug I opened about virtual constant?
+
+[17:43:35.000] <nbp>
+jandem: because what you are suggesting about the devritualization is exactly what I had in mind with the virtual constant.
+
+[17:43:50.000] <nbp>
+jandem: except that we cannot merge them in the vtable.
+
+
+2017-08-18
+[07:55:35.000] <lth>
+hm, there's a ChaosMonkey out there
+
+[08:37:20.000] <nbp>
+lth: I will even say, there might be a non Monkey project.
+
+[08:38:16.000] <lth>
+forall projects, there is one which is not a Monkey?
+
+[08:38:24.000] <lth>
+i can believe that
+
+[08:39:06.000] <nbp>
+and this is not a miss-spelling of "concrete"
+
+[08:50:57.000] <lth>
+bbouvier: in response to your question: yes
+
+[08:51:56.000] <lth>
+bbouvier: i tried to merge things into the existing ExtendI32ToI64 node but it was a little too messy to be worth the trouble
+
+[08:52:05.000] <lth>
+bbouvier: hence the current structure
+
+[09:43:39.000] <bbouvier>
+lth, that's unfortunate :/
+
+[09:44:21.000] <lth>
+bbouvier: i guess
+
+[09:44:52.000] <lth>
+bbouvier: at least the resulting code is pretty clean, even if there's some (apparent) duplication
+
+[09:47:46.000] <bbouvier>
+lth, right, the lowering is quite different
+
+[09:47:54.000] <bbouvier>
+lth, what about merging the MIR nodes and keeping the different LIR nodes?
+
+[09:48:24.000] <lth>
+bbouvier: i tried that too but it's really the merging of the MIR that creates the mess
+
+[09:48:52.000] <bbouvier>
+lth, let's keep it simple then
+
+[09:49:09.000] <lth>
+bbouvier: ok, will land as soon as the tree reopens
+
+[10:36:28.000] <jandem>
+bbouvier: did Nightly break on speedometer? https://arewefastyet.com/#machine=35&view=single&suite=speedometer-misc&subtest=score
+
+[10:41:15.000] <bbouvier>
+jandem, looking
+
+[14:01:18.000] <bbouvier>
+lth, for an atomic store on ARM without STRD, i.e. LDREXD+STREXD, do we need to do the LDREXD before just so that the exclusive monitor links the right address?
+
+[14:09:20.000] <lth>
+bbouvier: yes, this is like an exchange where we toss the result
+
+[14:10:22.000] <bbouvier>
+lth, so we can only pretend it's atomic, although it's two atomic instructions?
+
+[14:10:49.000] <lth>
+bbouvier: not sure what you mean by "pretend"...
+
+[14:11:38.000] <bbouvier>
+lth, well, maybe my understand of "atomic" at all is entirely wrong
+
+[14:11:42.000] <lth>
+basically the distinction between a racy store and a proper atomic store disappears in this case
+
+[14:11:56.000] <lth>
+for the racy store we need it to be indivisible but it can be unordered
+
+[14:13:17.000] <lth>
+if the truly unordered, indivisible instruction (strd) is unavailable we can promote it to a more-ordered, indivisible (ldrexd+strexd in the usual loop)
+
+[14:13:39.000] <lth>
+though we won't need fences like we would for storeSeqCst
+
+[14:19:22.000] <bbouvier>
+that confirms i need to beef up my understanding of all this :/
+
+
+2017-08-19
+[18:26:25.000] <dannas>
+The js shell does not recognize the  --wasm-always-baseline option. Has it been renamed? I don't see it in the help text. Searching the source code...
+
+[18:28:03.000] <dannas>
+I guess --no-wasm-ion is what I'm looking for. Guess the option got renamed when wasm tiering landed
+
+[18:48:51.000] <arai>
+https://hg.mozilla.org/mozilla-central/rev/9ea44ef0c07c#l5.15
+
+[18:49:21.000] <arai>
+https://hg.mozilla.org/mozilla-central/rev/9ea44ef0c07c#l4.82
+
+[19:38:17.000] <dannas>
+arai: Thank you for the links. 
+
+
+2017-08-21
+[09:30:26.000] <bbouvier>
+lth, hi! is bug 1277562  resolved fixed, then?
+
+[09:30:35.000] <bbouvier>
+/me prepares the champagne bottle
+
+[11:47:35.000] <lth>
+bbouvier: i think so, i moved the followup issues to a new metabug
+
+[11:47:44.000] <lth>
+bbouvier: cheers!
+
+[11:57:34.000] <bbouvier>
+🍾
+
+[12:04:05.000] <lth>
+:)
+
+[13:13:17.000] <dannas>
+lth: When you wrote "implement the analysis", were you referring to a back-of-the-envelope approximation of space and time usage or something more specific? https://bugzilla.mozilla.org/show_bug.cgi?id=1316804
+
+[13:13:36.000] <dannas>
+s/time usage/cpu usage/
+
+[13:14:02.000] <lth>
+dannas: specifically, add code to the baseline compiler to determine (by performing the appropriate analysis of the control stack) how often the optimization is applicable, and somehow accumulate these results.
+
+[13:14:12.000] <dannas>
+lth: ok
+
+[13:14:20.000] <lth>
+dannas: if it only kicks in one time in 10 it's hardly worthwhile
+
+[13:14:35.000] <lth>
+(or might not be)
+
+[13:14:55.000] <lth>
+dannas: my guess is that it kicks in > 9 times out of 10 but it would be good to have numbers
+
+[13:15:11.000] <lth>
+dannas: once you have it working we should discuss what we should use for benchmarks
+
+[13:16:03.000] <dannas>
+lth: ok. I'll try adding some instrumentation and run the embenchen benchmarks. Thanks for the fast feedback to my questions.
+
+[13:18:34.000] <lth>
+dannas: that's great, looking forward to it
+
+[19:52:22.000] <dannas>
+Tried adding some global int vars for counting paths taken in BaselineCompiler::emitBrTable. But the values jump unexpectedly fast.
+
+[19:52:47.000] <dannas>
+hrm, I wonder if BaselineCompileFunction can be invoked by multiple threads
+
+[19:58:42.000] <dannas>
+Reading handleWasmWorkload. Yup looks like we compile using a pool of helper threads
+
+[20:15:30.000] <dannas>
+second hrm... Ran embenchen and  for the entire testsuite I couldn't find one single case where the stack needed to be popped before the branch in br_table.
+
+[20:16:23.000] <dannas>
+Surely I must have messed something up. I wonder how to create an artifical test case where I know for sure that the stack needs to be popped.
+
+[20:18:52.000] <dannas>
+/me reads https://binji.github.io/2017/03/05/webassembly-type-checking.html to understand how the stack is manipulated for "structured control flow"
+
+[20:29:06.000] <dannas>
+/me goes looking for gdb pretty printers for mozilla/Vector.h
+
+
+2017-08-22
+[10:57:04.000] <lth>
+dannas: yes, the compiler runs multi-threaded, you definitely want to use a mozilla::Atomic<uint32_t> or somesuch
+
+[10:58:24.000] <lth>
+jandem: (or anyone) are you aware of any single non-FP instruction that can load 8 bytes on x86, 32-bit, other than cmpxchg8b?
+
+[10:59:45.000] <lth>
+/me looks at MOVQ
+
+[11:00:35.000] <jandem>
+i doubt there is one. If there is we could use it to optimize loadValue et al
+
+[11:01:10.000] <jandem>
+oh movq loads into an xmm register?
+
+[11:01:30.000] <lth>
+jandem: yes, could look like that
+
+[13:21:17.000] <jandem>
+nbp: wondering if we should restore the masm checks on MIPS now that someone is fixing MIPS :P
+
+[13:21:42.000] <nbp>
+jandem: they can restore it quite easily in the python script.
+
+[13:22:21.000] <nbp>
+jandem: I don't know if there is a way from the python script to check if we are compiling for MIPS or not.
+
+[13:22:31.000] <bbouvier>
+nbp, yes but maybe the're just unaware of the script :/ are these the include ordering script?
+
+[13:22:48.000] <nbp>
+bbouvier: no, the MacroAssembler check style.
+
+[13:23:08.000] <nbp>
+bbouvier: which checks that all MacroAssembler functions are declared on all backends.
+
+[13:23:24.000] <bbouvier>
+nbp, ha, right
+
+[13:23:43.000] <nbp>
+jandem: I tihnk the best we can do is tell this person about this script, and suggest him to turn it on when all are fixed.
+
+[13:23:58.000] <nbp>
+jandem: and we will remove it everytime this is slowing us down.
+
+[13:24:58.000] <bbouvier>
+there are many people, as far as i understand
+
+[13:25:01.000] <bbouvier>
+at least two companies involved
+
+[13:25:23.000] <nbp>
+are they on IRC?
+
+[13:26:39.000] <bbouvier>
+no idea
+
+[13:35:07.000] <nbp>
+MIPS support vary a lot, and I am not sure we want to alternate constantly between support and non-support.
+
+[13:36:14.000] <jandem>
+yeah ignoring MIPS is probably ok for this script
+
+[13:39:00.000] <nbp>
+also, none of us are really familliar with MIPS to provide supports for others.  So until somehow show-up on irc and provide MIPS support I would not be inclined to enabled it once more.
+
+[13:39:15.000] <nbp>
+s/somehow/someone/
+
+[13:40:40.000] <nbp>
+My point is that, if we are the persons pained by the MIPS backend, we are likely to introduce functions which are doing MOZ_CRASH, which is worst than not implementing them from my point of view.
+
+[13:41:13.000] <nbp>
+If we do not implement them, then the MIPS maintainer will show-up to fix the compilation issues.
+
+[13:41:45.000] <nbp>
+If we add MOZ_CRASH, they will not show-up until a user report a crash in Firefox, and it would be even more painful for them to track the error.
+
+[13:43:59.000] <bbouvier>
+nbp, MIPS contributors tend to run the jit tests, if we explain them how to do so ;)
+
+[13:44:39.000] <nbp>
+bbouvier: Do they run the jit-test when they update the package in whatever distribution?
+
+[13:46:57.000] <bbouvier>
+nbp, what makes you think they package it?
+
+[13:47:17.000] <bbouvier>
+do we even have crash stats where the crash happened on a MIPS machine, with the MIPS JIT backend enabled?
+
+[13:47:37.000] <nbp>
+bbouvier: do we even have crash-stat from Linux users?
+
+[13:48:00.000] <bbouvier>
+nbp, how does this relate to my previous question?
+
+[13:48:04.000] <nbp>
+bbouvier: I mean, the crash-reporter is not always enabled.
+
+[13:48:24.000] <nbp>
+bbouvier: what are the systems running MIPS? a car / a fride, a TV?
+
+[13:48:54.000] <bbouvier>
+nbp, you tell me
+
+[13:48:59.000] <nbp>
+s/fride/fridge/
+
+[13:49:53.000] <nbp>
+bbouvier: I think it is safer to break the compilation, they to let them think that it works.
+
+[13:50:07.000] <nbp>
+s/they/than/
+
+[13:50:25.000] <bbouvier>
+nbp, fwiw, some contributors implemented NYI crashing stubs for unimplemented parts, sooooo
+
+[13:51:02.000] <nbp>
+bbouvier: ask me in 1 year, if they are still around maintaining the MIPS backend.
+
+[14:49:31.000] <lth>
+jonco: that also takes care of the assert I saw in the AutoEnterOOMUnsafeRegion?
+
+[14:54:04.000] <jonco>
+lth: yes
+
+[15:35:07.000] <nbp>
+lth: a SEGV can load 28 bytes in non-FP registers & non-pc registers ;)
+
+[15:39:41.000] <lth>
+nbp: surely not atomically?!
+
+[15:39:58.000] <lth>
+(good joke though)
+
+[15:40:23.000] <nbp>
+is the lock prefix only for non-FP?
+
+[15:44:07.000] <lth>
+nbp: the lock prefix is only for a handful of instructions, in fact, though in this case it's not really needed, since the x86 is access-atomic up to 8 bytes and would normally execute any load up to that size as a unit
+
+[15:44:21.000] <lth>
+nbp: but there's no instruction on x86-32 to load 8 bytes into integer registers
+
+[15:44:56.000] <lth>
+nbp: it's not a disaster, it's possible to use a sequence of MOVs + cmpxchg8b to get the job done
+
+[15:45:10.000] <nbp>
+lth: oh, you are trying to port spidermonkey to x86_32?
+
+[15:45:16.000] <lth>
+hah
+
+[15:45:51.000] <lth>
+no, i'm only talking about regular 32-bit x86 code
+
+[15:46:27.000] <lth>
+you're probably thinking of the 32-bit-code-on-x64 thing?
+
+[15:47:51.000] <nbp>
+yes
+
+[16:10:26.000] <nbp>
+jandem: some issues with part 3?
+
+[16:11:35.000] <jandem>
+nbp: just landing separately to make perf regressions easier to track down
+
+[16:11:44.000] <nbp>
+jandem: ok.
+
+[16:13:16.000] <bbouvier>
+jandem and other people interested: we're about to update the version of speedometer2 on AWFY, this might affect the results (in any direction, we don't quite know). OK to do this tonight? (that's a request from digitarald)
+
+[16:13:45.000] <jandem>
+bbouvier: sure
+
+[16:14:23.000] <jandem>
+bbouvier: thanks for the headsup
+
+[16:16:02.000] <jandem>
+nbp: btw now the LIR numDefs/numTemps are probably the hottest virtual calls... regalloc does i < ins->numDefs() unfortunately, fixing that should be pretty easy
+
+[16:16:24.000] <jandem>
+nbp: i guess longer term we want a DefsAndTemp iterator that just caches everything, like you/sunfish discussed for MIR
+
+[16:18:47.000] <jandem>
+or not really an iterator, just DefsAndTempInfo with numDefs_ / numTemps_ / defs_ / temps_
+
+[20:03:13.000] <dannas>
+AFAIU the baseline compiler uses the a specific register for  holding a TLS pointer. That pointer points to TLSData that has a memoryBase member that points to base of default memory
+
+[20:05:09.000] <dannas>
+Which register is used on x64? I thought r14, but I'm intepreting the emitted code here https://goo.gl/LvDFGe as if the i32.load8_u is emitted as movzx eax, byte ptr [r15 + rax]
+
+[20:06:18.000] <dannas>
+I'm asking since I noticed that r14 is used in the beginning and when reading my >6 month old notes it says that r14 is used for holding the TLS pointer.
+
+[20:17:17.000] <dannas>
+Found Assembler-x64.h  It says HeapReg = r15 and tlsreg=r14. So I guess it's HeapReg that is used for referring to memory, not the tls register
+
+[20:25:12.000] <bbouvier>
+dannas, and you would be correct!
+
+[20:25:20.000] <bbouvier>
+on ARM there's also an HeapReg iirc
+
+[20:31:15.000] <dannas>
+bbouvier: phew, there's a lot of registers that has been assigned to specific tasks. I wonder how many are left for the register allocator in the baseline compiler
+
+[20:32:58.000] <bbouvier>
+dannas, BaseCompiler ctor will tell you
+
+[20:33:17.000] <dannas>
+/me spots GeneralRegisterSet::All() but code completion fails to find the definition.
+
+[20:33:25.000] <bbouvier>
+ availGPR_ in particular
+
+[20:34:15.000] <dannas>
+yup, that's the one I was looking at. 
+
+[20:34:41.000] <dannas>
+the ctor takes the ....::All() function call as argument
+
+[20:36:05.000] <bbouvier>
+and then in the ctor body, registers are removed
+
+[20:36:09.000] <bbouvier>
+well, taken
+
+[20:36:54.000] <bbouvier>
+and GeneralRegisterSet::all() points to http://searchfox.org/mozilla-central/source/js/src/jit/RegisterSets.h#335, which mentions the AllocatableMask
+
+[20:37:14.000] <bbouvier>
+which leads to http://searchfox.org/mozilla-central/source/js/src/jit/x86-shared/Architecture-x86-shared.h#296
+
+[20:37:18.000] <bbouvier>
+(for x86 and x64)
+
+[20:39:11.000] <dannas>
+ah, you beat me to it with a few seconds. Thanx
+
+[20:39:29.000] <dannas>
+I should have used searchfox in the first place, the indexing that my ide provides is suboptimal
+
+[20:50:32.000] <bbouvier>
+getting all the uses from searchfox is great, i was wondering whether i could have this directly under vim
+
+[20:50:54.000] <bbouvier>
+(that would probably mean compile constantly in the background, which sounds bad b/o unified builds)
+
+
+2017-08-23
+[05:57:23.000] <jandem>
+nbp: I'll be on PTO today, will review tomorrow
+
+[07:09:29.000] <lth>
+dannas: note the baseline compiler spills the tls and restores it when it needs it, and in that case uses any old register for it
+
+[07:10:25.000] <lth>
+dannas: there's also some work in progress to not pin the heap register but it regresses performance in ion-compiled code so that hasn't landed yet (bug 1342121)
+
+[07:11:00.000] <lth>
+dannas: there's also some baseline wip to cache heapreg and tls if they've been spilled so that we don't restore all the time (bug 1345070)
+
+[07:11:14.000] <lth>
+dannas: i see i have some patches locally for those, not sure what's in bugzilla at this time
+
+[07:41:19.000] <nbp>
+jandem: me too, until monday.
+
+[08:12:13.000] <dannas>
+lth: ok. so 16 gprs on x64, but r15 is reserved for heapreg (atleast right now) and r11 is the scratchreg
+
+[08:12:58.000] <dannas>
+I was surprised to see how much spilling takes place in the baseline compiler. I had naively assumed that more values could be kept in registers.
+
+[08:13:40.000] <dannas>
+Don't have anything to back up that hunch. I wonder how much would change with fewer sync() calls
+
+[08:14:58.000] <dannas>
+Next step for me: understand how the value stack references values that are spilled.
+
+[09:01:11.000] <lth>
+dannas: yes, i think less spilling would be beneficial, though it's hard to say how much.  avoiding eager sync at control flow forks is the main workhorse here.  syncing only the minimum amount would also be interesting but is hard across control flow forks.  it's possible the two problems are closely related.
+
+
+2017-08-24
+[14:59:53.000] <bbouvier>
+jandem, ping?
+
+[15:01:06.000] <jandem>
+bbouvier: pong
+
+[15:02:42.000] <bbouvier>
+jandem, hi! if i replace exitFP (previously jitTop) in a JitActivation, what could go wrong?
+
+[15:02:56.000] <bbouvier>
+we do it when unwinding frames in HandleException
+
+[15:03:02.000] <bbouvier>
+(through the call to EnsureBareExit)
+
+[15:03:22.000] <bbouvier>
+but couldn't another thread use a frame iterator (e.g. for GC) and miss frames?
+
+[15:03:50.000] <jandem>
+bbouvier: we shouldn't be iterating frames from other threads
+
+[15:04:30.000] <jandem>
+except for the profiler maybe
+
+[15:04:30.000] <bbouvier>
+that simplifies things!
+
+[15:04:55.000] <bbouvier>
+right, but it's a different frame iterator
+
+[15:05:14.000] <bbouvier>
+jandem, could a GC happen after we've unwound some frames? (intuition says yes, because of debugger api)
+
+[15:05:32.000] <bbouvier>
+(and i assume GC uses an frame iter to find things to trace)
+
+[15:05:55.000] <jandem>
+yes that could happen, but note that these unwound frames are never going to be returned to
+
+[15:06:10.000] <jandem>
+they're garbage, they no longer matter
+
+[15:07:06.000] <bbouvier>
+jandem, so it's only valid to reset exitFP (jitTop) if the frames are about to become garbage
+
+[15:09:59.000] <jandem>
+bbouvier: yeah the code there is basically popping frames by updating exitFP as it unwinds the stack using the frame iterator
+
+[15:10:10.000] <jandem>
+bbouvier: HandleException never returns to a frame we unwound there
+
+[15:12:15.000] <bbouvier>
+jandem, okay, makes sense, thanks!
+
+[15:12:46.000] <bbouvier>
+now there's still the issue of bailout/invalidation with intertwined wasm code that i need to handle
+
+[15:14:47.000] <jandem>
+bbouvier: yeah, I don't think that should be too difficult
+
+[15:14:53.000] <jandem>
+but ask if you run into problems
+
+[15:15:19.000] <bbouvier>
+jandem, thanks!
+
+[15:19:26.000] <jandem>
+np :)
+
+[15:31:31.000] <jandem>
+bbouvier: sorry missed that needinfo. Btw your micro-benchmark is for wasm -> JS right?
+
+[15:31:57.000] <jandem>
+is the speedup because we no longer have to "activate" the JitActivation?
+
+[15:46:04.000] <bbouvier>
+jandem, no problems for the needinfo, it was just in case you saw it before i came back on irc :)
+
+[15:46:12.000] <bbouvier>
+jandem, yes and yes
+
+[15:46:29.000] <bbouvier>
+activating the Activation was quite a series of load/store
+
+[15:59:31.000] <jandem>
+bbouvier: nice, I thought wasm -> jit was pretty fast already but that's a big win
+
+[15:59:55.000] <bbouvier>
+jandem, yes, it should be quite beneficial for unity apps
+
+[16:00:18.000] <bbouvier>
+the fast path from jit to wasm should be useful only to micro-benchmarkers and dynamic code generation
+
+[16:02:28.000] <bbouvier>
+lth, wasm meeting?
+
+[19:57:49.000] <dannas>
+/me tries to remember how to inspect generated asm for the wasm baseline compiler. wasmcodeexplorer for some reason appears to choke when I give it a function containing a br_table https://github.com/wasdk/wasmcodeexplorer/issues/7
+
+[20:01:11.000] <dannas>
+Ah, IONFLAGS=codegen and search for "Emitting baseline code"
+
+
+2017-08-25
+[09:56:30.000] <bbouvier>
+ /me sees bug 1393723, just wants to tell lth good luck, and that we're all counting on you
+
+[10:11:40.000] <lth>
+bbouvier: maybe you should think about a different occupation, like, comedian
+
+[10:11:43.000] <lth>
+hah
+
+[10:11:50.000] <lth>
+/me goes back to windows hell
+
+[10:13:46.000] <bbouvier>
+ouch
+
+[10:15:03.000] <lth>
+:)
+
+[10:27:09.000] <dannas>
+"Oh dear"? https://bugzilla.mozilla.org/show_bug.cgi?id=1393723#c15 14 patches. phew
+
+[11:40:06.000] <lth>
+/me feels blessed that he does not normally develop on windows
+
+[11:41:50.000] <lth>
+bbouvier++
+
+[11:54:48.000] <bbouvier>
+lth, is that a late appreciation of my snarky joke before? ;)
+
+[11:55:14.000] <lth>
+bbouvier: no, it's for getting awfy to do what you just made it do
+
+[11:55:40.000] <bbouvier>
+lth, right!
+
+
+2017-08-28
+[19:26:52.000] <decoder>
+lth: can you give me a quick hint what the proper way in the shell is (currently), to load a binary wasm module?
+
+[19:27:13.000] <decoder>
+previously ive been using this:
+
+[19:27:16.000] <decoder>
+var data = os.file.readFile(file, 'binary');
+
+[19:27:16.000] <decoder>
+new WebAssembly.Instance(new WebAssembly.Module(data.buffer));
+
+[19:27:26.000] <decoder>
+but that doesnt seem to work anymore
+
+
+2017-08-29
+[06:32:05.000] <lth>
+decoder: oh really
+
+[06:46:59.000] <lth>
+decoder: so
+
+[06:47:05.000] <lth>
+decoder: that method still works for me
+
+[06:47:37.000] <lth>
+decoder: i created a simple .wasm using wabt, and then loaded it exactly as above, and called the module's export, and it produced the right result
+
+[06:47:53.000] <lth>
+decoder: actually let me rephrase that
+
+[06:48:14.000] <lth>
+decoder: i only pass 'data' to the Module constructor, not 'data.buffer'
+
+[06:49:43.000] <lth>
+decoder: this appears to be a spidermonkey bug, since the spec requires a BufferSource and BufferSource = ArrayBuffer or ArrayBufferView
+
+[06:53:06.000] <lth>
+decoder: let me rephrase that again
+
+[06:53:16.000] <lth>
+decoder: it also works with data.buffer here
+
+[06:53:34.000] <lth>
+decoder: at this point you probably have to be more specific about 'but that doesnt seem to work anymore'
+
+[07:08:43.000] <nbp>
+It no longer crashes? :P
+
+[07:31:42.000] <lth>
+hrm, first bbouvier and now nbp
+
+[07:31:49.000] <lth>
+the french humor squad is on a roll this week
+
+[08:16:39.000] <nbp>
+I guess we could make a group named "roll in tone".
+
+[09:22:54.000] <decoder>
+lth: im getting "TypeError: malformed UTF-8 character sequence at offset 0" which led me to believe that it is actually not interpreting my input as binary wasm but rather expecting textual wasm
+
+[09:22:58.000] <decoder>
+but I might be wrong there
+
+[10:13:36.000] <decoder>
+i also wonder why it throws a TypeError
+
+[10:13:50.000] <decoder>
+according to mdn, it should only do that, if the arguments themselves are malformed
+
+[10:19:24.000] <lth>
+decoder: what does wasm2wast say about the wasm file?
+
+[10:22:22.000] <decoder>
+where do I find that?
+
+[10:22:38.000] <decoder>
+it might well be that the file is malformed (it is a fuzz test)
+
+[10:22:45.000] <decoder>
+but that should never throw a TypeError, shouldnt it?
+
+[10:23:48.000] <nbp>
+jandem: I was thinking of having a flag on the MBasicBlock which is one of: PhiIncremental, PhiDelayed, PhiNoMorePred.  and assert that when adding instructions and predecessors.
+
+[10:24:39.000] <nbp>
+jandem: basically, PhiIncremental would be for loop headers, as we do not yet know the backedges.
+
+[10:25:14.000] <nbp>
+jandem: others will transition from PhiDelayed (adding predecessors) to PhiNoMorePred (adding instructions)
+
+[10:25:47.000] <jandem>
+nbp: i just re-read your bug, are you interested in the |if (x) a = 1; else a = 2;| case?
+
+[10:26:18.000] <nbp>
+jandem: yes, generating a single Phi, and not one per local variable.
+
+[10:27:42.000] <nbp>
+jandem: so we will still need to remove redundant phis, but they would be less frequent, thus we won't spend as much time in justReplaceAllUsesWith.
+
+[10:28:20.000] <jandem>
+nbp: i thought this if-else case was already handled by checking if block1->getSlot(x) == block2->getSlot(x) { do nothing }
+
+[10:29:04.000] <jandem>
+nbp: if that's not true and we can avoid these phis, that would be awesome
+
+[10:30:27.000] <nbp>
+jandem: I have not checked the graph, but the test case is fully composed of 300 empty branches  "if(x) {}", and we spend most of the time in justReplaceallUsesWith, so I assumed that we had plenty of Phi.
+
+[10:31:02.000] <nbp>
+jandem: do you know where this code is, which check for slot equality?
+
+[10:31:58.000] <jandem>
+nbp: http://searchfox.org/mozilla-central/source/js/src/jit/MIRGraph.cpp#1109
+
+[10:32:05.000] <nbp>
+found it
+
+[10:32:12.000] <jandem>
+it's possible this is another case
+
+[10:32:24.000] <nbp>
+weird, I will double check that then.
+
+[11:44:09.000] <nbp>
+jandem: oh, I see the problems with the MPhi, we are generating tons of MFilterTypeSet, which are probably causing time in GVN if branch pruning does not remove the empty branches.
+
+[11:44:40.000] <nbp>
+jandem: when branch pruning removes the empty branches, we still have some time, as we have a succession of blocks with multiple MPhi.
+
+[12:10:07.000] <jandem>
+nbp: hm ugh
+
+[17:46:58.000] <nbp>
+jandem: ok, what I will do, is try to remove the generation of branches which have MFilterTypeSet with an empty type set.
+
+[17:48:37.000] <nbp>
+jandem: To make it simpler, I suggest to still generate blocks, with a MUnreachable control flow instruction, and let GVN do the hard work of changing the condition.
+
+[17:49:04.000] <tcampbell>
+nbp: in IonBuilder?
+
+[17:49:11.000] <nbp>
+tcampbell: yes
+
+[17:49:34.000] <jandem>
+that's a bit like what tcampbell was investigating for the Netflix issue I think? 
+
+[17:49:36.000] <tcampbell>
+nbp: please CC me on that. I wonder if it will fix netflix
+
+[17:49:41.000] <nbp>
+whichin the dummy test case should remove all the Phi.
+
+[17:50:12.000] <nbp>
+tcampbell: ok, I will ask you for review ;)
+
+[17:50:12.000] <jandem>
+but yes that's cool, we should have done this a long time ago
+
+[17:50:30.000] <tcampbell>
+:)
+
+[18:40:53.000] <nbp>
+tcampbell: ok, with the optimization for making the MFilterTypeSet branchs as ending with MUnreachable, I am able to get the 190ms down to 12ms.
+
+[18:41:12.000] <nbp>
+^ empty type-set MFilterTypeSet.
+
+[18:42:00.000] <nbp>
+which is still a bit futher than the 5ms / 6ms from v8, but not bad compared to the 550ms
+
+[18:42:37.000] <nbp>
+stranegly the same test case with a debug build take 980ms :/
+
+[20:06:01.000] <tcampbell>
+nbp: do you have a try build (or patch) I can run netflix with
+
+
+2017-08-30
+[09:43:09.000] <nbp>
+tcampbell: it does not pass the test suite yes, I will try to make something more stable today.
+
+[10:08:44.000] <nbp>
+tcampbell: At the moment I have correctness issues due to the fact that I do not emulate the stack, thus we are either folding operations, or replacing them by optimized-out constant, as branch pruning is trying to avoid.
+
+[13:19:07.000] <tcampbell>
+nbp: we doing a JIT meeting today?
+
+[13:19:33.000] <nbp>
+tcampbell: Yes, we a special guest ;)
+
+[13:20:18.000] <tcampbell>
+Alright
+
+[14:02:44.000] <nbp>
+JIT team meeting, -2min ago?
+
+[14:03:57.000] <nbp>
+evilpie: arai: jandem: Are you able to join us tiday?
+
+[14:04:25.000] <evilpie>
+Ok give me a sec
+
+[14:05:20.000] <nbp>
+"Tip: you can use the M key to mute/unmute", nice!
+
+[14:05:53.000] <tcampbell>
+ooh
+
+[14:06:42.000] <evilpie>
+where do I have to go?
+
+[14:07:04.000] <tcampbell>
+evilpie: https://appear.in/jit-team-mtg
+
+[14:11:03.000] <nbp>
+evilpie: your turn?
+
+[14:11:30.000] <nbp>
+arai: your turn?
+
+[14:15:32.000] <nbp>
+tcampbell: you are out of sync.
+
+[14:16:00.000] <tcampbell>
+firefox doesn't like me
+
+[14:16:02.000] <tcampbell>
+ah well
+
+[14:16:08.000] <tcampbell>
+I didn't have much to say :p
+
+[14:16:21.000] <nbp>
+tcampbell: you can type it, and we can spell it
+
+[14:16:32.000] <nbp>
+better
+
+[14:17:43.000] <tcampbell>
+yeah, the tab got slower and slower over time
+
+[14:17:51.000] <tcampbell>
+people sounded in slow motion
+
+[14:19:16.000] <tcampbell>
+I wonder if it is the WebRTC stuff people complain about
+
+[14:19:31.000] <nbp>
+tcampbell: you want to test it?
+
+[14:19:36.000] <tcampbell>
+sure
+
+[14:20:08.000] <nbp>
+tcampbell: same url
+
+[14:24:31.000] <nbp>
+tcampbell: sorry no more hearing any of these noises
+
+[14:24:46.000] <tcampbell>
+nbp: you were 30seconds out of sync
+
+[14:25:03.000] <tcampbell>
+we should probably file a bug
+
+[14:25:15.000] <nbp>
+tcampbell: you were the one speaking?
+
+[14:25:21.000] <tcampbell>
+I think so
+
+[14:25:27.000] <nbp>
+tcampbell: what is this voice?
+
+[14:26:06.000] <tcampbell>
+nbp: so this is haunted
+
+[14:26:16.000] <tcampbell>
+nbp: can you close other windwos and see if it goes to normal
+
+[14:26:19.000] <nbp>
+tcampbell: tell me this was not on purpose, such that I report "WebRTC converts your voice to a dangerous-killer voice."
+
+[14:26:45.000] <tcampbell>
+it was not on purpose
+
+[14:29:05.000] <tcampbell>
+profile doesn't show anything
+
+[14:30:05.000] <nbp>
+tcampbell: I just asked jya, and told me this is a recent nightly regression from this week.
+
+[14:30:13.000] <tcampbell>
+hahaha
+
+[14:30:34.000] <nbp>
+I really thought we had a third person in the room …
+
+[14:30:49.000] <tcampbell>
+demons
+
+
+2017-08-31
+[15:26:38.000] <jandem>
+nbp: so you're working on eliminating known-unreachable branches in IonBuilder right?
+
+[15:27:06.000] <nbp>
+jandem: I have so many things on my plate, … that's one of them
+
+[15:27:16.000] <jandem>
+well same
+
+[15:27:21.000] <jandem>
+nbp: ok cool
+
+[15:27:22.000] <nbp>
+jandem: I have to re-implement the equivalent of flagUnusedPhi on the CFG.
+
+[15:27:48.000] <nbp>
+jandem: for the same reason that we have in in branch pruning.
+
+[15:28:57.000] <jandem>
+nbp: ok. Also MBasicBlock::inherit shows up a ton in profiles,
+
+[15:29:09.000] <jandem>
+nbp: so pruning stuff early should help with all of that
+
+[15:29:16.000] <nbp>
+jandem: great :)
+
+[15:29:28.000] <jandem>
+nbp: at the same time i wonder if we should optimize phi creation for loop headers.. but it's not an easy problem
+
+[15:29:38.000] <nbp>
+jandem: I will look at adding branch pruning ealier, once I am done with the MFilterTypeSet.
+
+[15:29:54.000] <nbp>
+jandem: I do not think this matter much.
+
+[15:30:02.000] <jandem>
+yeah by pruning early i meant that 
+
+[15:30:10.000] <nbp>
+jandem: loop header matter much in terms of execution time, more than the memory they consume.
+
+[15:30:27.000] <jandem>
+yeah i see inherit() in profiles a lot and the slowest thing there is for loop headers
+
+[15:30:52.000] <nbp>
+I would also expect loop headers to not be the most frequent thing.
+
+[15:31:31.000] <jandem>
+sure but still
+
+[15:31:35.000] <jandem>
+we also need to fix the loop restart thing
+
+[15:35:36.000] <nbp>
+jandem: one thing I would want to see, is if we do more than reading what is already in the LifoAlloc, especially not mutating previous data structures in a way which cannot be unwinded.
+
+[15:36:02.000] <nbp>
+jandem: If so, we could add a LifoAllocScope while the loop is incubating.
+
+[15:36:35.000] <nbp>
+Ideally I would want us to split TI from the rest, but we depend on it for inlining :(
+
+[15:40:02.000] <tcampbell>
+the restart thing caused I think 20% of *all* ionbuilder basicblocks in speedometer to be throw away. For the bad netflix case it was closer to 80%
+
+[15:49:29.000] <nbp>
+Could we compute the type sets without computing the MIR?
+
+[15:49:38.000] <jandem>
+we have something like that
+
+[15:49:54.000] <jandem>
+let me check what causes most of these restarts on speedometer
+
+[15:51:53.000] <jandem>
+on angular i see up to 5 restarts a bunch of times
+
+[16:10:14.000] <tcampbell>
+in netflix case it due to code that wasn't reached, so typeset would be empty at the top of loop, but loop would then add an integer to typeset from "a = b || 0" type code. This would cause a restart to repropegate 
+
+[16:13:00.000] <jandem>
+yeah i see on angular it's often in tiny loops with very little in it
+
+[16:13:32.000] <jandem>
+will see what's going on there
+
+[16:28:01.000] <jandem>
+ok so for-in loops hit this a lot
+
+[16:28:28.000] <jandem>
+because the moreiter stack value is undefined before and the backedge sets it to MIRType::Value from JSOP_MOREITER
+
+[16:28:31.000] <jandem>
+this is ridiculous
+
+[16:29:06.000] <tcampbell>
+heh.. that sounds like it would be a problem
+
+[16:54:05.000] <jandem>
+tcampbell: this one will restart 25 times: https://pastebin.mozilla.org/9031163
+
+[16:54:31.000] <tcampbell>
+yikes.. that is basically the netflix code
+
+[16:54:38.000] <jandem>
+even if all loops have iterations > 0
+
+[16:55:01.000] <jandem>
+i think this for-in case shouldn't be too hard to fix
+
+[16:55:47.000] <jandem>
+will see how much that helps on speedometer
+
+[17:09:49.000] <tcampbell>
+this environment stuff is so painful. Although I think I've fixed the edges such that global |this| can be an arbitrary target.
+
+[17:10:42.000] <tcampbell>
+I think I found two small baseline and ion bugs that apply to FrameScripts
+
