@@ -1,0 +1,3232 @@
+2018-02-01
+[14:56:03.000] <lth>
+jandem, is there no --spectre-mitigation=on autospider variant?
+
+[14:56:22.000] <lth>
+s/mitigation/mitigations/
+
+[14:56:32.000] <jandem>
+lth: no. I've considered adding the flag to one of the jit-test configurations we run in automation
+
+[14:56:44.000] <lth>
+jandem: ok, just double checking
+
+[14:57:24.000] <jandem>
+most of this will be turned on by default soonish
+
+[14:57:26.000] <jandem>
+hopefully :)
+
+[14:59:07.000] <lth>
+:)
+
+[15:42:36.000] <nbp>
+jandem: good idea for the "friend class js::jit::MacroAssembler;"
+
+[16:47:33.000] <jandem>
+nbp: yeah i'm glad it worked
+
+[16:48:05.000] <nbp>
+jandem: apparently there is no good way to produce a cmov from any compiler.
+
+[16:48:16.000] <nbp>
+jandem: for Value.h mitigation.
+
+[16:48:41.000] <nbp>
+jandem: I will fallback on the previous expression you & luke mentionned by email.
+
+[16:48:59.000] <jandem>
+nbp: we probably don't need that for the C++ code, since the plan is to put lfence on the c++ -> Jit return path for native calls
+
+[16:49:01.000] <nbp>
+jandem: in all cases, it seems to produce a setcc instruction
+
+[16:49:13.000] <jandem>
+at least that's why we're not mitigating bounds checks etc
+
+[16:49:39.000] <nbp>
+jandem: unless someone is able to scale this attack to work within the interpreter :/
+
+[16:51:06.000] <nbp>
+jandem: lfence protects from branch prediction, but not from trashing the cache.
+
+[16:51:19.000] <jandem>
+it stops speculative execution
+
+[16:51:47.000] <nbp>
+jandem: but speculative execution could all be contained within a bunch of preallocated eval-ed functions
+
+[16:52:17.000] <nbp>
+jandem: which are not yet hot enough to reach baseline.
+
+[16:52:31.000] <nbp>
+jandem: and whichc ould be made large enough as well.
+
+[16:54:06.000] <jandem>
+in theory it could affect the interpreter but I don't think that is a priority now
+
+[16:54:16.000] <jandem>
+worst case we put an lfence between every x JSOps
+
+[16:54:59.000] <jandem>
+but if we can cheaply make Value.h safe that might be nice
+
+[16:56:26.000] <nbp>
+I will double check the "cheaply"
+
+[17:01:16.000] <tcampbell>
+I guess this has an impact on value boxing that djvj was looking at
+
+[17:20:41.000] <bbouvier>
+mgaudet, nice dinosaur on the whiteboard 🙂
+
+[17:21:14.000] <mgaudet>
+bbouvier: Thanks :) Glad you noticed.
+
+[17:21:59.000] <nbp>
+jandem: at first sight, this looks like a 6% - 10% on octane.
+
+[17:24:21.000] <nbp>
+jandem: oh nvm … I still have some background process cloning mozilla-central in order to be able to push patches …
+
+[17:25:54.000] <nbp>
+tcampbell: sadly changing the boxing format is not that easy … otherwise we would have generated it from the C++ code.
+
+[17:26:38.000] <nbp>
+tcampbell: we have to make it difficult for ourself :P
+
+[17:39:02.000] <tcampbell>
+nbp: do you have an thoughts on Bug 1431015?
+
+[17:39:04.000] <firebot>
+https://bugzil.la/1431015 — NEW, nobody⊙mo — Intermittent js/src/jit-test/tests/self-test/assertRecoveredOnBailout-1.js | Timeout (code -6, args 
+
+[17:39:33.000] <tcampbell>
+I might look into it because it seems to be getting very bad
+
+[17:40:02.000] <nbp>
+tcampbell: Usually I proceed with rr, and wait a day until it fails.
+
+[17:42:06.000] <nbp>
+tcampbell: I have no look at it yet
+
+[17:42:19.000] <tcampbell>
+nbp: I might propose we disable test
+
+[17:42:21.000] <tcampbell>
+for now
+
+[17:43:07.000] <tcampbell>
+nbp: https://treeherder.mozilla.org/#/jobs?repo=mozilla-inbound&filter-searchStr=SM(p)&fromchange=21fea000a9fadc75f1170337d34065992b7a74fd
+
+[17:43:17.000] <nbp>
+tcampbell: no, not forthis amount of failures
+
+[17:44:00.000] <nbp>
+tcampbell: these failures are often caused by the addition of extra randomness in the system, being able to know what these are is more helpful than disabling the test
+
+[17:44:56.000] <tcampbell>
+nbp: I'll take a look at it today then
+
+[17:47:35.000] <nbp>
+tcampbell: The reason why we have a single self-test which is expecting a SEGV, is exactly because we accidentally disabled these test for a year.
+
+[17:47:57.000] <tcampbell>
+heh.. I see
+
+
+2018-02-02
+[11:00:56.000] <lth>
+jandem: we'll still need the extra scratch register with cmovcc, i assume?
+
+[11:01:30.000] <jandem>
+lth: yeah since we can't use an immediate with cmovcc
+
+[11:03:10.000] <jandem>
+lth: if you have the length in a register and accessing that is safe, we could use that though...
+
+[11:03:21.000] <jandem>
+lth: CMP index, length; CMOVcc length, index
+
+[11:03:24.000] <jandem>
+or something
+
+[11:03:46.000] <lth>
+hm
+
+[11:07:10.000] <jandem>
+(memory would work too)
+
+[11:08:22.000] <lth>
+using the length as the default value would be appealing because it always points into the guard page
+
+[11:13:12.000] <jandem>
+lth: yeah that way you also avoid the xorl to zero a register
+
+[11:13:29.000] <lth>
+sweet
+
+[11:23:26.000] <nbp>
+jandem: lth: push(Imm32(0)); …; cmovcc(Operand(Address(esp, 0)), dest); addPtr(Imm32(sizeof(void*)), esp);   maybe?
+
+[11:23:35.000] <nbp>
+Now that I think about it :P
+
+[11:24:13.000] <jandem>
+lol
+
+[11:24:38.000] <lth>
+nbp: on x86 maybe but not on eg arm64, push() works very poorly there, if at all
+
+[11:24:50.000] <lth>
+nice one, though
+
+[11:53:35.000] <jandem>
+nbp: so i think it's okay to use CMOVcc unconditionally - Firefox requires SSE2 and CMOVcc was added before SSE even
+
+[11:53:39.000] <jandem>
+i think it's similar for AMD
+
+[11:56:17.000] <jandem>
+for Intel we're talking PentiumPro, SSE was Pentium III
+
+[11:56:38.000] <jandem>
+SSE2 Pentium 4
+
+[12:04:44.000] <nbp>
+jandem: the intel documentation mention P6.
+
+[12:04:57.000] <nbp>
+jandem: and both AMD and Intel have a CPPU flag for it.
+
+[12:05:22.000] <nbp>
+jandem: I was tempted to use it as a way to break the JITRuntime initialization otherwise.
+
+[12:06:04.000] <jandem>
+P6 is pentium pro right
+
+[12:06:13.000] <nbp>
+I have no idea :/
+
+[12:06:21.000] <jandem>
+i think we should just MOZ_CRASH in the feature detection code
+
+[12:06:28.000] <jandem>
+maybe with a printf to stderr 
+
+[12:06:36.000] <jandem>
+so other embedders can disable the JITs or compile without JITs
+
+[12:08:03.000] <nbp>
+jandem: sounds good to me as well.
+
+[12:10:41.000] <jandem>
+nbp: great
+
+[12:11:42.000] <jandem>
+lth: hey why do we need the and32 after spectreMaskIndex? I think *spectreTemp will hold a safe index after the call to spectreMaskIndex (it does the masking)
+
+[12:11:58.000] <lth>
+oh really
+
+[12:12:23.000] <jandem>
+spectreMaskIndex = computeSpectreIndexMask + and32
+
+[12:12:37.000] <lth>
+ah, then i misremembered that when i wrote that code
+
+[12:12:40.000] <jandem>
+(hopefully conditional move will simplify this too)
+
+[12:12:57.000] <lth>
+indeed, if cmov is the way to go this patch is sort of a moot point
+
+[12:13:02.000] <lth>
+still
+
+[12:14:24.000] <jandem>
+yeah
+
+[12:14:34.000] <jandem>
+it might make sense to wait for that
+
+[12:14:39.000] <lth>
+jandem: i see.  thanks for catching that.   that will require some local changes but is manageable.  anyway i'll wait for the cmov dust to settle before i land anything
+
+[12:14:41.000] <lth>
+yes
+
+[12:14:59.000] <jandem>
+SGTM
+
+[12:16:32.000] <jandem>
+lth: we could even implement this in wasmBoundsCheck if we use cmov, maybe
+
+[12:16:46.000] <jandem>
+it's just annoying that ARM64 doesn't support conditional loads
+
+[12:16:51.000] <jandem>
+Csel only takes registers
+
+[12:17:23.000] <lth>
+yeah, but lots of temp registers
+
+[12:17:40.000] <lth>
+(though of course eventually one runs out :)
+
+[12:18:28.000] <jandem>
+yeah but sometimes the load would be invalid if the condition doesn't hold
+
+[12:18:42.000] <jandem>
+for the string stuff I ended up using a branch on arm64 with Csel inside it
+
+[12:19:33.000] <jandem>
+but yes for wasmBoundsCheck that doesn't matter 
+
+[12:21:44.000] <lth>
+/me away for a bit
+
+[12:23:41.000] <evilpie>
+Oh this sounds exciting. Did you come up with the cmov idea?
+
+[12:24:39.000] <jandem>
+we use cmov elsewhere; Intel docs explicitly mention CMOVcc isn't speculated
+
+[12:24:54.000] <jandem>
+i always thought cmov was somewhat slow
+
+[12:25:11.000] <jandem>
+but it can compete well with a number of bitwise ops
+
+[12:25:37.000] <jandem>
+it makes sense I guess since it's the simplest way to tell the CPU what you want to do
+
+[13:58:08.000] <nbp>
+evilpie: I did some benchmarks after, comparing cmov with others bit masking logic for value tags on x86, and it was the least regressing mitigation.  (See Bug 1433111 first obsolete patch)
+
+[13:58:10.000] <firebot>
+https://bugzil.la/1433111 — NEW, nobody⊙mo — Spectre mitigations for Value type checks - 32-bit part
+
+[14:00:08.000] <nbp>
+jandem: I will rewrite the value mitigation to use the push(Imm32(0)) trick if the destination register is not available.  That would be better than the spilling logic I did so far.
+
+[14:00:33.000] <nbp>
+jandem: ^ and if there is no available scratch register.
+
+[14:11:16.000] <jandem>
+nbp: sounds good 
+
+[14:14:30.000] <nbp>
+jandem: are you going to the FOSDEM?
+
+[14:18:56.000] <jandem>
+nbp: no. When is it? Are you going? 
+
+[14:19:50.000] <nbp>
+jandem: tomorrow, yes.
+
+[14:20:28.000] <nbp>
+jandem: there is one talk that I want to see, which is somebody who got inspired by HolyJIT, and made something on top of LLVM for C++
+
+[14:20:44.000] <nbp>
+jandem: https://fosdem.org/2018/schedule/event/easyjit/
+
+[14:21:32.000] <nbp>
+jandem: While I expect they avoided some of the issues by taking LLVM (which we cannot afford because of the binary size), I would be interested if they faced other issues
+
+[14:21:45.000] <jandem>
+nbp: that's interesting
+
+[14:21:58.000] <nbp>
+jandem: it is even newer than HolyJIT :P
+
+[14:23:22.000] <jandem>
+nbp: heh
+
+[14:23:34.000] <jandem>
+skip the IoT.js talk :P
+
+[14:25:12.000] <jandem>
+https://fosdem.org/2018/schedule/event/rust_embedding_wasm/ is interesting
+
+[14:25:20.000] <nbp>
+oh apparently not, it just got revived after HolyJIT
+
+[14:26:27.000] <nbp>
+I am not sure, these are things that I would likely already know to some extend.
+
+[14:26:37.000] <nbp>
+I will check the list tonight.
+
+[14:34:02.000] <nbp>
+jandem: otherwise there is this track: https://fosdem.org/2018/schedule/track/debugging_tools/
+
+[14:35:17.000] <jandem>
+ah jseward and ttromey 
+
+[14:35:50.000] <nbp>
+ogf course, what did you expect
+
+[14:36:14.000] <nbp>
+there is a closing talk on Spectre & Meltdown :P
+
+[14:37:26.000] <jandem>
+/me runs
+
+[14:40:45.000] <nbp>
+fun: https://fosdem.org/2018/schedule/event/htop/
+
+[19:41:46.000] <mgaudet>
+If one has a pointer to the jit code in a method, any pointers for walking it back to the masm where it was generated (currently doing the slow way in rr, and pondering if there's something simpler) 
+
+[21:23:42.000] <sfink>
+mgaudet: right now, I'm doing it the slow way in rr
+
+[21:23:52.000] <sfink>
+but I had a patch that automated it nicely
+
+[21:24:00.000] <sfink>
+well, a patch, plus some weird gdb python goop
+
+[21:24:19.000] <sfink>
+I ran into some review friction, got lazy, and dropped it
+
+[21:24:52.000] <sfink>
+but it was rather nice; a single gdb command would take you to the line of code that generated the code at the current pc
+
+[21:41:37.000] <mgaudet>
+Hrm. I’d be interested in seeing the code; if only as a guide for what the shortest path is! (Had to interrupt myself to go the gym, so will have to context switch all this back when I get home)
+
+[21:49:16.000] <sfink>
+let's see, this was in bug 1385493
+
+[21:49:19.000] <firebot>
+https://bugzil.la/1385493 — ASSIGNED, sphink⊙gc — Include byte offsets in codegen spew
+
+[21:50:50.000] <sfink>
+Oh, I forgot, I kind of back it off. Now it only sends you to the portion of the spew output for the current pc.
+
+[21:52:00.000] <sfink>
+it turns out that it isn't too hard to get to the generating point in time with rr with that, but I didn't have a fast way of doing it
+
+[21:52:09.000] <sfink>
+(conditional breakpoints were too slow)
+
+[22:11:06.000] <mgaudet>
+Ok. Sweet. Will take a look when I get back home.
+
+
+2018-02-05
+[13:12:58.000] <decoder>
+lth: we cannot easily apply local patches to test fixes, so if you think that fixes it, it would be good to land it if it is a bug anyway
+
+[13:13:03.000] <decoder>
+im on pto for the rest of the week
+
+[13:13:38.000] <decoder>
+(we dont have any local builds, our builds are automated)
+
+[13:14:38.000] <decoder>
+once it is landed I can confirm the fix though
+
+[13:14:46.000] <decoder>
+without much additional work
+
+[13:31:09.000] <lth>
+decoder: ok
+
+[14:10:46.000] <bbouvier>
+jandem, ping?
+
+[14:10:54.000] <bbouvier>
+in the jit->wasm fast path patch, is t
+
+[14:10:57.000] <bbouvier>
+duh
+
+[14:11:36.000] <jandem>
+bbouvier: pong
+
+[14:11:39.000] <bbouvier>
+ in the jit->wasm fast path patch, wasm can unwind any kind of frame in profiling iteration, and it seems that ion can only if the frame is registered in the global jitcode map
+
+[14:12:05.000] <bbouvier>
+and i see occurrences where code isn't, like a type monitor stub that has been added by the call fallback
+
+[14:12:52.000] <bbouvier>
+one assertion explodes in https://searchfox.org/mozilla-central/source/js/src/vm/Stack.cpp#2088, because the pc caller isn't found
+
+[14:13:56.000] <bbouvier>
+jandem, so i was wondering if i missed something?
+
+[14:14:56.000] <jandem>
+bbouvier: hm not sure. I guess one question is why it explodes now and not before
+
+[14:15:43.000] <bbouvier>
+jandem, this is with the special combination of gecko profiling + single step profiling on the ARM simulator
+
+[14:15:52.000] <bbouvier>
+not sure how much this is tested during fuzzing?
+
+[14:19:02.000] <jandem>
+bbouvier: hm no idea
+
+[14:19:21.000] <jandem>
+bbouvier: maybe ask djvj how this is supposed to work
+
+[14:19:21.000] <bbouvier>
+hmm actually i guess the wasm patch opens a new range of observable ion frames
+
+[14:19:46.000] <bbouvier>
+when the profiling ion iterator is built in normal (non wasm) mode, it tries many things before abandoning: https://searchfox.org/mozilla-central/source/js/src/jit/JSJitFrameIter.cpp#453
+
+[14:19:56.000] <bbouvier>
+i should probably copy this logic
+
+[14:21:13.000] <jandem>
+hm yeah
+
+[14:40:34.000] <nbp>
+jandem: FYI, I also noticed a speed-up on guaussian-blur with the value mitigation on x86.
+
+[14:40:41.000] <nbp>
+ (kraken benchmark)
+
+[14:41:10.000] <jandem>
+nbp: nice :)
+
+[14:41:36.000] <nbp>
+I have no explanation for that :/
+
+[14:46:21.000] <jandem>
+maybe it happens to improve alignment of some other code
+
+[14:46:38.000] <nbp>
+jandem: I have a 8 years old Intel cpu at home, do you want an extra data-point?
+
+[14:46:51.000] <jandem>
+nbp: nice, what cpu is it?
+
+[14:46:57.000] <nbp>
+no idea.
+
+[14:47:00.000] <jandem>
+i regretted getting rid of my old hardware last year
+
+[14:47:08.000] <jandem>
+nbp: might be nice if you can run 64-bit benchmarks
+
+[14:47:16.000] <jandem>
+i think cmovcc is definitely faster on 32-bit
+
+[14:47:23.000] <nbp>
+I have 2 others, one is from 2006, and the other might be from ~2000
+
+[14:47:30.000] <nbp>
+(x86 obviously)
+
+[14:48:06.000] <nbp>
+the one from 2006 is an x64, but I do not recall which CPU :/
+
+[14:48:17.000] <jandem>
+p4 probably?
+
+[14:48:24.000] <jandem>
+i think i had one at that time
+
+[14:48:54.000] <nbp>
+no, I stopped using P4 because it caused some mother board to die.
+
+[14:49:03.000] <jandem>
+ah 
+
+[14:49:06.000] <nbp>
+long story …
+
+[14:49:26.000] <jandem>
+if it's easy to test something I'm definitely interested
+
+[14:50:56.000] <nbp>
+ok, I will see what I can do when I get back home.
+
+[14:52:02.000] <nbp>
+Who the core2 performance is a big regression in any cases :(
+
+[14:52:51.000] <nbp>
+s/who/wow/
+
+[14:53:20.000] <jandem>
+yeah 
+
+[14:54:37.000] <nbp>
+jandem: otherwise, just post on twitter asking for old hardware with the link to the comment with the 2 builds.
+
+[14:55:00.000] <nbp>
+jandem: and c @FirefoxNightly ;)
+
+[14:55:05.000] <nbp>
+s/c/cc/
+
+[14:55:31.000] <jandem>
+nbp: i asked on mozillazine, i think that got us the Core2 results :)
+
+[14:55:53.000] <jandem>
+i think we have enough results though
+
+[14:57:03.000] <mgaudet>
+jandem: Have a minute to think about a (hopefully simple) issue I'm having with adding an Ion IC? 
+
+[14:58:41.000] <jandem>
+mgaudet: sure. What's the problem?
+
+[14:59:23.000] <mgaudet>
+Sorry for the wall of explanation: In the fifth patch on bug 1434717 I'm adding a new IC to Ion. I'm having an issue: It appears that when it comes time to jump into the stub, it's instead landing in the bailout stub; Looking at how the out-of-line code gets patched in js::jit::CodeGeneratorShared::generateOutOfLineCode, I’m finding there’s some
+
+[14:59:23.000] <mgaudet>
+confusion (potentially just in me :smile:) about what the target of the out of line jump is. 
+
+[14:59:23.000] <mgaudet>
+In |generateOutOfLineCode| there are two out of line code chunks: The bailout stub, and the IC stub I’m trying to add. However, when I compare the index with the index returned by |allocateIC| in CodeGeneratorShared, I see that allocateIC is returning zero; so generateOutLineCode is linking to the bailout stub and not the expected IC stub. 
+
+[14:59:23.000] <mgaudet>
+What’s confusing to me, is I can’t tell how or why these two indexes are supposed to be compatible; allocateIC is talking about a different vector entirely runtimeData_ vs. the vector being processed in generateOutOfLineCode: outOfLineCode_. 
+
+[14:59:25.000] <firebot>
+https://bugzil.la/1434717 — NEW, mgaudet⊙mc — Convert UnaryArith Shared Inline Cache to CacheIR
+
+[15:00:47.000] <jandem>
+mgaudet: looking at the patch
+
+[15:02:27.000] <jandem>
+ok so allocateIC allocates into runtimeData_ and returns 0
+
+[15:02:55.000] <mgaudet>
+Correct. 
+
+[15:04:32.000] <jandem>
+ok so addIC binds the rejoin label
+
+[15:04:35.000] <jandem>
+then the OOL path jumps to it
+
+[15:05:10.000] <jandem>
+mgaudet: the masm.jump(ool->rejoin()) jumps to the wrong location?
+
+[15:08:05.000] <jandem>
+outOfLineCode_ and runtimeData_ should be unrelated
+
+[15:08:21.000] <jandem>
+an IC will add an OutOfLineCode + an IC to runtimeData_
+
+[15:08:42.000] <jandem>
+*+ add an IC
+
+[15:09:29.000] <mgaudet>
+Other direction; we hit the code in the main line that I would expect to jump to the IC, and then instead we seem to hit the bailout code 
+
+[15:11:48.000] <jandem>
+so here: https://searchfox.org/mozilla-central/rev/e06af9c36a73a27864302cd2f829e6200dee8541/js/src/jit/CodeGenerator.cpp#127-128
+
+[15:11:56.000] <jandem>
+that's where we should jump to the OOL code
+
+[15:12:03.000] <jandem>
+because we patch the offset there with the IonIC
+
+[15:12:40.000] <jandem>
+(we should change that 0 there to IonIC::offsetOfCodeRaw())
+
+[15:14:37.000] <mgaudet>
+Hrm. Ok, I have this in RR; lemme see what's happening at the patching points and get back to you. I'm wondering if I've misdiagnosed this perhaps?
+
+[15:15:41.000] <jandem>
+and this is where we tell the IonIC where the fallback code is https://searchfox.org/mozilla-central/rev/e06af9c36a73a27864302cd2f829e6200dee8541/js/src/jit/CodeGenerator.cpp#192
+
+[15:16:02.000] <jandem>
+mgaudet: good luck. Code looks correct to me fwiw
+
+[15:16:58.000] <mgaudet>
+At some point I'll get a feedback request about handling the debugmode transitions; but for now, I'd just like to -execute the IC in ion- :P Setting my goals as achievable
+
+[15:18:07.000] <tcampbell>
+mgaudet: I'm back to normal schedules this week if you want to talk out any of this stuff later this afternoon or tomorrow
+
+[15:19:47.000] <mgaudet>
+tcampbell:  Thanks :)  We'll see how I make progress over the next little while. For now, I go make ☕️ tho 
+
+[15:23:28.000] <jandem>
+I'm happy to help debug too
+
+[15:37:11.000] <jonco>
+wow, the homebrew version of spidermonkey is from 2011 :-/
+
+[15:37:47.000] <mgaudet>
+Yikes! is it a dependency for something? 
+
+[15:41:12.000] <jonco>
+mgaudet: a few things, including couchdb
+
+[15:42:37.000] <mgaudet>
+Nothing like partying as if it were 2011. 
+
+[15:59:58.000] <lth>
+bbouvier: can you take a look at this one quickly:
+
+[15:59:59.000] <lth>
+https://searchfox.org/mozilla-central/source/js/src/jit/x86-shared/MacroAssembler-x86-shared.cpp#743
+
+[16:00:04.000] <lth>
+bbouvier: also the one above it
+
+[16:00:14.000] <lth>
+bbouvier: when isUnsigned is true they just return
+
+[16:00:22.000] <lth>
+bbouvier: but should they not jump to 'rejoin'?
+
+[16:02:25.000] <evilpie>
+Linux Mint seems to depend on spidermonkey 38, but there is a 52 package
+
+[16:17:18.000] <bbouvier>
+lth, looking
+
+[16:18:17.000] <bbouvier>
+lth, wow, good catch, i think this will incorrectly fail at the moment
+
+[16:18:22.000] <lth>
+aha!
+
+[16:18:41.000] <lth>
+/me smells missing test case
+
+[16:19:02.000] <bbouvier>
+/me smells incorrect assumption in an existing test case
+
+[16:19:06.000] <lth>
+:)
+
+[16:19:09.000] <bbouvier>
+(even worse)
+
+[16:21:03.000] <lth>
+/me runs some tests
+
+[16:23:58.000] <lth>
+hm, lots of failures
+
+[16:33:00.000] <jandem>
+lth: on 32-bit I expect cmov to be faster anyway but thanks for checking :)
+
+[16:44:56.000] <lth>
+hm, unbound label...
+
+[16:45:03.000] <lth>
+jandem: you're welcome
+
+[18:48:31.000] <mgaudet>
+/me facepalms
+
+[18:48:53.000] <mgaudet>
+Specialization means that sometimes you don't need an IC in Ion. 
+
+[18:49:09.000] <mgaudet>
+So my test case was getting specialized, so I was never calling into the IC. 
+
+[18:49:23.000] <mgaudet>
+|setJitCompilerOption('ion.forceinlineCaches', 1);| Seems to have done the trick. 
+
+[18:49:48.000] <mgaudet>
+/me is embarassed at how long it took to figure that out
+
+[19:05:08.000] <tcampbell>
+heh
+
+
+2018-02-06
+[05:53:51.000] <mano77onam>
+nbp: Hello) do you have some kind of documentation about SharedIC and theirs calls from Ion? I.e. how is working mechanism of call SharedIC from Ion and then return back?
+
+[05:54:04.000] <mano77onam>
+nbp: I'm interesting about how and when working function ICTypeMonitor_Fallback::addMonitorStubForValue(JSContext* cx, SharedStubInfo* info, HandleValue val)
+
+[05:54:18.000] <mano77onam>
+nbp: (I check logbot regularly)
+
+[13:25:14.000] <nbp>
+“Falcon: a new JIT compiler in the Zing JVM”
+
+[13:25:55.000] <nbp>
+http://thefinancialconsulting.com/key-azul-systems-technologists-to-speak-at-jfokus/33952/
+
+[13:26:19.000] <nbp>
+https://www.youtube.com/watch?v=XovFnMw_eGk (not yet watched)
+
+[13:53:03.000] <nbp>
+^ (retro-fit a speculative JIT + GC in LLVM)
+
+
+2018-02-07
+[14:37:28.000] <mgaudet>
+So, in one of the fallback stubs I see DebugModeOSRVolatileStub; When converting to CacheIR, I can keep that working for Baseline, but what does one do about Ion? Or is there other protection (bailout?) for debug mode in Ion? (https://searchfox.org/mozilla-central/source/js/src/jit/SharedIC.cpp#1253-1277) 
+
+[14:38:21.000] <tcampbell>
+mgaudet: I'm 80% sure you are correct that Ion handles directly with bailouts
+
+[14:38:56.000] <mgaudet>
+Ok. The tests seem to pass without it, but thought it was worth clarification
+
+[14:40:04.000] <tcampbell>
+mgaudet: the rough idea for that check is that when attaching an IC we may compute the real value by calling arbitrary code (such as if a proxy wraps a property access) and that arbitrary JS may switch us in or out of debug mode
+
+[14:40:24.000] <mgaudet>
+/me nods along
+
+[14:41:36.000] <mgaudet>
+Bailing out makes perfect sense to me for Ion. Just was making sure I didn't have to -do- anything :) 
+
+[14:45:55.000] <tcampbell>
+I think you are on the right track
+
+[14:48:57.000] <mgaudet>
+tcampbell: thanks :) Cleaning up the patches for review now. 
+
+[14:49:12.000] <tcampbell>
+:)
+
+[15:36:25.000] <bbouvier>
+tcampbell, thanks for the quick review!
+
+[15:36:41.000] <bbouvier>
+tcampbell, do you know why we use all the PRI markers, and when to use themn?
+
+[15:37:56.000] <bbouvier>
+well, just found out about http://en.cppreference.com/w/c/types/integer
+
+[15:37:58.000] <tcampbell>
+bbouvier: yeah, PRI markers are because C didn't standardize extra formatter letters for types like uint32_t, so instead using the PRI macros for the implementation to map to an existing format letter
+
+[15:38:08.000] <bbouvier>
+cheers
+
+[15:38:16.000] <tcampbell>
+yeah, that's the page to read
+
+[15:38:48.000] <tcampbell>
+bbouvier: this also has a bigger chart: http://en.cppreference.com/w/c/io/fprintf
+
+[15:39:02.000] <bbouvier>
+wow
+
+[15:39:30.000] <tcampbell>
+* http://en.cppreference.com/w/cpp/io/c/fprintf
+
+[15:39:56.000] <tcampbell>
+it aint pretty
+
+[15:41:14.000] <tcampbell>
+/me has run into a few windows-only crashes for our various dumpers because of close but not exact format specifiers
+
+[15:43:09.000] <tcampbell>
+bbouvier: hopefully you never have to encounter this, but be aware that printf and scanf use different macros (PRIx vs SCNx) because the value is not always the same (C/C++ type promotion rules, yay)
+
+[15:43:23.000] <bbouvier>
+huh
+
+[15:46:03.000] <tcampbell>
+|printf("%d", (char) 3)| does the right thing because char is promoted to int when passed as argument. |scanf("%hhd", &tmpchar)| wants the memory store to be exactly one byte. (In the printf case, the more correct format is "%hhd")
+
+[15:52:08.000] <mgaudet>
+Wat. 
+
+[15:52:30.000] <mgaudet>
+I've been doing C++ for nearly a decade, and that never occurred to me
+
+[18:16:37.000] <bbouvier>
+jandem, jit->wasm patch up again, very sorry about the big size; please let me know if i can help in any way for reviewing
+
+[18:24:08.000] <jandem>
+bbouvier: np! I'll take a look tomorrow or friday 
+
+[18:58:41.000] <nbp>
+tcampbell: I was wondering, should we memset the memory allocated by the LifoAlloc, such that we erase the e5e5 with something like cece ?
+
+[18:59:04.000] <nbp>
+knowing we already use cf to mark released memory from the LifoAlloc
+
+[18:59:15.000] <tcampbell>
+hmm
+
+[18:59:55.000] <tcampbell>
+the experiment being to distinguish memory assigned to lifoalloc vs general jemalloc?
+
+[19:00:35.000] <nbp>
+to distinguish uninitialized LifoAlloc memory from off-thread-freed memory
+
+[19:00:53.000] <tcampbell>
+/me thinking
+
+[19:01:11.000] <tcampbell>
+that seems sensible
+
+[19:01:27.000] <nbp>
+some one raise the point mentioning that we might not be initializing memory properly, which sounds unlikely knowing how fuzzers are playing with our code base …
+
+[19:01:58.000] <tcampbell>
+so, we'd mark the chunks before giving to LifoAlloc?
+
+[19:02:30.000] <nbp>
+tcampbell: setBump will do a memset when we bump it forward, in addition to when we bump it downward
+
+[19:02:44.000] <nbp>
+tcampbell: https://searchfox.org/mozilla-central/source/js/src/ds/LifoAlloc.h#283-284
+
+[19:03:10.000] <nbp>
+tcampbell: I can make the patch and we can land that tomorrow
+
+[19:03:19.000] <tcampbell>
+cool
+
+[19:08:43.000] <nbp>
+/me going home
+
+[19:18:47.000] <sfink>
+what is this cf thing? mrgiggles and I only know about 0xcd.
+
+[19:33:47.000] <nbp>
+sfink: it a new one I am suggesting
+
+[19:34:07.000] <sfink>
+nbp: yes, I know. I'm talking about the old one. I think you have the wrong number.
+
+[19:34:48.000] <nbp>
+sfink: https://searchfox.org/mozilla-central/source/js/src/ds/LifoAlloc.h#228
+
+[19:35:11.000] <sfink>
+you said "we already use cf to mark released memory from the LifoAlloc" above
+
+[19:35:21.000] <nbp>
+sfink: This was a typo s/f/d/
+
+[19:35:38.000] <sfink>
+I guessed so, but was just making sure
+
+[19:36:03.000] <nbp>
+/me really going home, for real.
+
+[19:36:06.000] <sfink>
+heh
+
+
+2018-02-08
+[08:48:56.000] <bbouvier>
+lth++ thanks for waiting for the stubs patch landing
+
+[08:55:02.000] <lth>
+bbouvier: it's the least i can do, i think you've suffered enough
+
+[08:56:20.000] <bbouvier>
+lth, well, we don't match v8 perf on the monomorphic case, so there might be more suffering
+
+[08:56:32.000] <lth>
+oh no
+
+[12:57:14.000] <nbp>
+jandem: Do you have any idea why ABI are using add/sub instead of lea for esp changes?  My guess is that lea takes one extra byte to encode the ModR/M compared to add/sub.
+
+[12:57:58.000] <jandem>
+nbp: i think some compilers use lea a lot (MSVC if I remember right?)
+
+[12:58:06.000] <jandem>
+nbp: but I'm ok with add too
+
+[12:58:45.000] <nbp>
+lea makes sense for pointers, and I am pcompletely fine to use it to manipulate esp.
+
+[12:59:15.000] <nbp>
+I have not looked as MSVC generated code for years :/
+
+[13:13:29.000] <bbouvier>
+jandem, thanks for the feedback and pre-review! just an adjustment from a request luke made in the previous review: are you fine if i rename everything related to isAsmJSConstructor to isNonOptimizedWasm? there's going to be more users of this scheme which aren't asmjs ctors
+
+[13:14:06.000] <jandem>
+bbouvier: sounds good I think
+
+[13:14:34.000] <bbouvier>
+(i also have an idea for optimizing monomorphic cases, but that is going to be a separate patch)
+
+[14:39:10.000] <nbp>
+lth: https://bugzilla.mozilla.org/show_bug.cgi?id=1271968#c11
+
+[14:39:12.000] <firebot>
+Bug 1271968 — ASSIGNED, r⊙hc — IonMonkey: MIPS: Replace long jumps by mixed jumps
+
+[14:40:33.000] <lth>
+nbp, ok 
+
+[14:41:06.000] <nbp>
+lth: that makes me wonder if we should keep MIPS in our code base.
+
+[14:43:36.000] <lth>
+nbp: because there's a side branch, you mean?
+
+[14:43:54.000] <nbp>
+lth: yes
+
+[14:46:41.000] <lth>
+nbp: not sure why this should bother us, and presumably going forward MIPS64 is going to be the more interesting platform
+
+[14:46:49.000] <lth>
+nbp: do you have specific concerns?
+
+[15:01:05.000] <nbp>
+lth: no, I do not have specific concerns. I was just wondering about the opportunity for us to get rid of the MIPS backend from mozilla-central.
+
+[15:02:20.000] <lth>
+hehe
+
+[15:03:48.000] <bbouvier>
+jandem, so it turns out luke's suggestion means having a new JSFunction flag for "pure wasm function that has no jit entries", is that alright?
+
+[15:13:59.000] <bbouvier>
+jandem, nevermind, i found another way
+
+[15:28:24.000] <jandem>
+bbouvier: ok :) should i wait until you have a new version?
+
+[15:29:28.000] <bbouvier>
+jandem, no, go ahead; i'll make a new patch because this touches both patches and i don't want to split it again, if that's fine
+
+[15:30:04.000] <jandem>
+bbouvier: sure
+
+[15:52:41.000] <jandem>
+bbouvier: ping
+
+[15:53:45.000] <jandem>
+bbouvier: about boxDouble, can't we just add this to MacroAssembler: void boxDouble(FloatRegister, const Address&) { storeDouble(reg, addr); }
+
+[16:09:35.000] <jandem>
+bbouvier: i also have some questions about the wasm/asm.js optimized/unoptimized cases
+
+[16:36:08.000] <bbouvier>
+jandem, oh, you're right about boxDouble
+
+[16:36:25.000] <bbouvier>
+jandem, happy to answer any questions now if you want
+
+[16:37:09.000] <jandem>
+bbouvier: just posted in the bug, I think we should add a code comment explaining the different natives, assuming we don't have one yet
+
+[16:38:20.000] <bbouvier>
+jandem, thanks! luke just said privately that we could also just get rid of the optimization for asm.js, which would simplify this last patch
+
+[16:38:28.000] <bbouvier>
+jandem, sounds good to you?
+
+[16:38:36.000] <bbouvier>
+(it would be a good reason for people to move to wasm)
+
+[16:40:00.000] <jandem>
+bbouvier: sounds good; I trust you and luke on this :)
+
+[19:10:44.000] <nbp>
+jandem: do we keep CacheIR entries across GCs ?
+
+[19:12:57.000] <jandem>
+nbp: yes
+
+[19:13:08.000] <jandem>
+not all GCs but some at least 
+
+[19:13:45.000] <nbp>
+jandem: hum … this might be the reason of a perf regression I am seeing.
+
+[19:14:46.000] <nbp>
+jandem: https://bugzilla.mozilla.org/show_bug.cgi?id=835306#c9
+
+[19:14:48.000] <firebot>
+Bug 835306 — ASSIGNED, nicolas.b.pierron⊙mc — [meta] IonMonkey: Improve property accesses.
+
+[19:17:32.000] <nbp>
+jandem: also, based on the result, I see that we now have optimizations for common ancestors :)
+
+[19:20:05.000] <jandem>
+could be megamorphic stubs
+
+
+2018-02-09
+[10:30:47.000] <bbouvier>
+jandem, put up the patches again for review, if you have any time it'd be wonderful to get this out of my queue :D thanks!
+
+[10:30:58.000] <bbouvier>
+(removing the optimization for asm.js functions make jsfun.h muuuuuch simpler)
+
+[10:31:13.000] <jandem>
+bbouvier: great! I'll take a look after I upload this patch for you to review :)
+
+[10:31:22.000] <bbouvier>
+oh yeah, let's exchange reviews :)
+
+[10:36:59.000] <jandem>
+:)
+
+[10:59:49.000] <jandem>
+bbouvier: done
+
+[11:13:15.000] <bbouvier>
+jandem, thanks! landing pretty soon (once try job finishes)
+
+[11:14:49.000] <jandem>
+\o/
+
+[11:16:59.000] <jandem>
+bbouvier: do we have wasm benchmarks on awfy? should we add some?
+
+[11:17:04.000] <jandem>
+or are the asmjs* ones wasm now
+
+[11:17:26.000] <bbouvier>
+jandem, we have some, but they're kinda private? don't want to start outward benchmarketing on the topic, and nobody has done this so far, soooo
+
+[11:18:21.000] <jandem>
+bbouvier: fair enough. Was just thinking it would be nice to see how your patches affect hings
+
+[11:18:23.000] <jandem>
+things*
+
+[11:18:38.000] <jandem>
+(assuming we have benchmarks where these calls show up)
+
+[11:19:08.000] <bbouvier>
+probably they won't show up; this is mainly for trivial benchmarkings, like doing a for loop that calls into a wasm module
+
+[11:22:04.000] <jandem>
+ah yes
+
+[11:22:47.000] <bbouvier>
+this would show up in real world situations, because now tools like webpack/parcel can bundle wasm, so i expect more and more back and forth between js and wasm
+
+[11:22:56.000] <bbouvier>
+also for rust code compiled to wasm
+
+[11:23:32.000] <jandem>
+yes definitely. Very nice to have this
+
+[13:47:56.000] <evilpie>
+bbouvier++
+
+[13:49:23.000] <bbouvier>
+evilpie, cheers
+
+[14:18:02.000] <nbp>
+tcampbell: I wonder, should I change NIGHTLY_BUILD by MOZ_DIAGNOSTIC_ASSERT_ENABLED?
+
+[14:25:20.000] <tcampbell>
+nbp: yeah, might be needed to get enough data
+
+[14:25:42.000] <tcampbell>
+we've had bad luck making sense of any difficult memory problems with just nightly population
+
+[14:26:07.000] <nbp>
+tcampbell: do you prefer moz-review patches?
+
+[14:27:14.000] <tcampbell>
+nbp: slightly. I do like the autoland button as a dev, and I like the 'git mozreview fetch <rev>' integration for reviews that I need on tree
+
+[14:27:50.000] <tcampbell>
+I won't complain if people have splinter work flows they like, though
+
+[14:28:13.000] <nbp>
+git mozreview fetch ?!
+
+[14:28:56.000] <tcampbell>
+yeah, does all the cinnabar remapping too
+
+[14:29:19.000] <tcampbell>
+so you just give the hgrev that the review shows
+
+[14:59:55.000] <nbp>
+tcampbell: ok, I just discovered the repository and I fear hours of figuring out dependencies …
+
+[15:00:15.000] <nbp>
+tcampbell: so I took the working way …
+
+[15:13:19.000] <tcampbell>
+fair. I think mach-bootstrap set it up for me in the first place so I can't tell you what pain is involved
+
+[15:19:25.000] <nbp>
+tcampbell: I think mach bootstrap is giving up on my system :P
+
+[15:19:59.000] <tcampbell>
+I mean, it is slow, but also you seem to enjoy suffering
+
+[15:21:26.000] <tcampbell>
+The reason I've defaulted to ubuntu over the years is not because technical merit, but because I know every problem I hit will have been hit by someone before and asked in a forum. Often enough there are answer (even if super hacky). My days of enjoying linux tinkering are long past.
+
+[15:21:42.000] <tcampbell>
+/me goes back to review
+
+[15:25:45.000] <tcampbell>
+nbp: r+
+
+[15:36:55.000] <jandem>
+bbouvier: nice benchmark results. v8 seems to do particularly bad on the rectifier tests
+
+[15:36:57.000] <jandem>
+?
+
+[15:37:37.000] <bbouvier>
+yes, looks like a bad perf cliff there
+
+[15:39:20.000] <jandem>
+this fixes some serious cliffs on our side, very cool
+
+[15:42:18.000] <evilpie>
+I made a quick chart https://usercontent.irccloud-cdn.com/file/zPi4WtYT/wasm-chart.png
+
+[15:42:23.000] <evilpie>
+I find that easier to see
+
+[15:43:26.000] <evilpie>
+the difference is quite small now
+
+[15:44:12.000] <jandem>
+yeah and in many cases we beat them
+
+[15:44:17.000] <jandem>
+cool stuff
+
+[15:45:00.000] <bbouvier>
+nice, thanks evilpie!
+
+[15:45:04.000] <bbouvier>
+evilpie, can i use it on twitter?
+
+[15:45:18.000] <bbouvier>
+hmm well, comparing against v8 isn't very friendly, maybe
+
+[15:45:28.000] <evilpie>
+I can remove that
+
+[15:48:12.000] <evilpie>
+https://usercontent.irccloud-cdn.com/file/hGPux73k/wasm-chart-sm.png
+
+[15:48:32.000] <evilpie>
+btw this is just LibreOffice
+
+[15:49:20.000] <jandem>
+cool that you can use a wasm function as a getter or setter and it's still fast :P
+
+[15:50:34.000] <bbouvier>
+yes! just had to change all the masm.branchIfHasNoScript to branchIfHasNoJitEntry and it Just Worked
+
+[15:50:50.000] <bbouvier>
+that also means that if we specialize more call places in the future, we can have wasm optimizations for free
+
+[15:53:23.000] <evilpie>
+bbouvier: should I retweet from @SpiderMonkeyJS?
+
+[15:53:40.000] <bbouvier>
+evilpie, yes, please!
+
+[15:54:19.000] <evilpie>
+still incredible work you put into that
+
+
+2018-02-12
+[14:26:46.000] <bbouvier>
+lth, thanks for the precision in bug 1428453, i was esp. trying to be mindful of arm64 :-}
+
+[14:26:48.000] <firebot>
+https://bugzil.la/1428453 — NEW, luke⊙mc — Baldr: switch traps to use actual hardware traps
+
+[14:27:22.000] <lth>
+bbouvier: a fine line between precision and pedantry, hope i managed to stay on the right side of that...
+
+[14:27:47.000] <bbouvier>
+i found it quite polite
+
+[14:30:23.000] <lth>
+bbouvier: is it safe for me to start digging into the stubs code now?
+
+[14:30:59.000] <bbouvier>
+lth, i think so; bug 1422043 is happening at the same time but stubs code shouldn't change a lot
+
+[14:31:01.000] <firebot>
+https://bugzil.la/1422043 — ASSIGNED, bbouvier⊙mc — wasm: Lazy entry stub generation for function tables
+
+[14:31:20.000] <bbouvier>
+and also, fuzz bugs for the jit->wasm entry are incoming, so there's going to be a few tweaks here and there
+
+[14:31:49.000] <lth>
+bbouvier: ok
+
+[14:33:08.000] <lth>
+/me reflects that an advantage of rain over snow is that rain does not need to be shoveled afterwards
+
+[14:36:01.000] <nbp>
+lth: rain preserve food badly.
+
+[14:36:37.000] <lth>
+well, i didn't say *everything* was bad about snow...
+
+[14:36:48.000] <nbp>
+lth: you can add ice cube in a drink, where you would not add water usually
+
+[14:38:12.000] <nbp>
+ice vs. snow vs. rain, pick a winner
+
+[14:39:26.000] <lth>
+that's pretty funny coming from a parisian after last weeks standstill subsequent to what looked like about an inch of show
+
+[14:39:27.000] <lth>
+hah!
+
+[14:40:47.000] <lth>
+nbp: btw does paris routinely get snow in the winter?
+
+[14:40:54.000] <bbouvier>
+note that parisian people know *a lot* about rain
+
+[14:41:04.000] <lth>
+hehe
+
+[14:41:28.000] <nbp>
+lth: last time was 5 years ago, we had snow in Paris
+
+[16:03:14.000] <lth>
+bbouvier: so in this expression, there are no null pointers possible now?
+
+[16:03:16.000] <lth>
+cx_->activation_->asJit()->startWasmInterrupt(state)
+
+[16:04:07.000] <lth>
+hm, arm code is unchanged, so probably not true
+
+[16:07:50.000] <bbouvier>
+lth, depends in which context
+
+[16:08:10.000] <bbouvier>
+sorry it's a lame answer, but sometimes the caller/previous code has checked that we had a JitActivation
+
+[16:08:14.000] <lth>
+bbouvier: this is the arm64 simulator, cf https://bugzilla.mozilla.org/show_bug.cgi?id=1436955
+
+[16:08:16.000] <firebot>
+Bug 1436955 — ASSIGNED, lhansen⊙mc — Make ARM64 simulator support wasm
+
+[16:08:38.000] <lth>
+bbouvier: i'm guessing we want all the guards that i introduced in that deref chain, if the arm sim still has them
+
+[16:09:06.000] <lth>
+See eg GetJitActivation in Simulator-arm.cpp
+
+[16:10:02.000] <bbouvier>
+yes
+
+
+2018-02-13
+[17:14:37.000] <nbp>
+hum … apparently je_malloc does not create a huge page allocation when we allocate 32k, or there is some alignment issue with the returned pointer … [0x3418ed0 .. 0x3420ed0]
+
+[17:46:50.000] <tcampbell>
+nbp: you mean jemalloc "large" allocation?
+
+[17:50:19.000] <ehoogeveen>
+nbp: Allocations bigger than half a page and smaller than the chunksize (1MiB on desktop) should be page-aligned I'm pretty sure
+
+[17:53:20.000] <nbp>
+ehoogeveen: tcampbell: I was expecting the 32K buffers requested by IonMonkey to be paged aligned.
+
+[17:53:45.000] <nbp>
+which caused me some trouble when testing mprotect-ing LifoAlloc chunks
+
+[17:53:45.000] <ehoogeveen>
+I would expect the same thing!
+
+[17:54:13.000] <tcampbell>
+I would expect the same..
+
+[17:54:38.000] <tcampbell>
+there is some weirdness with realloc I noticed last time
+
+[17:55:00.000] <nbp>
+This is only a plain old allocation, not a realloc
+
+[17:57:15.000] <nbp>
+hum … that's painful, the Parser allocate a single page chunk, which implies that I cannot mprotect anything in it :(
+
+[17:59:13.000] <tcampbell>
+nbp: thanks for looking at this stuff again
+
+[17:59:16.000] <ehoogeveen>
+nbp: je_malloc ends up here, so it should definitely be page-aligned: https://dxr.mozilla.org/mozilla-central/source/memory/build/mozjemalloc.cpp#2541
+
+[18:00:30.000] <ehoogeveen>
+nbp: Could this be a non-jemalloc allocator even though it's still exposed as je_malloc?
+
+[18:00:56.000] <nbp>
+ehoogeveen: hum … likely.
+
+[18:01:12.000] <nbp>
+ehoogeveen: I had a crash in __intl_free from the libc.
+
+[18:01:31.000] <nbp>
+or something similar when I mprotected too far.
+
+[18:01:56.000] <ehoogeveen>
+that does sound suspicious..
+
+[18:03:07.000] <nbp>
+the good news is that this does not seems to impact octane performance so far :)
+
+[18:03:24.000] <ehoogeveen>
+IIRC if we're using jemalloc, MOZ_MEMORY should be defined
+
+[18:03:38.000] <ehoogeveen>
+oh nice, are you trying a new method?
+
+[18:05:02.000] <ehoogeveen>
+oh I guess it was just a memset before
+
+
+2018-02-14
+[08:06:02.000] <dannas>
+/me reads https://bugzilla.mozilla.org/show_bug.cgi?id=1316822 A whole year since I posted a WIP patch.
+
+[08:06:04.000] <firebot>
+Bug 1316822 — ASSIGNED, dannas⊙dn — Wasm baseline: Generate less branchy code for cmp64Set() on ARM, x86_32
+
+[08:06:31.000] <dannas>
+When I started contributing patches to spidermonkey, I intended to do so on a regular basis, but I guess life got in between.
+
+[08:07:30.000] <dannas>
+Anyhow, let's make one more attempt at "getting back in the saddle". I'll rebase the patch tonight and see if I can finish it.
+
+[08:08:24.000] <dannas>
+I have that brtable optimization half-finished as well.
+
+[09:04:48.000] <bbouvier>
+dannas, no worries, life happens and there's no pressure for contributing :) Thanks for getting back into it!
+
+[10:17:22.000] <lth>
+dannas, excellent
+
+[10:59:35.000] <bbouvier>
+lth, do you think it would make sense that rabaldr always uses debug frames, and uses a dynamic check (against a field in Tls, for instance) to know whether debugging is enabled or not?
+
+[10:59:39.000] <bbouvier>
+instead of recompiling the whole module
+
+[11:01:02.000] <bbouvier>
+(trying to think if we can remove the wasm::ModuleSegment cloning when debug is enabled)
+
+[11:02:11.000] <bbouvier>
+talking about this: https://searchfox.org/mozilla-central/source/js/src/wasm/WasmModule.cpp#1170
+
+[11:02:27.000] <bbouvier>
+but actually i think we can't avoid this cloning since patching can happen at any time
+
+[11:03:23.000] <bbouvier>
+(context is: i'm working on a patch that puts all the tiered data into a new struct called CodeTier, containing tiered link data, metadata, and module segment; and soon, lazy stubs)
+
+[13:25:56.000] <lth>
+bbouvier: sorry, lunch + shopping
+
+[13:26:27.000] <lth>
+bbouvier: i think we don't want to make baseline code slower if we can avoid it
+
+[13:27:37.000] <lth>
+bbouvier: when do we recompile the module except when we tier up?
+
+[13:27:57.000] <lth>
+bbouvier: i thought we either compiled for debug when the debugger is open, otherwise not
+
+[13:45:35.000] <nbp>
+ehoogeveen: Yes, I am trying to mprotect the LifoAlloc, but so far I have no created a SEGV handler to identify crashes which were poking at forbidden area of the LifoAlloc.
+
+[13:45:54.000] <nbp>
+ehoogeveen: Do you know if there would be some easy way to do that with our current code base?
+
+[13:47:37.000] <bbouvier>
+lth, ha right, because we ask the user to reload the page when the code has compiled without debugEnabled
+
+[13:48:06.000] <ehoogeveen>
+nbp: This should do what you want (annotates protection faults with a crash reason): https://dxr.mozilla.org/mozilla-central/source/js/src/ds/MemoryProtectionExceptionHandler.h
+
+[13:48:07.000] <bbouvier>
+lth, i was thinking of the case where we have to clone the ModuleSegment (formerly known as CodeSegment) because the resulting code can be patched by the debugger
+
+[13:48:52.000] <lth>
+ah
+
+[14:05:39.000] <nbp>
+ehoogeveen: Thanks :)
+
+[14:06:32.000] <nbp>
+ehoogeveen: I like the fact that the memory protection tree uses LifoAlloc as a backend :P
+
+[14:06:35.000] <nbp>
+ehoogeveen: I like the fact that the memory protection tree uses LifoAlloc as a backend :P
+
+[14:06:53.000] <ehoogeveen>
+nbp: hehe, I forgot about that
+
+[14:07:44.000] <ehoogeveen>
+nbp: I hope that doesn't lead to some sort of infinite recursion
+
+[14:08:03.000] <nbp>
+ehoogeveen: that should not.
+
+[14:21:27.000] <lth>
+https://irccloud.mozilla.com/pastebin/HoI7yYYP/
+
+[14:21:33.000] <lth>
+bbouvier: ^
+
+[14:21:58.000] <lth>
+bbouvier: the change to wasm.js that enables and then disables single step profiling causes an error message to be printed with each wasm test case
+
+[14:22:12.000] <lth>
+bbouvier: unless one has configured for single-step profiling (which i have not, normally)
+
+[14:22:15.000] <bbouvier>
+that's right, forgot one print in there
+
+[14:22:26.000] <bbouvier>
+single-step profiling is enabled only on simulators, so ARM and mips probably
+
+[14:22:37.000] <bbouvier>
+i'll remove it
+
+[14:22:44.000] <bbouvier>
+lth, thanks for reminding me
+
+[14:22:51.000] <lth>
+bbouvier: it looks like the error message printed by shell/js.cpp is much older, is that the one you're thinking of?
+
+[14:23:38.000] <lth>
+bbouvier: nevermind, i understand what you mean
+
+[14:23:50.000] <bbouvier>
+lth, i was thinking of removing the one in tests/lib/wasm.js https://searchfox.org/mozilla-central/source/js/src/jit-test/lib/wasm.js#185
+
+[14:24:05.000] <bbouvier>
+lth, rs=you? :)
+
+[14:24:09.000] <lth>
+bbouvier: yes indeed :)
+
+[14:24:19.000] <bbouvier>
+haaa inbound is closed
+
+[14:32:50.000] <nbp>
+JIT team meeting in 30 minutes.
+
+[15:11:44.000] <jandem>
+unstable connection or is it jus tme
+
+[15:12:26.000] <arai>
+I have sound trouble :P
+
+[15:14:34.000] <arai>
+err. maybe not sound, but entire things are too laggy
+
+[15:25:25.000] <jandem>
+djvj et al: i hope the sound quality would be better than this, though
+
+[15:29:53.000] <arai>
+there were short noise for every each 0.2 seconds.  I'm not sure if the issue was on my side or not
+
+[15:30:46.000] <arai>
+jandem: was it same for you?
+
+[15:30:55.000] <tcampbell>
+sound wasn't too bad for me
+
+[15:31:35.000] <jandem>
+for me it varies a lot - maybe vidyo would be more stable
+
+[15:34:08.000] <arai>
+anyway, what I'm doing so far is, trying to finish remaining bugs for Promise/MicroTask change (bug 1193394), and looking into on-the-fly JavaScript editing (bug 737743)
+
+[15:34:10.000] <firebot>
+https://bugzil.la/1193394 — ASSIGNED, arai.unmht — Microtasks and promises
+
+[15:34:12.000] <firebot>
+https://bugzil.la/737743 — ASSIGNED, arai.unmht — On-the-fly JavaScript editing
+
+[15:36:23.000] <jandem>
+arai: that's cool
+
+[15:38:48.000] <arai>
+I think the latter will involve with debugging eval/Function ctor code
+
+[15:40:30.000] <arai>
+in devtools
+
+[17:14:02.000] <nbp>
+arai: If you need help for the Debugger API, you can ask jimb. If you need help with the devtools Debugger, you can ask jlast and yulia.
+
+[17:14:22.000] <arai>
+nbp: thanks :)
+
+[17:29:20.000] <nbp>
+VirtualProtect: “You can set the access protection value on committed pages only.”  Why is this thing called Virtual?!
+
+[17:30:28.000] <tcampbell>
+nbp: because virtual memory?
+
+[17:31:21.000] <nbp>
+tcampbell: which might not be committed, exactly my point.
+
+[17:36:35.000] <tcampbell>
+it is protecting the virtual address mapping. It wouldn't be available without an MMU
+
+[17:46:32.000] <nbp>
+ok, I see what you mean, but at the same time a process is not supposed to have access to PhysicalMemory.
+
+[17:49:05.000] <tcampbell>
+API was probably written by the kernel team :p
+
+[17:51:19.000] <nbp>
+tcampbell: I will go without Windows instrumentation because if I understand the VirtualProtect function correctly, I would have to change the way we allocate the BumpChunk to rely on a VirtualAlloc, which would defeat the purpose of this instrumentation.
+
+[17:55:03.000] <tcampbell>
+nbp: you could also VirtualProtect one 4kb page at a time, but that may make windows a little sad
+
+[17:56:00.000] <nbp>
+tcampbell: the doc seems to imply that we have to use it on VirtualAlloc areas, and not HeapAlloc.  I have no clue what je_malloc relies on.
+
+[17:57:11.000] <nbp>
+tcampbell: oh, I do not see any HeapAlloc in jemalloc, I guess it might work then.
+
+[17:57:20.000] <nbp>
+ok, I will do that.
+
+[17:57:58.000] <tcampbell>
+nbp: the requirement has to do with the kernel representation of allocation regions. The virtualalloc has uses some sort of span. The virtualprotect can't touch mem in different spans in the same call
+
+[17:58:54.000] <tcampbell>
+HeapAlloc is non a page allocator. It just uses an allocator that WINAPI knows so that winapi can free things you pass to it
+
+[18:01:08.000] <nbp>
+so the problem would be for cases where the allocation made by jemalloc is actually a concatenation of multiple VirtualAlloc pages.
+
+[18:05:44.000] <tcampbell>
+correct
+
+[18:12:11.000] <nbp>
+tcampbell: jemalloc actually does that in pages_commit
+
+[18:13:01.000] <tcampbell>
+ah
+
+[18:49:09.000] <ehoogeveen>
+nbp: The underlying region should always come from a single VirtualAlloc call
+
+[18:49:48.000] <nbp>
+ehoogeveen: even for 4KB pages?
+
+[18:49:58.000] <nbp>
+s/pages/alloc/
+
+[18:50:03.000] <nbp>
+never mind …
+
+[18:50:06.000] <ehoogeveen>
+nbp: jemalloc uses 1MiB chunks for everything other than huge allocations
+
+[18:50:23.000] <nbp>
+we won't have any memprotrct if it is that small.
+
+[18:50:35.000] <ehoogeveen>
+It commits and decommits from within those
+
+[18:51:22.000] <ehoogeveen>
+(maybe I don't understand the question)
+
+[18:51:47.000] <ehoogeveen>
+I think trying to access a decommitted region will also trigger some sort of protection fault by the way
+
+[18:52:20.000] <ehoogeveen>
+But I'm not sure what the guarantees are
+
+[19:09:14.000] <bbouvier>
+TFW you understand code idiosyncrasies much later after you've tried to refactor it...
+
+
+2018-02-15
+[08:31:07.000] <ddmitr>
+nbp: Hi! I've just try to implement deoptimization for new arch. I struggle with strange behavior in SM. In jit::FinishBailoutToBaseline(BaselineBailoutInfo* bailoutInfo) (BaselineBailouts) when the machine execute `RootedScript outerScript(cx, nullptr);` it rewrite memory by jit_top + 0x8 address where descriptor is placed.
+
+[08:33:01.000] <ddmitr>
+nbp: I try to resolve this and find that when RootedScript(cx, val) is created SM write some addr into roots array that placed in JSRuntime. Can you please say what kind of error it can be?
+
+[11:02:03.000] <nbp>
+ddmitr: What is this new arch? RootedScript is not supposed to rewrite anything, it reserve some stack space, which is then indexed in a linked list held by the JSContext.  The jit_top is supposed to be set by enterFakeExitFrame. Are you sure you are looking at the RootedScript, and not something else mutating the bailoutInfo content which is pushed on the stack next to the jit_top?
+
+[16:29:15.000] <nbp>
+jandem: Do we have a variable somewhere to know the range of executable addresses from TLS (cx / runtime)?
+
+[16:29:31.000] <nbp>
+jandem: I would need that to fix the unwind.py gdb script
+
+[16:38:46.000] <tcampbell>
+nbp: https://searchfox.org/mozilla-central/source/js/src/jit/ProcessExecutableMemory.cpp#429
+
+[16:40:16.000] <jandem>
+yeah that :)
+
+[16:41:11.000] <tcampbell>
+jandem: is there a bug or a paper that explains what it is preventing?
+
+[16:41:50.000] <jandem>
+tcampbell: CC'd you on the bug
+
+[16:41:58.000] <tcampbell>
+thanks
+
+[16:42:39.000] <jandem>
+tcampbell: but without reserving this region, especially on 32-bit, you can use heap spraying (allocate many big typed arrays) to force jit code to be at a predictable address
+
+[16:42:55.000] <tcampbell>
+ah, makes sense
+
+[16:46:15.000] <jandem>
+from telemetry it also turned out this reduced fragmentation on 32-bit
+
+[16:46:19.000] <bbouvier>
+jandem, how do you notice that you've allocated at the right address? i'd guess a few bits in the allocated address are known + cache timing attacks?
+
+[16:46:36.000] <jandem>
+because we used to have randomized allocation on 32-bit for individual pages
+
+[16:47:55.000] <jandem>
+bbouvier: i think it's just that they filled the address space with typed array buffers
+
+[16:48:08.000] <jandem>
+and these were not randomized so at fairly predictable addresses
+
+[16:48:38.000] <jandem>
+then they allocated the jit pages and somehow that got allocated at a predictable address
+
+[16:49:55.000] <jandem>
+having all jit code in one region has other benefits - fewer far jumps on 64-bit, on win64 we need to register the exception handler just once, etc
+
+[16:54:33.000] <nbp>
+tcampbell: thanks
+
+[18:00:08.000] <nbp>
+\o/ no more bug to triage under the JIT component!
+
+[18:00:32.000] <nbp>
+or … at least based on triage owner page.
+
+[18:00:37.000] <tcampbell>
+nbp++
+
+[18:00:38.000] <mgaudet>
+🎊
+
+[18:01:09.000] <nbp>
+and if we exclude bugs that I have no access to read them
+
+[18:01:14.000] <nbp>
+and meta bugs.
+
+[18:01:22.000] <tcampbell>
+/me goes and adds a priority to his hidden bugs
+
+[18:01:49.000] <nbp>
+If you see 2 bugs in this list, please triage: https://bugzilla.mozilla.org/buglist.cgi?product=Core&component=JavaScript%20Engine%3A%20JIT&priority=--&resolution=---&f1=creation_ts&o1=greaterthaneq&v1=2016-06-01&f2=flagtypes.name&o2=notequals&v2=needinfo%3F&f3=triage_owner&o3=equals&v3=sdetar%40mozilla.com&list_id=14014987
+
+[18:03:38.000] <tcampbell>
+nbp: I fixed one
+
+[18:03:59.000] <tcampbell>
+*now I fixed one
+
+[18:13:36.000] <nbp>
+tcampbell: ah, that was you!
+
+[18:13:57.000] <nbp>
+tcampbell: now I know that you are hidding bugs from me :P
+
+[18:14:12.000] <tcampbell>
+fixed two, but neither were in the query
+
+[18:14:24.000] <tcampbell>
+one was an xdr bug you are on
+
+[18:15:34.000] <nbp>
+and I guess I should not ask about the second one.
+
+
+2018-02-16
+[06:56:17.000] <dannas>
+With a clean m-c tree from yesterday, I built SpiderMonkey for arm32 and ran the wasm jit-tests. I had a lot of failures https://gist.github.com/dannas/e5e6b36261d2efb897b09f1c4d47b1d2
+
+[06:57:13.000] <dannas>
+It looks like most (all?) failures are related to floating point numbers.
+
+[06:58:07.000] <dannas>
+Is it a known problem? Any suggestions on how to proceed with troubleshooting?
+
+[07:48:03.000] <lth>
+dannas, i think you need additional flags
+
+[07:48:28.000] <lth>
+dannas, here is my configuration:
+
+[07:48:33.000] <lth>
+https://irccloud.mozilla.com/pastebin/n2Bkz64Y/
+
+[07:49:23.000] <lth>
+(never mind the syntax, I have a program that consumes this)
+
+[07:52:46.000] <dannas>
+lth: Thanks. I'll try adding those flags tonight.
+
+[10:27:13.000] <lth>
+    // TODO: splitTagForTest really should not leak a scratch register.
+
+[10:27:15.000] <lth>
+goddamit
+
+[10:27:18.000] <lth>
+!
+
+[10:28:19.000] <lth>
+no, it should not leak a scratch register, because somebody is sure to be using that already
+
+[10:28:27.000] <lth>
+or subsequently...
+
+[12:37:25.000] <jonco>
+what's the difference between the ARM assembler's InstructionIterator and BufferInstructionIterator?
+
+[13:14:31.000] <bbouvier>
+jonco one of them will skip constants pools and fake link instructions
+
+[13:18:08.000] <jonco>
+bbouvier: looks like they both try to do this, but with different implementations
+
+[13:18:24.000] <jonco>
+(specifically InstructionIterator::maybeSkipAutomaticInstructions() has a loop)
+
+[13:20:20.000] <jonco>
+I'm seeing crashes on ARM builds while tracing data relocations with a GC patch I made… trying to understand how this all works
+
+[13:22:17.000] <bbouvier>
+owait, right, one of them assumes the code has been extracted from the masm, the other doesn't
+
+[13:22:38.000] <bbouvier>
+the one that takes Instruction* params assumes the code has been extracted (e.g. you're doing patching after linking has been done)
+
+[13:23:08.000] <jonco>
+ah, so what does extracting from the masm do?
+
+[13:23:17.000] <jonco>
+does it change the code layout or something?
+
+[13:23:36.000] <bbouvier>
+yes
+
+[13:23:51.000] <bbouvier>
+when you're creating code, there might be a few buffers containing the instructions, chained together
+
+[13:23:59.000] <bbouvier>
+after extracting, the code is laid out in a single buffer, iirc
+
+[13:24:08.000] <jonco>
+ok right
+
+[13:27:49.000] <jonco>
+cheers, I'll keep digging
+
+[14:39:48.000] <lth>
+bbouvier: just finished debugging a curious problem where a test case would fail on the second run (in the same process)
+
+[14:40:04.000] <lth>
+bbouvier: i think this has something to do with how we construct wasm stubs but i haven't dug down yet
+
+[14:40:29.000] <lth>
+bbouvier: does this ring bells with you?
+
+[14:40:53.000] <lth>
+bbouvier: and if so, should we set up our test running so that they run tests twice to get the appropriate coverage?
+
+[14:42:14.000] <lth>
+(this is with --baseline-eager --no-threads on arm64 so this is essentially a jit->wasm call)
+
+[15:17:14.000] <bbouvier>
+lth, doesn't ring a bell, what test case is taht?
+
+[15:17:25.000] <bbouvier>
+does it reproduce also on non-arm64?
+
+[15:17:48.000] <lth>
+bbouvier: it's wasm/conversion
+
+[15:17:52.000] <lth>
+bbouvier: one of the trap tests
+
+[15:18:13.000] <lth>
+bbouvier: the thing is, the bug that led me to this is arm64 but i don't think the behavior necessarily is
+
+[15:18:23.000] <lth>
+bbouvier: i can send you the tc by email
+
+[15:18:38.000] <bbouvier>
+lth, yes please
+
+[15:20:17.000] <lth>
+bbouvier: in the tc, when i run with --baseline-eager (no ion here) i look at the code that i go through before i get into rabaldr code, and the two code paths are different
+
+[15:20:39.000] <lth>
+bbouvier: a code generation bug in wasmstubs (not your bug) causes the second call to fail because the input is not converted correctly
+
+[15:20:56.000] <lth>
+bbouvier: but the first call came in via some other path and did not have a problem
+
+[15:22:03.000] <lth>
+for the second call, the code was generated by generatejitentry, but not the first, so i'm curious what path that might have been
+
+[15:24:03.000] <bbouvier>
+so it comes from the interpreter entry stub
+
+[15:24:29.000] <bbouvier>
+maybe something related to how the ARM64 simulator passes arguments?
+
+[15:25:41.000] <lth>
+i've found and fixed the bug, the question here is really only why we came in via two paths
+
+[15:25:48.000] <lth>
+with --baseline-eager
+
+[15:26:04.000] <lth>
+(bug is https://bugzilla.mozilla.org/show_bug.cgi?id=1438800 fwiw)
+
+[15:26:05.000] <firebot>
+Bug 1438800 — ASSIGNED, lhansen⊙mc — MacroAssembler::splitTagForTest() returns some random scratch register, brittle API, breaks ARM64
+
+[15:29:39.000] <bbouvier>
+oh i understand better
+
+[15:30:04.000] <bbouvier>
+probably the first time there's no call IC, so we just end up in the DoCallFallback path
+
+[15:30:10.000] <bbouvier>
+then we generate an IC and it's called
+
+[15:30:14.000] <bbouvier>
+hence the difference between the twos?
+
+[15:30:31.000] <bbouvier>
+or it could be that a new stub is generated because monitoring sees that an error was thrown, etc
+
+[15:30:54.000] <lth>
+ok, if that's an appropriate explanation for baseline then i'm fine with that
+
+[15:31:11.000] <lth>
+bbouvier: still, does this mean we should run the wasm tests differently to exercise the stubs code better?
+
+[15:31:19.000] <bbouvier>
+or is it just called with the interp entry the first time from C++ (in DoCallFallback), and then it's baseline compiled and called from baseline code thus using the jit path?
+
+[15:31:23.000] <lth>
+bbouvier: i did find this by running tests so the answer could be "no"
+
+[15:31:32.000] <lth>
+could also be
+
+[15:31:40.000] <bbouvier>
+yeah, the last theory holds
+
+[15:31:42.000] <lth>
+not sure how eager --baseline-eager is
+
+[15:32:27.000] <bbouvier>
+regarding testing, it's a good question: all tests would be better exercised if we had two calls, at least for --ion-eager (since the first time it's using the most generic path, not knowing the callee; the second time, it will specialize to the callee)
+
+[15:34:10.000] <bbouvier>
+lth, i'm afraid this would really require repeating each call site in every single test file, so not easy to do (only viable solution would be automated migrations)
+
+[15:35:30.000] <lth>
+bbouvier: hm
+
+[15:35:53.000] <lth>
+bbouvier: surely testTrap and so on could have a loop?
+
+[15:36:39.000] <lth>
+bbouvier: hacky but if it gets us coverage...
+
+[15:37:43.000] <bbouvier>
+lth, yeah why not
+
+[15:38:16.000] <bbouvier>
+if this doesn't time out ARM simulator tests, that sounds ok
+
+[15:40:13.000] <lth>
+yeh, there's that danger
+
+[15:40:30.000] <lth>
+arm64 sim not quite as slow, but plenty slow
+
+[16:53:42.000] <jonco>
+who's good to review arm assembler patches?
+
+[16:55:46.000] <lth>
+jonco: i can take it, or nbp.
+
+[16:55:55.000] <lth>
+jonco: i won't get to it until monday though
+
+[16:56:01.000] <jonco>
+lth: great thanks
+
+[16:56:02.000] <jonco>
+np
+
+[17:40:10.000] <jandem>
+tcampbell: I'll review these patches next week, ok? not the kind of changes that are easy to rubberstamp
+
+[17:40:27.000] <tcampbell>
+yep, no problem
+
+[17:41:36.000] <tcampbell>
+jandem: ask questions if you have ideas about weird edges.. I might already have thought them through
+
+[17:44:40.000] <tcampbell>
+the patch is definitely a brain teaser which is what I'm hoping to solve in first place
+
+[17:58:23.000] <jandem>
+tcampbell: will do, and yeah :)
+
+[17:58:40.000] <dannas>
+With -mfpmath=sse -msse -msse2 I don't see any more floating point jit-test failures for arm32 (running in the simulator on linux 64 bit)
+
+[17:59:11.000] <dannas>
+But I see a bunch of timeouts. Is that happening because the simulator is too slow? Other reason?
+
+[18:03:13.000] <jandem>
+are you using --enable-debug --disable-optimize? in that case maybe try with --enable-debug --enable-optimize
+
+[18:05:57.000] <dannas>
+jandem: Yes I have --disable-optimize. I'll try removing that option when I run the test suite next time
+
+[18:10:14.000] <jandem>
+dannas: ok i always run shell tests with --enable-optimize now
+
+[18:10:34.000] <jandem>
+it makes a pretty big difference
+
+[18:20:28.000] <dannas>
+jandem: Phew, that *really* made a significant difference in running tim for the testsuite. And no timeouts or errors this time. Thank you.
+
+[18:21:54.000] <jandem>
+dannas: great, np
+
+[18:21:54.000] <dannas>
+I guess those working on optimizing compilers, shouldn't be surprised that compiler optimizations make a significant difference. :-)
+
+[18:23:49.000] <jandem>
+:)
+
+[18:24:03.000] <jandem>
+it matters especially for the simulator because the simulator is also much faster then
+
+[18:24:50.000] <jandem>
+on a real cpu there's no difference once you're in jit code, of course
+
+[18:31:57.000] <dannas>
+I wonder what to do about benchmarking. I want to run the embenchen wasm benchmarks, but running them inside the simulator doesn't make sense I guess. I assume the variation caused by the simulator will make the benchmark results misleading.
+
+[18:32:36.000] <dannas>
+Last time I was doing changes to the arm-code for the wasm baseline compiler, lth ran the benchmarks on some arm board he had at home.
+
+[18:33:49.000] <dannas>
+I do have a rpi 3 though. If anyone has build instructions for cross-compiling spidermonkey and running benchmarks on a rpi, please let me know.
+
+[18:34:26.000] <dannas>
+Though, a rpi is probably painfully slow for running the embenchen suite.
+
+[18:39:30.000] <tcampbell>
+hmm.. I should really set up an old phone to test on
+
+[18:43:03.000] <dannas>
+tcampbell: Yeah, I guess that's an option (though it would be easier to control the enviroment and reduce benchmark variations on a stripped down linux-system). I seem to recall bbouvier wrote down instructions for installing spidermonkey on a rooted phone (but my memory may mislead me)
+
+[18:44:40.000] <tcampbell>
+dannas: good point. Would be nice to have a common cheap reference platform like rasppi that we try to keep supporting
+
+[18:50:08.000] <dannas>
+nvidia jetson is the fastest single board computer last time I looked (which was one year ago). Maybe they've dropped substantially in price since then. In the 2x range faster compared to rpi3 (my guess)
+
+[19:07:56.000] <tcampbell>
+interesting
+
+
+2018-02-17
+[14:27:17.000] <lth>
+dannas, i'm not too worried about performance, almost anything you do should be better than the rat's nest of jumps that's currently emitted :)
+
+[14:28:00.000] <lth>
+dannas, would be best not to just run embenchen but to construct a microbenchmark using 64-bit values, for this, that should give us all the info we need
+
+[14:29:15.000] <lth>
+dannas, i have an nvidia jetson board which is fine but i'm not sure it's representative of arm performance, i think the tegra has its own architecture
+
+[14:29:33.000] <lth>
+dannas, not sure the rpi 3 would be better or worse :)
+
+[14:29:42.000] <lth>
+dannas, any device is fine for this imo
+
+[15:41:33.000] <dannas>
+lth: Do you happen to have written instructions for cross-compiling SpiderMonkey and installing it on a board? I'll try using my rpi 3 and write a microbenchmark.
+
+[15:58:32.000] <dannas>
+/me reads https://developer.mozilla.org/en-US/docs/Mozilla/Developer_guide/Build_Instructions/Cross-compiling_Mozilla
+
+[15:58:52.000] <jolesen>
+lth: the Jetson board has a Denver CPU which uses dynamic binary translation to a VLIW-like micro-architecture. https://en.wikipedia.org/wiki/Project_Denver
+
+[15:59:32.000] <jolesen>
+lth: it probably has unique performance characteristics.
+
+[16:02:14.000] <jolesen>
+lth: unless you have the Jetson TX1 which seems to be just 4x Cortex A57 which is great.
+
+[16:11:39.000] <lth>
+jolesen: what i have is a Jetson TK1 (32-bit only) in a 4xCortex-A15 configuration
+
+[16:12:22.000] <lth>
+jolesen: for ARM64 work I have a SoftIron Overdrive 1000 (where do these names come from?) which is 4xCortex-A57
+
+[16:12:49.000] <lth>
+dannas: i've actually been compiling on the board...
+
+[16:13:04.000] <lth>
+dannas: i've even compiled on an RPi2 but it took a long, long time
+
+[16:28:31.000] <jolesen>
+Cortex A15 is the generation before mobile CPUs got really good. It’s out-of-order, but not very aggressive/wide
+
+[16:29:13.000] <jolesen>
+Cortex A57 is OoO and quite wide. It’s still used in mobiles, and very similar to the newer A72
+
+[16:30:57.000] <jolesen>
+Cortex A53 in the rPi is an in-order design for low power. It is much slower than A57 and sensitive to instruction scheduling, which we don’t do
+
+[16:32:29.000] <jolesen>
+I would expect that the SoftIron has a higher memory bandwidth than a mobile, even if the CPU cores are the same.
+
+[17:44:51.000] <dannas>
+/me reads the Cortex-A57 optimization guide
+
+[17:47:20.000] <dannas>
+A conditional instruction (predicated instruction) introduces data dependencies that affects an OoO processor.
+
+[17:47:56.000] <dannas>
+If I'm curious about these effects and want to investigate them using hw performance counters, then I guess rPi is a dead end since it doesn't doe OoO execution.
+
+[21:04:05.000] <dannas>
+I'm trying to use a hex literal with more than 8 digits and WasmEvalText gets a syntax error. I seem to recall that there's a limitation somewhere in the wasm compiler,
+
+[21:04:20.000] <dannas>
+we can overcome it by specifying some variable in the js-file.
+
+[21:04:31.000] <dannas>
+/me searches in the jit-test directory
+
+[21:07:46.000] <dannas>
+hm, there's the createI64() helper method..
+
+[21:10:31.000] <dannas>
+setJitCompilerOption('wasm.test-mode', 1) is what I was looking for
+
+[21:15:25.000] <dannas>
+Nah, that was from an old test script I had written >1 year ago. I don't find any references to wasm.test-mode anymore in the source code
+
+[21:17:57.000] <dannas>
+Ah, I had written i32.const 0x112345678. With i64.const, it works as expected.
+
+[21:55:47.000] <dannas>
+yay, my mini-benchmark for i64 comparisions shows a 1.7x speedup for my patch on rpi3. And meh for cross-compilation and installation of root-filesystems
+
+
+2018-02-18
+[18:55:20.000] <dannas>
+Doh. My one year old try-stanza don't work anymore. linux64-sh-haz is not a valid platform anymore. Was it ever? Maybe my notes were wrong?
+
+[18:55:40.000] <dannas>
+I've been using:
+
+[18:55:43.000] <dannas>
+try: -b do -p linux,linux64,linux64-asan,linux64-st-an,linux64-valgrind,linux64-sh-haz -u jsreftest,jittests,jittest-1,jittest-2 -t none 
+
+[18:57:13.000] <dannas>
+I copy-pasted that from a try-run that nbp used (and that was one year ago)
+
+[18:58:00.000] <dannas>
+What I really want to test is the arm32 platform (but I've been under the impression that you usually stick to a standard set of try jobs when you do a try-push)
+
+[18:59:59.000] <dannas>
+I'll remove linux64-sh-haz for now and retry the try-push (and later I'll try re-learning how the try-jobs are organized)
+
+[19:03:01.000] <tcampbell>
+dannas: https://mozilla-releng.net/trychooser/ suggests it is call linux64-shell-haz
+
+[20:26:02.000] <dannas>
+tcampbell: Thank you for looking it up
+
+[20:26:47.000] <dannas>
+/me wonders if there's a word for people like him who always shows resistance when trying to learn a new build system or releng tool
+
+
+2018-02-19
+[06:10:38.000] <ddmitry>
+nbp: It is a russian VLIW architecture - (https://en.wikipedia.org/wiki/Elbrus_(computer)). Thanks, I've fixed the awful error)
+
+[10:51:07.000] <lth>
+/me shaves another yak
+
+[12:43:51.000] <decoder>
+lth: im seeing build bustage on arm + asan (clang) only
+
+[12:44:32.000] <lth>
+decoder: ok... not sure i've pushed anything in several days
+
+[12:44:41.000] <decoder>
+5 days old
+
+[15:05:43.000] <nbp>
+lth: would using lfence instruction as suggested by Intel / AMD distrub in anyway the mfence that we use in visitMemoryBarrier?  The Intel documentation state that mfence is not equivalent to neither of lfence;sfence , nor sfence;lfence.
+
+[15:06:36.000] <lth>
+nbp: it should not disturb it in any way
+
+[15:06:44.000] <nbp>
+lth: ok :)
+
+[16:23:47.000] <dannas>
+I wanted to experiment with IONPERF, but got a refcount assertion https://pastebin.mozilla.org/9078175
+
+[16:23:56.000] <dannas>
+A known problem? 
+
+[16:26:12.000] <dannas>
+Hm, a help text is printed "Be advised that using IONPERF will cause all scripts to be leaked". I wonder if it's enough to just disable the assert.
+
+[16:29:05.000] <bbouvier>
+dannas, yes, that's what the message is supposed to mean
+
+[16:29:10.000] <bbouvier>
+it only happens at shutdown
+
+[16:29:31.000] <bbouvier>
+maybe we could fix it? nobody investigated it thorougly for a while
+
+[16:37:37.000] <dannas>
+bbouvier: If it's limited in scope and someone can mentor me, then I can look into it (though I probably should stick to the wasm baseline compiler where I atleast have some familarity with the code)
+
+[16:47:36.000] <bbouvier>
+i honestly don't know why it's there in the first place o:-} so i wouldn't be the right one to help
+
+[16:47:48.000] <bbouvier>
+istr it's not a big deal, though
+
+[16:51:00.000] <nbp>
+“[…] because they are scanned by the conservative scanner” , hum… I should probably get rid of these comments at one point.
+
+[16:59:13.000] <jonco>
+nbp: always happy to review patches like that
+
+[17:38:27.000] <nbp>
+jandem: sorry about the part 2, I think I forgot I had a review in progress when I lost all my tabs.
+
+[17:38:50.000] <jandem>
+nbp: np, it's in brian's queue, i can forward it to you?
+
+[17:39:00.000] <nbp>
+jandem: sure.
+
+[17:39:21.000] <jandem>
+nbp: merci
+
+[17:59:03.000] <nbp>
+jandem: done.
+
+[18:03:10.000] <jandem>
+nbp: thanks!
+
+[20:47:57.000] <tcampbell>
+bbouvier: when I get a wasm runtime error, the debugger gives the error location of the caller of instantiate. Should this work or are error locations only sensible for streaming compile (where one has a response object to determine a filename)
+
+
+2018-02-20
+[07:28:13.000] <lth>
+dannas: nothing is ever as simple as it seems :)
+
+[07:28:30.000] <lth>
+(or perhaps that should be :(  )
+
+[07:31:33.000] <dannas>
+lth: gah :)  But atleast I'm learning something here. Sorry 'bout the back-and-forth of patches.
+
+[07:31:53.000] <dannas>
+I'll make sure to add some extensive tests to wasm/integer.js as well before I'll do another round.
+
+[07:31:56.000] <lth>
+dannas: that's life, so don't worry about that :)
+
+[09:03:45.000] <bbouvier>
+tcampbell, it should give you the bytecode offset of the error, not the instantiate caller location? (unless it's an instantiation error, of course)
+
+[09:03:50.000] <bbouvier>
+tcampbell, do you have a test case?
+
+[11:52:50.000] <jandem>
+nbp: ping
+
+[12:58:44.000] <nbp>
+jandem: pong
+
+[13:00:11.000] <jandem>
+nbp: (needinfod you, forgot to unping)
+
+[13:05:42.000] <nbp>
+jandem: I will answer you on IRC, because I have a problem with nightly
+
+[13:05:56.000] <nbp>
+jandem: Bug 1437862 => yes, sounds fine.
+
+[13:05:58.000] <firebot>
+https://bugzil.la/1437862 — ASSIGNED, jdemooij⊙mc — Some type barrier clean up
+
+[13:06:29.000] <nbp>
+/me now try to figure out why he cannot type in textbox on bugzilla
+
+[13:07:20.000] <jandem>
+nbp: merci 
+
+[13:14:59.000] <nbp>
+/me found the problem as being related to the triage addon :/
+
+[13:22:46.000] <nbp>
+https://mspoweruser.com/google-exposes-another-zero-day-security-flaw-edge-microsoft-miss-fix-deadline/  :(
+
+[13:40:52.000] <nbp>
+jandem: I hope that the other approach, that I suggested in my email in January for capturing code coverage, would be more efficient than just keeping plain counters around.
+
+[13:41:23.000] <nbp>
+jandem: we would need the counter view only for code coverage code, but it would not be a mandatory representation for Ion anymore.
+
+[14:16:10.000] <tcampbell>
+bbouvier: it gives the bytecode offset, but uses the filename where instantiate was (ie. index.html), so debugger links are weird
+
+[14:18:44.000] <bbouvier>
+tcampbell, hmm, we could probably do a better job. With streaming compilation, does it use the instantiate call location, or the wasm source location?
+
+[14:20:12.000] <tcampbell>
+let me see..
+
+[14:21:33.000] <tcampbell>
+/me tries to remember how to set MIME type in nginx
+
+[14:21:56.000] <bbouvier>
+for non-streaming cases, i don't know if the fetch'd object does remember the location it fetched from
+
+[14:22:07.000] <bbouvier>
+tcampbell, /etc/nginx/mime.types or something?
+
+[14:22:22.000] <bbouvier>
+there's also the magical file that contains mime types for all the OS, but can't remember what it is
+
+[14:23:19.000] <tcampbell>
+thanks
+
+[14:23:27.000] <tcampbell>
+streaming doesn't help
+
+[14:24:59.000] <tcampbell>
+I'm not sure what the best answer to show here is, but I was expecting something more like the js eval case
+
+[14:27:24.000] <tcampbell>
+streaming does let me at least get the WASM text in the debugger, just the location links in error messages don't help
+
+[14:27:52.000] <bbouvier>
+interesting
+
+[14:28:03.000] <bbouvier>
+the wasm text will appear if you reload the page with devtools open when the compilation happens
+
+[14:28:45.000] <bbouvier>
+for the location, it'd be nice to see if we can do better indeed, want to file a bug and cc :luke and :yury ?
+
+[14:30:53.000] <tcampbell>
+oh right.. I knew that
+
+[14:31:27.000] <tcampbell>
+yeah, will file a bug.. (probably not today, so I can clean up the example.. this wasn't work related)
+
+[14:31:48.000] <bbouvier>
+it's a bit sad that we need devtools open, but we recompile with debug mode enabled so the debugger can work
+
+[14:32:00.000] <bbouvier>
+we could probably move to a runtime toggle, but that would make a few things harder
+
+[14:32:10.000] <bbouvier>
+like, knowing which breakpoints are set
+
+[14:32:29.000] <bbouvier>
+(and it would slow down the wasm baseline compiler perf, meaning, throughput)
+
+[14:32:30.000] <tcampbell>
+at the very least we should let the user know in the UI
+
+[14:32:42.000] <bbouvier>
+isn't there a message saying "please reload with devtools open"?
+
+[14:32:47.000] <tcampbell>
+nope
+
+[14:33:03.000] <tcampbell>
+the whole wasm:// sources thing is just missing
+
+[14:33:05.000] <bbouvier>
+sounds like a bug! we definitely had this at some point
+
+[14:33:31.000] <tcampbell>
+ah, so the wasm:// paths in debugger do the right thing, so maybe they can be used for error locations
+
+[14:33:56.000] <tcampbell>
+/me really should get moving to office
+
+[14:34:03.000] <tcampbell>
+bbouvier: thanks for your help
+
+[14:34:53.000] <bbouvier>
+tcampbell, you're welcome, thanks for reporting this!
+
+[14:35:22.000] <tcampbell>
+the more annoying issue for me is the typedarray worker crash in debugger (which apparently I might be a person to solve)
+
+[14:35:39.000] <tcampbell>
+bbouvier: the rust wasm32-unknown-unknown integration is pretty cool :)
+
+[14:36:34.000] <lth>
+jandem, nbp, what's the status of handling the 49-bit address space on some ARM64 and SPARC setups?  do we have anything generic in the engine that deals with it?
+
+[14:38:20.000] <nbp>
+lth: this is not supported, this has to be restricted in Firefox allocator.
+
+[14:39:18.000] <nbp>
+lth: MIPS64 had the same issue.
+
+[14:39:24.000] <lth>
+nbp: i see
+
+[14:39:38.000] <lth>
+nbp: is that the allocator we use for standard SM builds?
+
+[14:39:52.000] <lth>
+nbp: and if not, are there hooks in place to similarly restrict SM's allocator?
+
+[14:39:54.000] <nbp>
+lth: I have no idea.
+
+[14:39:58.000] <lth>
+ok :)
+
+[14:40:28.000] <jandem>
+lth: there's some code here: https://searchfox.org/mozilla-central/rev/0c0ddaa7e859a2b76a56a0e2e9c0de88af166812/js/src/gc/Memory.cpp#532
+
+[14:41:46.000] <jandem>
+nbp: interesting Edge security bug btw :/
+
+[14:41:53.000] <nbp>
+lth: https://searchfox.org/mozilla-central/source/js/src/gc/Memory.cpp#508
+
+[14:42:13.000] <lth>
+jandem, nbp - thanks
+
+[14:42:50.000] <nbp>
+lth: but … I also heard the mmap might not care about any hints you ask for.
+
+[14:43:09.000] <ehoogeveen>
+The part starting at https://searchfox.org/mozilla-central/source/js/src/gc/Memory.cpp#557 is probably the most relevant
+
+[14:43:20.000] <ehoogeveen>
+It's a nasty hack but it seems to work
+
+[14:43:23.000] <lth>
+nbp, yeah, i see heisenburg potential here across N operating system versions
+
+[14:43:27.000] <lth>
+sigh
+
+[14:43:29.000] <lth>
+heisenbug
+
+[14:45:05.000] <nbp>
+lth: There is still a problem for architecture which have 64 bits pointers, with Private Value
+
+[14:45:49.000] <lth>
+nbp: eg when we're trying to store a pointer to memory we got from elsewhere?
+
+[14:46:40.000] <nbp>
+lth: yes, this is what the DOM uses.
+
+[14:51:21.000] <ehoogeveen>
+jemalloc tries to give out only 47-bit addresses too, but it doesn't have that loop for arm64
+
+[14:51:47.000] <ehoogeveen>
+(at least, last I checked)
+
+[19:20:06.000] <dannas>
+I'm interpreting https://webassembly.github.io/spec/core/text/values.html as that '_' chars should be allowed inside hex literals, like  0xdead_beef but I can't use with latest m-c tree or wasmcodeexplorer
+
+[19:25:16.000] <dannas>
+WasmTokenStream::literal doesn't appear to check for '_'
+
+
+2018-02-21
+[16:17:04.000] <bbouvier>
+lth, hello! do we have any testing functions to mandate tier2 compilation for a module? if not, should we have one?
+
+[16:17:46.000] <lth>
+bbouvier: you're thinking, something I can call before new WebAssembly.Module so that the compilation will force tier2?
+
+[16:17:54.000] <lth>
+(for example)
+
+[16:18:16.000] <bbouvier>
+lth, yes, for instance
+
+[16:18:36.000] <bbouvier>
+it could also be another WebAssembly.Module special factory (to avoida dding a non-standard flag to the ctor)
+
+[16:18:52.000] <lth>
+bbouvier: i don't think we have anything, we've been driving that with command line arguments
+
+[16:19:02.000] <lth>
+bbouvier: i think mandating both tier1 and tier2 would be helpful
+
+[16:19:35.000] <bbouvier>
+yes, i think so too; i've been changing the deciding condition to "true" to check for some cases that weren't covered by tests
+
+[16:19:57.000] <lth>
+bbouvier: we have a canonical set of tier names in WasmExtractCode in TestingFunctions.cpp
+
+[16:20:10.000] <lth>
+bbouvier: so if you implement something maybe look to that
+
+[16:20:50.000] <bbouvier>
+lth, makes sense, thanks
+
+[16:20:57.000] <lth>
+bbouvier: we can definitely have another factory but we could also have a testing function, withWasmTier(tier, thunk) that perhaps forces that tier when thunk calls a compilation method
+
+[16:21:06.000] <lth>
+(more generally that could be a set of flags)
+
+
+2018-02-22
+[12:19:17.000] <bbouvier>
+eventually-not-such-a-great-idea of the day: use rr with IONFLAGS=codegen
+
+[13:12:51.000] <nbp>
+bbouvier: use rr, and break in Linker::newCode and then use "disas" on the generated assembly.
+
+[13:22:21.000] <jorendorff>
+I'm debugging something in baseline. Is there a way from a test case to baseline-compile a function on demand?
+
+[13:22:46.000] <jorendorff>
+The actual problem I have is that there's too much spew, I only care about one function
+
+[13:23:35.000] <jorendorff>
+how do y'all even do this, basically :D
+
+[13:36:59.000] <nbp>
+jorendorff: is this an assertion or a crash?
+
+[13:37:04.000] <nbp>
+jorendorff: do you have rr?
+
+[13:41:07.000] <bbouvier>
+nbp, haha, wasm doesn't use Linker::newCode ;)
+
+[13:41:08.000] <nbp>
+jorendorff: the only way to force baseline compilation is for all function with --baseline-eager.
+
+[13:41:52.000] <nbp>
+/me gmail does not want me anymore :/
+
+[14:15:44.000] <jorendorff>
+nbp: why?
+
+[14:18:09.000] <nbp>
+jorendorff: I wanted to know if I could help you investigate your particular issue.
+
+[14:18:21.000] <jorendorff>
+nbp: Is there any reason I couldn't create a TestingFunction that just calls js::jit::BaselineCompile()?
+
+[14:19:03.000] <jorendorff>
+nbp: Yes! I don't have a test case, exactly, but it's about debugger stepping
+
+[14:19:14.000] <nbp>
+jorendorff: oh … there might be a way to dump a single function, but this is likely to be restricted to Ion, and not baseline.  There is the IONFILTER variable
+
+[14:19:32.000] <jorendorff>
+neat, thanks
+
+[14:19:40.000] <jorendorff>
+nbp: I have a stepping example that steps a different number of times with or without --baseline-eager
+
+[14:19:44.000] <nbp>
+jorendorff: I don't think it will work for baseline
+
+[14:20:04.000] <jorendorff>
+ok, but maybe it would be useful to add for baseline. at least there's a cowpath
+
+[14:20:04.000] <nbp>
+jorendorff: Making a function which synchronously call BaselineCompile should be fine.
+
+[14:20:16.000] <jorendorff>
+nbp: even better! that sounds easy
+
+[14:20:21.000] <jorendorff>
+and useful
+
+[14:20:32.000] <jorendorff>
+for testing if nothing else. i wonder why we don't already have it :)
+
+[14:20:54.000] <nbp>
+testing? never heard of that before
+
+[14:26:07.000] <nbp>
+IONFILTER is only for the ion graph spewer, not for the overall spew.
+
+[14:30:33.000] <mgaudet>
+Would be nice to be able to filter spew: I've definitely wanted that on a couple of occasions. 
+
+[14:30:41.000] <mgaudet>
+(and for baseline too :P) 
+
+[14:34:21.000] <tcampbell>
+we should also add per-process file dumps for the overall spew
+
+[15:15:53.000] <lth>
+ehoogeveen: yes, i'll check that, thanks for the reply
+
+[15:16:05.000] <lth>
+/me is running jstests on the device, hope to be done by ... tomorrow
+
+[15:16:41.000] <jandem>
+lol
+
+[15:16:43.000] <ehoogeveen>
+lth: np, just needed to page the test back in
+
+[15:20:00.000] <jorendorff>
+also IONFILTER should be a JS expression, what could go wrong? </joke>
+
+[16:23:33.000] <bbouvier>
+lth, what do you think of a jit compiler option to always require tier2 compilation (unless --no-threads)?
+
+[16:24:09.000] <bbouvier>
+lth, then we could build our own primitive in JS directly that wraps a JS functor call between enable/disable jit option calls (in jit-tests/lib/wasm.js for instance)
+
+[16:24:37.000] <lth>
+bbouvier: do you mean ion compilation or two-tiered compilation?
+
+[16:25:01.000] <bbouvier>
+lth, two tiered indeed
+
+[16:25:05.000] <lth>
+ah yes
+
+[16:25:30.000] <lth>
+bbouvier: is that not what await-tier-2 does?
+
+[16:25:36.000] <lth>
+/me investigates
+
+[16:25:39.000] <bbouvier>
+lth, await-tier-2 does something else
+
+[16:25:51.000] <lth>
+/me stops investigating
+
+[16:26:02.000] <bbouvier>
+lth, it just compiles for tier1, then requests a tier2 compilation and awaits it synchroneously in the finishModule
+
+[16:26:05.000] <bbouvier>
+before any code is even executed
+
+[16:26:11.000] <lth>
+well, sure
+
+[16:26:24.000] <lth>
+so i had a bunch of testing modes before...
+
+[16:26:33.000] <bbouvier>
+i specifically want to have code run in both tier1 and tier2, to test the transition from one to the otehr
+
+[16:26:39.000] <lth>
+what we have now is the result of a negotiation^Wdiscussion with luke
+
+[16:26:50.000] <bbouvier>
+sure sounded like a negotiation
+
+[16:27:03.000] <lth>
+heh
+
+[16:27:20.000] <lth>
+so i'm pretty open to all sorts of suggestions...
+
+[16:28:17.000] <bbouvier>
+lth, so among proposals: there could be a flag to always request two-tiered compilation, and we'd use this in tests (automatically?)
+
+[16:28:26.000] <bbouvier>
+there could be a jit option for this, and we'd explicitly request two tiered compilation then
+
+[16:29:08.000] <bbouvier>
+lth, do you remember why luke was lukewarm (pun not intended) about always requesting two-tiered compilation?
+
+[16:29:17.000] <lth>
+ouch
+
+[16:29:27.000] <lth>
+bbouvier: i don't know if that was specifically one of the flags that we had
+
+[16:29:39.000] <lth>
+bbouvier: i also had a bunch of environment variables
+
+[16:30:01.000] <lth>
+bbouvier: another issue is that if you have that type of option (--wasm-always-tiered) you don't really know when tier2 code will kick in
+
+[16:30:10.000] <lth>
+bbouvier: so your tests become a little unpredictable
+
+[16:30:15.000] <lth>
+(if they're failing anyway)
+
+[16:30:33.000] <lth>
+bbouvier: so i was probably more focused on things that were repeatable, like await-tier2 and things like that
+
+[16:30:53.000] <lth>
+in some sense you want a function in the shell eg activateTier2()
+
+[16:31:02.000] <bbouvier>
+lth, i thought about this argument and i'd answer that most tests already are (load on the current machine changes threads ordering which can have side effects e.g. for GC, requesting interrupt callbacks)
+
+[16:31:07.000] <lth>
+to say, wait for tier2 code to be available and swap it in now
+
+[16:31:17.000] <lth>
+bbouvier: you have a point there
+
+[16:31:30.000] <lth>
+bbouvier: but that doesn't stop us from trying to do better :)
+
+[16:31:34.000] <bbouvier>
+but we certainly don't want to make it worse
+
+[16:31:35.000] <bbouvier>
+indeed
+
+[16:33:12.000] <bbouvier>
+lth, so we need both a way to request two-tiered compilation unconditionally, and a JS function helper that takes a module and return a bool meaning whether tier2 compilation has finished or not?
+
+[16:33:31.000] <bbouvier>
+with this, we would have reproducibility and testability
+
+[16:34:42.000] <lth>
+bbouvier: yes, something like that, if that's sufficient to write good tests
+
+[16:35:07.000] <lth>
+bbouvier: predicates: hasWasmTieredCompilation(); wasmTier2CompileDone(), something like that
+
+[16:35:47.000] <lth>
+of course still a challenge if the tier2 compile finishes quickly
+
+[16:35:50.000] <lth>
+but oh well
+
+[16:49:02.000] <bbouvier>
+lth, when i replaced the two-tiered compilation predicate by true, i saw new issues in testing, but i fear that having JS shell predicates which will be actual C++ function calls might hinder those
+
+[16:49:43.000] <lth>
+bbouvier: it's possible we want both, my experience before was that the more testing modes the better
+
+[16:49:51.000] <lth>
+bbouvier: of course, how many configs can you test?
+
+[16:50:42.000] <lth>
+/me is afk for a while
+
+[16:56:02.000] <nbp>
+jorendorff: I am fine with making IONFILTER a JS expression, but we would have to embed v8 or SpiderMonkey for that </joke>
+
+[17:06:04.000] <jonco>
+the type sets passed to MacroAssembler::guardTypeSet are guaranteed not to change while we're compiling off-thread, right? where do these come from?
+
+[17:14:41.000] <tcampbell>
+jonco: I think this is your answer https://searchfox.org/mozilla-central/source/js/src/vm/TypeInference.cpp#1136
+
+[17:16:43.000] <tcampbell>
+seems like the argument to guardTypeSet should be forced to TemporaryTypeSet to indicate that
+
+[17:17:04.000] <jonco>
+tcampbell: so we freeze them when we create the IonBuilder, and their lifetime is tied to that
+
+[17:17:34.000] <tcampbell>
+jonco: that seems to be the common case. I'm taking a quick look at if there are weird exceptions
+
+[17:17:43.000] <tcampbell>
+I'm not familiar with this guard
+
+[17:17:47.000] <jonco>
+tcampbell: cool, thanks
+
+[17:18:20.000] <tcampbell>
+hmm.. no, not true
+
+[17:18:21.000] <tcampbell>
+https://searchfox.org/mozilla-central/source/js/src/jit/IonCacheIRCompiler.cpp#1471
+
+[17:18:29.000] <tcampbell>
+that is a real heap typeset
+
+[17:19:07.000] <tcampbell>
+although that isn't off-thread
+
+[17:19:20.000] <jonco>
+right ok
+
+[17:19:33.000] <jonco>
+but the type set can't be changed while we're comping… right?
+
+[17:20:01.000] <jonco>
+compiling*
+
+[17:20:23.000] <nbp>
+lth: is ARM64 a tier 1 platform?
+
+[17:20:39.000] <nbp>
+lth: as Bug 1438800 must land in fx 60?
+
+[17:20:41.000] <firebot>
+https://bugzil.la/1438800 — ASSIGNED, lhansen⊙mc — MacroAssembler::splitTagForTest() returns some random scratch register, brittle API, breaks ARM64
+
+[17:20:55.000] <tcampbell>
+correct. It looks like the guardTypeSet calls that can happen off-thread use the ionbuilder copy
+
+[17:21:19.000] <jonco>
+ok great
+
+[17:21:29.000] <tcampbell>
+there is one call while building an IC (which only happens on main thread) that accesses a 'live' typeset
+
+[17:26:04.000] <tcampbell>
+uhh.. there might be a way that off-thread parse could..
+
+[17:28:31.000] <tcampbell>
+jonco: ^
+
+[17:28:53.000] <jonco>
+sounds like that would be bad
+
+[18:06:14.000] <lth>
+nbp: it's not tier1 yet 
+
+[18:06:37.000] <lth>
+nbp: i'll land things before the freeze as i have time
+
+[18:06:59.000] <lth>
+nbp: but i don't expect everything will necessarily be r+'d by then (and tests may not have been stood up yet)
+
+[18:07:12.000] <lth>
+nbp: so it's not urgent to get it in before then
+
+[18:45:48.000] <nbp>
+lth: I put them on P2 at the moment
+
+[18:47:36.000] <jorendorff>
+nbp: very dumb question: what happens if I write this BaselineCompile() builtin, and we use it to compile the currently executing script? will it somehow resume in the jitcode when the JSNative returns?
+
+[18:47:55.000] <jorendorff>
+(I ask because it actually seems like a useful thing to do, again, for testing)
+
+[18:49:41.000] <nbp>
+jorendorff: it won't resume in Baseline. but you could do it easily with  baselineCompile(); for(var i = 1; i; i--);
+
+[18:50:08.000] <jorendorff>
+nbp: OK, we'll enter the baseline jitcode from the interpreter when we hit the loop header?
+
+[18:50:13.000] <nbp>
+jorendorff: the interpreter is the one capable of doing the On-stack replacement, and to resume properly at the end of it.
+
+[18:50:20.000] <jorendorff>
+cool
+
+[18:51:11.000] <nbp>
+it might even works with something like "while(false);" -- to be verified.
+
+[18:51:31.000] <jorendorff>
+i kind of can't wait to see this working
+
+[18:52:06.000] <nbp>
+jorendorff: another option would be to do  baselineCompile(f); f();
+
+[18:52:43.000] <jorendorff>
+right, that's going to be the usual way
+
+[18:53:04.000] <jorendorff>
+the weird way would only be handy for testing osr
+
+[19:02:57.000] <tcampbell>
+evilpie: ping?
+
+[19:04:06.000] <jorendorff>
+js> print(inJit()); baselineCompile(); print(inJit()); for (var i=0; i<1; i++) {} print(inJit());
+
+[19:04:06.000] <jorendorff>
+false
+
+[19:04:06.000] <jorendorff>
+false
+
+[19:04:06.000] <jorendorff>
+true
+
+[19:05:43.000] <tcampbell>
+evilpie: putting my question on Bug 1398099 instead..
+
+[19:05:45.000] <firebot>
+https://bugzil.la/1398099 — FIXED, evilpies⊙gc — forEach iteration over sparse arrays seems to have pathological worst case
+
+[19:48:29.000] <evilpie>
+tcampbell: we definitely don't want to guard on arrays
+
+[19:48:50.000] <tcampbell>
+does guarding on the class we see make sense?
+
+[19:48:51.000] <evilpie>
+maybe we could go back to the shape guard
+
+[19:49:06.000] <tcampbell>
+guardClassAny
+
+[19:49:14.000] <evilpie>
+yeah I guess that would work
+
+[19:49:38.000] <tcampbell>
+I'm just trying to match up checks with what we actually guard
+
+[19:50:28.000] <tcampbell>
+I'm mucking with almost every IC in CacheIR.cpp
+
+[19:50:45.000] <evilpie>
+that's good work
+
+[19:50:53.000] <tcampbell>
+a handle of tiny bugs have been shaken out
+
+[19:51:18.000] <evilpie>
+I wish the definition of a native object was actually correct
+
+[19:51:26.000] <evilpie>
+plus no more lookupProperty please ..
+
+[19:52:19.000] <tcampbell>
+would be nice
+
+[19:54:10.000] <tcampbell>
+ModuleEnvironmentObject is an ugly beast
+
+[19:54:25.000] <tcampbell>
+I wonder if it could become a proxy
+
+[19:54:55.000] <evilpie>
+it might be possible the debugger env is already a proxy, I think
+
+[19:55:12.000] <tcampbell>
+yeah, unfortunately it is a little buggy
+
+[19:55:23.000] <tcampbell>
+but we should really clean up the abstraction anyways
+
+[21:12:12.000] <dannas>
+/me tries to use cmp+sbcs for setting condition flags for cmp64Set(). AFAICT, it works but I'm not sure I understand why. The sbcs takes the carry - means we can distinguish between above/below for lower 32. But how keep track of above vs eq for lower 32?
+
+
+2018-02-23
+[11:17:20.000] <bbouvier>
+jandem, ping
+
+[11:18:12.000] <bbouvier>
+unping, did pm instead
+
+[15:38:49.000] <jonco>
+sstangl: ping
+
+[15:41:34.000] <sstangl>
+jonco: pong
+
+[15:42:04.000] <jonco>
+sstangl: hey, I can't find where AssemblerBuffer skips over pools
+
+[15:42:17.000] <jonco>
+It looks like it maintains a linked list of slices and gives you a linear view of that.  I can't see anything that checks for pools or non-user-placed instructions.
+
+[15:49:00.000] <sstangl>
+jonco: Ah, you're correct. Look at IonAssemblerBufferWithConstantPool()'s finishPool() method -- it explicitly gives the guards and the data BufferOffset values.
+
+[15:52:06.000] <jonco>
+sstangl: ok cool
+
+[15:57:29.000] <jonco>
+sstangl: I'll land the patch in bug 1438827 then
+
+[15:57:31.000] <firebot>
+Bug https://bugzil.la/1438827 is not accessible
+
+[15:59:19.000] <sstangl>
+jonco: hm
+
+[16:00:07.000] <sstangl>
+so in BufferInstructionIterator::maybeSkipAutomaticInstructions(), it checks "is this a guard" and if yes, calls next()
+
+[16:00:29.000] <sstangl>
+next() advances one instruction (past the guard -- so now at the PoolHeader) and calls maybeSkipAutomaticInstructions()
+
+[16:01:13.000] <sstangl>
+But that doesn't check for the presence of a pool header, while InstructionIterator::maybeSkipAutomaticInstructions() does
+
+[16:01:53.000] <sstangl>
+so yes, that seems correct
+
+[16:03:17.000] <jonco>
+sstangl: great, cheers
+
+[19:20:22.000] <dannas>
+I get crashes in the arm simulator when I try to run sbcs instructions. I have five  lines on the form ma_sbc(rhs.low, lhs.low, dest, SetCC); in my code. If I remove them, then no crashes
+
+[19:21:13.000] <dannas>
+ma_sbc is called from other places. I tried changing from the 3-register form (which didn't have any callers) to the 2-register form. But it made no difference.
+
+[19:21:56.000] <dannas>
+/me checks his 1 year old cheatsheet on how to inspect wasm baseline compiled code
+
+[19:53:36.000] <dannas>
+Ah, the simulator does not accept sbcs https://searchfox.org/mozilla-central/source/js/src/jit/arm/Simulator-arm.cpp#3459
+
+[19:54:14.000] <dannas>
+What to do now? I need simulator support, don't I? The testsuite runs on the arm-simulator, right?
+
+[19:54:25.000] <dannas>
+/me checks the commit history for that code part.
+
+[20:53:37.000] <dannas>
+Adding support for setting condition-codes to sbc wasn't a biggy. Looks like I've finally solved arm cmp64Set().
+
+
+2018-02-26
+[16:59:51.000] <lth>
+bbouvier: do we have a wasm meeting or do we cancel on acct of the internal meeting?
+
+[17:00:23.000] <bbouvier>
+lth, good question, i'd think the former
+
+[17:01:10.000] <lth>
+/me reattaches his headset
+
+
+2018-02-27
+[08:33:11.000] <lth>
+ehoogeveen: you there?
+
+[09:16:23.000] <ddmitry>
+nbp: Hi, what is the purpose of // Mapping from bailout table ID to an offset in the snapshot buffer.     js::Vector<SnapshotOffset, 0, SystemAllocPolicy> bailouts_; It maps is the snapshot buffer?
+
+[09:30:09.000] <ehoogeveen>
+lth: pong
+
+[09:31:14.000] <lth>
+ehoogeveen: maybe you saw my remark on the testGCAllocator bug
+
+[09:31:31.000] <lth>
+ehoogeveen: i'm still a little lost about how that test is supposed to work
+
+[09:32:01.000] <lth>
+ehoogeveen: in particular the restrictions on mmap that make it work are invisible to me :)
+
+[09:32:48.000] <ehoogeveen>
+lth: basically we expect mmap to return the first contiguous 1MiB region it finds, we can't ask it for an aligned region
+
+[09:33:05.000] <lth>
+aaaah
+
+[09:33:27.000] <lth>
+ehoogeveen: so the search that is done on arm64 seems to defeat that since it passes a hint that constrains mmap
+
+[09:33:49.000] <lth>
+ehoogeveen: or maybe, it allows you to ask for an aligned region
+
+[09:33:57.000] <lth>
+(however we spin it)
+
+[09:34:13.000] <ehoogeveen>
+lth: Aah, right
+
+[09:35:08.000] <ehoogeveen>
+lth: Yeah, I hadn't considered the interaction with 48-bit pointer platforms
+
+[09:36:07.000] <lth>
+ehoogeveen: ok, mystery solved, thank you!
+
+[09:36:37.000] <ehoogeveen>
+lth: no problem, thanks for looking into it too :)
+
+[09:36:53.000] <lth>
+ehoogeveen: i'm a trifle concerned about aslr on these platforms...
+
+[09:37:09.000] <lth>
+ehoogeveen: we keep getting the same heap addresses on every run
+
+[09:38:02.000] <ehoogeveen>
+lth: I guess the way we avoid addresses with the high bit set also makes the valid addresses much more deterministic..
+
+[09:38:18.000] <lth>
+hm, also a good point
+
+[09:38:30.000] <ehoogeveen>
+lth: We could do a more random search, but the whole setup is pretty awful to begin with
+
+[09:38:40.000] <lth>
+ehoogeveen: yes :)
+
+[09:38:54.000] <lth>
+ehoogeveen: i expect some O(n^2) behavior here pretty quickly
+
+[09:40:35.000] <ehoogeveen>
+lth: I've been meaning to do something about it, like reserving a larger region of VM in advance and just committing from that (like we do with executable memory)
+
+[09:40:56.000] <lth>
+ehoogeveen: yes, that would probably be plenty good
+
+[09:42:02.000] <lth>
+ehoogeveen: i'll cc you on a couple of bugs that i will file about this, we may have to address it soonish
+
+[09:42:15.000] <lth>
+(i know you're a volunteer and all :)
+
+[09:42:18.000] <ehoogeveen>
+lth: Alright :)
+
+[09:42:57.000] <ehoogeveen>
+lth: For this particular bug, we should probably remove or conditionally disable the test that fails, it isn't very important
+
+[09:43:18.000] <lth>
+ok, ifdeffing out works for now
+
+[10:51:14.000] <nbp>
+ddmitry: a premature memory saving on x86.
+
+
+2018-02-28
+[09:12:28.000] <lth>
+jandem, nbp: are you aware of any test case that should cause UnboxedLayout::makeConstructorCode to be called
+
+[09:12:45.000] <lth>
+(i'm running a search now but it looks like a bit of a corner case)
+
+[09:13:47.000] <lth>
+jandem, nbp: the context is bug 1375074, and though i can just try to fix the code i would sure love to have a test case
+
+[09:13:49.000] <firebot>
+https://bugzil.la/1375074 — ASSIGNED, lhansen⊙mc — aarch64 baseline JIT fails to save x28 before clobbering it with sp
+
+[09:20:16.000] <jandem>
+lth: maybe try to JSON.parse a json string with many similar objects 
+
+[09:20:47.000] <lth>
+jandem: ok.  i tried to get something working with a simple program that inserts a lot of nodes into a binary tree, but no luck
+
+[09:24:39.000] <lth>
+jandem: of course, you got it on the first try :)
+
+[09:25:29.000] <jandem>
+I tried it before :)
+
+[11:09:43.000] <nbp>
+lth: yes, the recover object should (the one which does not disable it), and I would guess octane-raytrace too.
+
+[11:10:05.000] <nbp>
+lth: ^ at least that would be where I expect this function to be used.
+
+[11:43:05.000] <lth>
+nbp: ok, thanks
+
+[13:16:47.000] <nbp>
+lth: pulsebot, the bot which comments in bugzilla, does not have access to security issues. (as this would be a security issue)
+
+[13:17:02.000] <lth>
+nbp, yeah, that was commented on the bug too i think
+
+[13:17:07.000] <jonco>
+can't trust those bots
+
+[13:17:22.000] <lth>
+(not sure why it couldn't have write-only access to add messages...)
+
+[13:17:26.000] <lth>
+but oh well
+
+[14:44:18.000] <nbp>
+jandem: tcampbell: mgaudet: arai: JIT meeting in ~17 minutes
+
+[14:44:52.000] <mgaudet>
+tcampbell's on PTO this week, so he'll likely miss this 
+
+[14:46:34.000] <nbp>
+mgaudet: if he does not miss it, I will share privately a link to another meeting room!
+
+[14:47:31.000] <tcampbell>
+Won't make it
+
+[14:50:51.000] <tcampbell>
+Not much to report. Was working on shape/group guard cleanup. Will probably do some quick experiments next week on how much shape invalidation we do on speedometer+gdocs. We can see if it makes sense to remove or modify shape teleporting
+
+[14:53:50.000] <tcampbell>
+/me off
+
+[14:54:37.000] <mgaudet>
+🖐 🎤
+
+[14:59:32.000] <arai>
+so, where's the room?
+
+[15:01:30.000] <nbp>
+arai: talky
+
+[15:01:38.000] <nbp>
+arai: https://talky.io/jit-team-mtg
+
+[15:01:46.000] <arai>
+thanks
+
+[15:03:02.000] <nbp>
+jandem: ping ^?
+
+[15:26:40.000] <jandem>
+hm I went for a walk, forgot about the meeting
+
+[15:29:24.000] <nbp>
+/me is the "you are muted" guy.
+

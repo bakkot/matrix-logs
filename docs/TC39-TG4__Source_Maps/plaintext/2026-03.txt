@@ -1,0 +1,179 @@
+2026-03-01
+[19:18:05.330] <Justin Ridgewell>
+[asumu](https://matrix.to/#/@atakikawa:igalia.com) can you link to those remapping slides you did a few weeks ago? I can only find the ones from Dec.
+
+[19:19:27.744] <Nic>
+https://docs.google.com/presentation/d/1xMlkgiE-4PoFyqqJYw5XgZVmb6gMc8gSGqe7JWEC71k/edit?usp=sharing
+
+[19:20:27.484] <Justin Ridgewell>
+Ty
+
+
+2026-03-02
+[07:30:43.046] <Justin Ridgewell>
+Trying to implement the consumer side tests now. What does a `generatedPositionFor()` return when the regular mapping was a range?
+```
+const tracer = new TraceMap({
+  version: 3,
+  sources: ['input.js'],
+  sourceRoot: 'https://astexplorer.net/',
+  names: ['foo'],
+  mappings: 'AAAA', // (0, 0) -> (0, 0)
+  rangeMappings: 'B', // first mapping is range
+});
+
+const pos = generatedPositionFor(traceMap, {
+  source: 'input.js',
+  line: 2,
+  column: 2,
+});
+// ^?
+```
+
+[07:31:16.855] <Justin Ridgewell>
+Do ranges cover original source code until the next mapping position in the original file?
+
+[07:59:07.715] <Justin Ridgewell>
+The ranges could be differently sized. Eg, `AAAA,BAee` only covers 0 lines/1 column in generated code, but 15 lines/15 columns in original code.
+
+[08:47:32.707] <Justin Ridgewell>
+This is even worse:
+```
+mappings: 'AAAA,BAee'
+rangeMappings: 'B'
+```
+
+
+[08:48:52.580] <Justin Ridgewell>
+Doing `generatedPositionFor({ line: 1, column: 10 })` would return `{ line: 1, column: 10 }` offset from the range mapping, which is beyond the start of the `BAee` segement.
+
+[08:49:23.188] <Justin Ridgewell>
+We have to cap these so that only 1 column (in this case) of source code is reverse mapped.
+
+[20:40:55.649] <asumu>
+I think the semantics that makes sense is that ranges are inclusive of the start point but exclusive of the end point, which makes the ranges consistent because the original position mapped by the end point doesn't matter (and the length of the range is determined only by the generated positions).
+
+[20:43:09.114] <asumu>
+So `'AAAA,BAee'` maps just one point in the range. If it was `AAAA,CAee` it would map the `[0, 2)` columns
+
+[20:45:48.202] <asumu>
+It's arguably a little weird when the mapping spans multiple lines though, because you don't know how long any particular line is from just the source map.
+
+[20:51:24.487] <asumu>
+For this case, the range mapping doesn't have an end point so it's a bit weird. I've been thinking it might be good to make that an (optional) error case. An alternative would be to assume the range goes on until the end of the file, but I'm not sure that's intuitive.
+
+[20:53:59.712] <asumu>
+Right now the draft spec doesn't explicitly cover that case actually, so by default it does the "until end of file" behavior
+
+[21:02:36.452] <Nic>
+One of the goals was that for a ts-blank-space use case we'd be able to use a static source map that can be hard coded, so it'd be great to keep it as having an auto-close at the end of the file by default
+
+[21:17:16.949] <Justin Ridgewell>
+This was specifically about the reverse mappings. I agree with the regular `originalPositionFor()`, the range ends when the next mapping begins.
+
+[21:17:47.126] <Justin Ridgewell>
+But when going the reverse direction, how much of the generated file is covered from a ranged original mapping -> generated file
+
+[21:18:08.833] <Justin Ridgewell>
+In this case, I think we can only allow 1 column of the source file to be mapped
+
+[21:18:54.093] <asumu>
+Yeah, I think only the positions that would be reachable in the generated->original lookup should be covered in the other direction too. Is that what you mean?
+
+[21:19:02.088] <Justin Ridgewell>
+Actually, let's pretend it's 2 columns, for the sake of example
+
+[21:20:10.990] <Justin Ridgewell>
+So doing `generatedPositionFor({ line: 1, column: 0 })` would fine the reverse range mapping  exactly.
+`generatedPositionFor({ line: 1, column: 1 })` would calculate an offset from the reverse range mapping.
+`generatedPositionFor({ line: 1, column: 2 })` would find the reverse range mapping, determine that the range is ended before this source point, then return `null`
+
+[21:21:23.557] <Justin Ridgewell>
+For that last case, the GLB lookup would find the the range mapping, because it's less than the lookup point
+
+[21:21:29.477] <Justin Ridgewell>
+But we can't allow it to return
+
+[21:21:55.305] <Justin Ridgewell>
+Because returning `{ line: 1, column: 2 }` in the generated file would invalidate the existing `BAee` mapping in the generated file.
+
+[21:22:29.325] <asumu>
+Oh I see, yes I agree it should be capped in that case.
+
+[21:22:44.839] <Justin Ridgewell>
+(And that should have been `CAee`, and now `Eaee` to cover 2 columns, VLQ is hard sometimes)
+
+[21:23:52.459] <asumu>
+That particular thing isn't speced out right now in the draft because we don't have the original to generated lookup algorithm in the spec in general, but the spec machinery would probably also look up the next mapping to check that the offset is in the range.
+
+[21:36:37.375] <Justin Ridgewell>
+This is complicated, because we also need to verify line-wise
+
+[21:37:33.486] <Justin Ridgewell>
+My array per-line works out really well for some inputs, but checking other lines becomes a pain point.
+
+
+2026-03-04
+[15:46:32.560] <Simon Zünd>
+I wrote (or let AI write) a small script that outputs the scope boundaries of V8 of various ECMAScript snippets: https://crrev.com/c/7633389. Anybody interested in adapting this for Firefox and/or Safari? I'm currently working on some spec text on how generated ranges should look like for generated JavaScript and I'd be interested what engines currently think the scope boundaries are. Maybe Holger Benl  ? :)
+
+    [thread: 2 messages, see threads/2026-03-04-01.txt]
+
+
+2026-03-05
+    [1 new message in thread from 2026-03-04, see threads/2026-03-04-01.txt]
+
+[09:46:02.425] <Simon Zünd>
+I have a draft up how we could give generators some boundaries where to put start/end for generated ranges for JS: https://tc39.es/ecma426/pr/249/#sec-generated-range-record-js. Previously I did this via a record and SDO over ECMA-262 productions but I think a simple table like the PR does should be sufficient. We can discuss in the next scopes meeting :)
+
+
+2026-03-06
+[06:28:21.900] <Justin Ridgewell>
+asumu: I'm unlikely to get to your PR until after TC39
+
+[16:29:25.771] <Nic>
+Hey, I posted in https://github.com/tc39/ecma426/issues/248 a rough agenda for what I think we could do in the in-person meeting. Please comment there if you have any other suggestions (and fill the "interest survey" form linked from there!)
+
+
+2026-03-08
+[03:35:03.403] <Chris de Almeida>
+👋 please lmk who will be presenting the update at plenary next week and timebox required
+
+
+2026-03-09
+[14:17:47.033] <Nic>
+Me, 5 minutes
+
+
+2026-03-12
+[16:39:22.070] <Artem Kobzar>
+Hi folks 👋
+I'm adding a validator for the source maps generated by the Kotlin/JS compiler (just following the spec while implementing it) and found a small thing in [Section 9.1.2.4: GetOptionalListOfArrayIndexes](https://tc39.es/ecma426/#sec-GetOptionalListOfArrayIndexes).
+On operation 5.a `item ≠ +0𝔽, and item ≥ +0𝔽, then` we check both that item is not +0 and >= +0, so my questions are:
+- Is it correct? I mean, the subroutine is used for parsing `ignoreList`, and the field could contain `0` (we even have it as an example at the beginning of the[ section 9](https://tc39.es/ecma426/#sec-source-map-format))
+- If it's correct, could it be simplified to just `> +0𝔽`
+- If it's correct, in the header to the section, it's declared `returns a List of non-negative integers`, should it be in this case `returns a List of positive integers`
+
+[17:14:37.458] <Artem Kobzar>
+And follow-up question regarding the same subroutine (in the scope of the `ignoreList`). 
+- Is it true that `ignoreList` could contain `null` as a value inside the array? On operation 5.b.ii, we accept `null` as a valid value of the array
+- If it's correct, what do you think about re-naming the sub-routine in the same way as [GetOptionalListOfOptionalStrings](https://tc39.es/ecma426/#sec-GetOptionalListOfOptionalStrings) (like `GetOptionalListOfOptionalArrayIndexes`)?
+
+[17:33:43.940] <Artem Kobzar>
+The PR with the changes: https://github.com/tc39/ecma426/pull/250
+
+[18:07:51.371] <asumu>
+I think you might be right about the zero case, I was looking into the [old version](https://github.com/tc39/ecma426/blob/532ed0e43c710491cfe0917a5fd409d1216e3c87/source-map.bs#L437) of this operation in the bikeshed spec and it just appends non-negative integers. And thanks for the PRs! I'll take a look later.
+
+
+2026-03-20
+[18:01:09.928] <Chris de Almeida>
+https://github.com/tc39/how-we-work/blob/main/management.md
+
+hello source mappers!  would someone like to update this doc to add the source map spec?  (see the sections on 262 and 402 for example)
+
+
+2026-03-26
+[16:02:37.939] <Simon Zünd>
+Scopes meeting starting now!
+

@@ -1,0 +1,408 @@
+2022-11-02
+[22:22:29.025] <Kris Kowal>
+nicolo-ribaudo: I got a question from guybedford and want to confirm we’re on the same page: reflective import would advance the module to loaded but not to linked and its dependencies won’t be loaded.
+
+[22:23:24.917] <Kris Kowal>
+I can easily imagine `import(x, {reflect: true, state: 'linked'})` or some such would load transitive dependencies without initializing or executing.
+
+[22:27:03.806] <nicolo-ribaudo>
+Right, it would not load it's dependencies.
+However, I hope it will not just result in a ModuleSource but in something that contains all the info necessary to later load&link it's dependencies 
+
+[22:30:11.313] <nicolo-ribaudo>
+"would advance the module to loaded" -> Informally yes. Formally, it doesn't advance the module's state because the first state change happens when loading all its dependencies. It just makes us go from "I have nothing" to "I have a Module/ModuleSource"
+
+[22:30:56.550] <Kris Kowal>
+I assume it would not be an observable optimization if the Module Record was born with a null pointer to the structs needed to advance past the loaded state.
+
+[22:34:41.394] <Kris Kowal>
+We are in agreement about having a `Module` object and not just a `ModuleSource` but guybedford would like us to at least contemplate the alternative given that deferred `await import(reflectedModule)` doesn’t go as far as yulia’s proposing for deferred execution. I don’t think our current agreement precludes going farther and I think it’s compelling for code splitting, but it wouldn’t initialize a dependency on the stack of the first access of one of its exports.
+
+[22:36:52.569] <Kris Kowal>
+In any case, I wanted to make sure about reflection being shallow since that’s important to Guy. It’s important to me too, since it’s possible to load a module that can’t advance to linked without a custom import hook.
+
+[22:37:29.147] <nicolo-ribaudo>
+> <@kriskowal:matrix.org> We are in agreement about having a `Module` object and not just a `ModuleSource` but guybedford would like us to at least contemplate the alternative given that deferred `await import(reflectedModule)` doesn’t go as far as yulia’s proposing for deferred execution. I don’t think our current agreement precludes going farther and I think it’s compelling for code splitting, but it wouldn’t initialize a dependency on the stack of the first access of one of its exports.
+
+Yeah, we are not solving deferred execution.
+I'm almost hoping we can have `import.link(module) -> Promise` and `import.evaluateSync(module)` 😬
+
+[22:38:02.820] <nicolo-ribaudo>
+> <@kriskowal:matrix.org> In any case, I wanted to make sure about reflection being shallow since that’s important to Guy. It’s important to me too, since it’s possible to load a module that can’t advance to linked without a custom import hook.
+
+I'm 100% aligned with that. I have use cases for not loading the whole graph, and import reflection should be shallow.
+
+[22:39:09.823] <nicolo-ribaudo>
+For JS, it's exactly like `module { export * from "x" }` which doesn't load the graph until the block is imported (except that reflection loads "x", this almost-equivalent-module-block doesn't)
+
+[22:40:04.769] <Kris Kowal>
+Right, I expect module expressions to be shallow too.
+
+[22:40:22.836] <Kris Kowal>
+Same reasons. They might be sent somewhere their linkage is possible even if that’s not local.
+
+
+2022-11-03
+[03:47:01.506] <littledan>
+Yeah, being shallow is critical for the Wasm case as those module specifiers could be interpreted completely differently
+
+[22:16:33.555] <nicolo-ribaudo>
+Kris Kowal: Could you link https://tc39.es/proposal-compartments/0-module-and-module-source.html maybe in the proposal readme, or as the website of the reposory? To make it easer to find it withuot having to manually copy the filename into the url 😅
+
+[22:17:12.396] <Kris Kowal>
+README’s a good spot for that. Thanks!
+
+[22:23:43.302] <guybedford>
+very glad to hear shallow reflections can work, and I'm still hopeful we can tackle good lazy loading scenarios properly as well
+
+[22:24:22.430] <guybedford>
+Apologies as well I haven't made the modules meetings for a while, will aim to be at the next one if it is still on
+
+[22:30:23.373] <Kris Kowal>
+https://github.com/tc39/proposal-compartments/pull/86
+
+
+2022-11-04
+[14:55:02.650] <littledan>
+> <@guybedford:matrix.org> very glad to hear shallow reflections can work, and I'm still hopeful we can tackle good lazy loading scenarios properly as well
+
+Yeah, shallow reflection corresponds exactly to what we want for module expressions anyway--you shouldn't load those dependencies until you load that module
+
+[14:55:08.723] <littledan>
+> <@guybedford:matrix.org> Apologies as well I haven't made the modules meetings for a while, will aim to be at the next one if it is still on
+
+same!
+
+
+2022-11-08
+[16:35:07.948] <shu>
+i will not be to attend next meeting; this and next week conflict with some chrome events (blinkon next week, some other thing this week)
+
+[16:57:03.954] <Kris Kowal>
+We did not prepare an agenda. If guybedford is prepared to show us some WASM integration, this would probably be a fine meeting to do so.
+
+[17:00:22.364] <guybedford>
+I guess we could work through a status update of the various specs perhaps since we haven't had a sync in a while
+
+[17:01:52.141] <guybedford>
+not much to show for Wasm right now short of the basic reflection use case which we can always go through again, but was actually considering giving a more in depth Wasm components intro as a TC39 presentation possibly for the next meeting
+
+[17:02:26.754] <guybedford>
+(and sorry just fumbling for the meeting link here!)
+
+[18:06:52.371] <yulia>
+oh, we still had another half hour on the time
+
+[18:08:39.860] <nicolo-ribaudo>
+Dinner time for all of us near GMT, it's fine to end earlier :P
+
+[18:10:32.205] <nicolo-ribaudo>
+Mathieu Hofman I was wrong, `(async function f() { try { await import("data:text/javascript, throw new Error()") } catch (e) { return console.log("STACK", e.stack) } })()` doesn't leak the function name neither in Chrome nor in Firefox.
+
+The error stack contains the function name only when the error is a CSP error, but in that case it throws fresh errors every time.
+
+[19:26:15.748] <Mathieu Hofman>
+interesting that the CSP error contains more information
+
+[19:26:48.920] <Mathieu Hofman>
+We really need to move the error stack proposal forward to put them within tc39 scope
+
+[19:31:30.854] <littledan>
+My understanding from comments from shu was that adding an error stack API wouldn't cause browsers to necessarily change how they expose non-standard information. I think you'd have to persuade them to make those changes more directly.
+
+[19:31:49.397] <littledan>
+(please correct me if I misunderstood)
+
+[19:40:56.250] <Mathieu Hofman>
+The main problem is that right now it's hard to talk about stacks in the spec, and what information can and cannot be exposed through them
+
+[19:41:37.884] <Mathieu Hofman>
+We're seeing this with the ShadowRealm proposal, we're seeing it potentially with the lazy/deferred module loading.
+
+[19:42:26.643] <Mathieu Hofman>
+it may or may not be a problem for any changes we want to make to promises as well
+
+[19:42:47.462] <littledan>
+this relates a lot to the lack of a shared model for what constitutes an information leak, though
+
+[19:42:49.813] <shu>
+i haven't checked since last time this was brought up but littledan's summary still sounds accurate
+
+[19:43:13.472] <littledan>
+(and I think this is not as simple as documenting what the SES group believes is an information leak--there is a sort of ideological disagreement)
+
+[19:43:42.739] <Mathieu Hofman>
+burring out head in the sand pretending stacks don't exist is not right, as programs very much can observe them and change their execution
+
+[19:44:04.821] <shu>
+who is doing that in your opinion, tc39?
+
+[19:44:44.161] <littledan>
+yeah, so I think the project of addressing these leaks will consist more of persuading folks about these issues, more than exposing an additional stack API
+
+[19:45:18.499] <Mathieu Hofman>
+I believe we/tc39 keep forgetting that some changes may have visible impact through stack information
+
+[19:45:55.567] <Mathieu Hofman>
+because stacks are not currently defined anywhere in ecma262
+
+[19:46:25.874] <littledan>
+my point is, you're misanalyzing the causation there
+
+[19:46:54.048] <littledan>
+causality? cause?
+
+[19:46:58.209] <Mathieu Hofman>
+today on the call, noone was sure of the content of the stack property for an error contructed during evaluation of dynamically imported module 
+
+[19:48:18.061] <Mathieu Hofman>
+we all somewhat agreed that having potentially different evaluation behavior based on the dynamic import stack would be weird
+
+[19:48:19.675] <littledan>
+if we add an additional stack API, the existing ones will continue to exist, so it wouldn't really resolve that...
+
+[19:49:30.443] <Mathieu Hofman>
+I think it'd provide a place to explicitly discuss and eventually agree on what stack frames should reveal or not
+
+[19:50:39.132] <littledan>
+well, it would risk being ambiguous if we don't know whether it applies to the existing APIs. Anyway, the first thing we'll need to do in that discussion is resolve exactly that persuasion/ideological issue I mentioned.
+
+[19:52:26.479] <Mathieu Hofman>
+fair
+
+
+2022-11-09
+[20:16:44.594] <Kris Kowal>
+yulia: We discussed deferred execution with Mark Miller at the SES meeting today. The recording will finish processing shortly. https://youtu.be/YH6UmSmFlP8
+
+
+2022-11-10
+[07:50:15.922] <yulia>
+thanks kris, you represented it really well -- listening to the feedback section now
+
+[08:17:28.043] <yulia>
+I'm curious, does the re-entrancy problem discussed, or the potential of it, also exist in dynamic import? because by the time you can trigger a lazy module that operates on an already imported module, is if you are at the ancestor module that imports both. that means that C has already evaluated, and it's state is set. B is similar to an async dynamic import, but without the async tick. Why does the re-entrancy hazard come up only in the case where there is no async tick?
+
+[08:19:37.691] <yulia>
+I think I don't quite understand what the hazard is, curious to hear more
+
+[08:20:41.435] <yulia>
+as for providing a low level api, yes this is also a possibility. I think there is benefit to having syntax however, because even within firefox we had 3 separate implementations and that is just in one code base. One used common js, one used our JSM loader, and one was iirc a mix of the two
+
+[08:21:49.234] <yulia>
+I can also write mark directly about this, I just haven't had time
+
+[13:45:01.653] <Kris Kowal>
+Reentrancy can only occur when one module’s stack runs on another module’s stack. Even with dynamic import today, there is no such possibility.
+
+[13:48:35.363] <Kris Kowal>
+So the shape of a reentrancy hazard in composition with deferred (synchronous) import would necessarily involve a callback. We haven’t yet successfully formulated a case where there’s an observable behavior difference, but we’re betting that there is one. I think we’re less sure that it constitutes a hazard.
+
+[13:49:28.888] <Kris Kowal>
+And we’re looking for composition hazards, not security hazards.
+
+[15:57:33.297] <guybedford>
+Kris Kowal: calling a function in a cycle to a module that is not already executed sounds like the same issue to me?
+
+[16:00:00.731] <guybedford>
+a.js -> b.js -> a.js something like `import { bfn } from './b.js'; export function afn () {};` and `import { afn } from './a.js'; export function bfn () {}; afn('called before executed')`
+
+[16:56:54.208] <Kris Kowal>
+Similar. With a cycle, every module necessarily participates in the cycle voluntarily. The question is whether a set of modules can be correct in isolation and break when a deferred import gets introduced.
+
+[17:35:03.626] <guybedford>
+Acutally is it even the same with the cycle stuff since what one is executing is an interior function as opposed to the outer evaluation scope
+
+[17:35:19.764] <guybedford>
+I can appreciate that is a difference, thanks for explaining! I think I've got it...
+
+[17:35:51.570] <guybedford>
+that said, I think this is very much a fundamental tradeoff of the concept of sync deferred evaluation itself, as opposed to being a design concern
+
+[17:44:09.542] <Kris Kowal>
+Do you take design concern in this case to mean a point on which multiple avenues are possible that fulfill the requirements of deferred evaluation?
+
+[17:46:11.037] <Kris Kowal>
+Also, I take for granted that if there is a hazard inherent to deferred evaluation, this hazard is intrinsic to CommonJS, and nobody’s told me about a bad experience yet.
+
+[17:50:48.105] <guybedford>
+right, and specifically for a synchronous framing of the problem
+
+[17:53:56.140] <Kris Kowal>
+It afflicts async CommonJS too, to the extent CommonJS can be async.
+
+[17:54:05.913] <Kris Kowal>
+That is to say, bundling.
+
+[18:04:20.118] <guybedford>
+so you'd include async stacks as reentrant too in this scenario?
+
+[18:04:40.014] <Kris Kowal>
+Definitely not.
+
+[18:42:16.041] <yulia>
+> <@kriskowal:matrix.org> So the shape of a reentrancy hazard in composition with deferred (synchronous) import would necessarily involve a callback. We haven’t yet successfully formulated a case where there’s an observable behavior difference, but we’re betting that there is one. I think we’re less sure that it constitutes a hazard.
+
+why would this exist only in the synchronous case?
+
+[18:44:28.742] <yulia>
+i was looking at the examples, and I am wondering if you replace the deferred import acces with `import(...).then(x => x.callMe())` 
+
+[18:44:54.852] <yulia>
+(im making dinner, will probably only respond tomorrow)
+
+[18:59:40.234] <Kris Kowal>
+That’s definitely not a hazard, since the module initialization of (presumably) x.js has run to completion by the time x’s namespace is seen in a new event. For there to be a reentrance hazard, there must be a program lower on the synchronous stack that can be rendered incorrect by interleaving the initialization of another module in a stacked callframe.
+
+[19:02:09.091] <Kris Kowal>
+However, as far as hypothetical interleaving hazards are concerned, `const x = import('x.js', { sync: true })` would be equally worrying to deferred execution.
+
+[19:03:41.352] <Kris Kowal>
+For values of worry between “eventually proven to not be worth worrying about” to “sometimes but rarely breaks working programs”
+
+
+2022-11-11
+[09:42:14.875] <yulia>
+when you say "since the module initialization of (presumably) x.js has run to completion by the time x’s namespace is seen in a new event." -- do you mean module evaluation? because initialization has run in the deferred case, not in the dynamic import case. Evaluation for both happens at the same point in time. 
+
+[09:43:19.739] <yulia>
+i am understanding initialization as it was before we renamed it link
+
+
+2022-11-15
+[18:07:32.556] <Kris Kowal>
+I do not think my understanding of the meaning of “initialization” matches in that case, but this is an area I haven’t read 262 closely enough to speak with confidence. I interpret “link” to mean “establish connections between the module lexical scopes of a module graph such that corresponding imported and exported values refer to the same memory”. I interpret “initialize” to mean “assign initial values into the module lexical scope for hoisted imports and exports like function declarations”. I interpret “evaluate” to be the subsequent execution of the module, which is synchronous up to the first await. I’m foggy on top-level-await behavior beyond that.
+
+[18:08:24.324] <Kris Kowal>
+Please correct me where my terms don’t match the shared vernacular as writ.
+
+[18:14:44.669] <nicolo-ribaudo>
+The spec matches your wording, except that the Initialize AO is called by the Link AO for each module (so they are interleaved processes)
+
+[18:23:09.251] <Kris Kowal>
+That’s good to know.
+
+[18:25:17.073] <Kris Kowal>
+> <@yulia:mozilla.org> when you say "since the module initialization of (presumably) x.js has run to completion by the time x’s namespace is seen in a new event." -- do you mean module evaluation? because initialization has run in the deferred case, not in the dynamic import case. Evaluation for both happens at the same point in time.
+
+And I think that yulia is correct that I meant evaluation, not link/init, but I’m again foggy on the ramifications of top-level-await in relation to the time that the promise returned by a dynamic import settles.
+
+
+2022-11-16
+[17:44:26.586] <Kris Kowal>
+nicolo-ribaudo I’m putting together a PR to add my module harmony graph presentation to the agenda, as well as Caridy’s Module and ModuleSource constructors for stage 2 presentation. https://github.com/tc39/agendas/pull/1259
+
+
+2022-11-21
+[02:13:25.632] <Jack Works>
+write a webpack plugin to support `import(spec, { reflect: true })`, it returns a VirtualModuleSource (since there is no native ModuleSource available
+
+[02:14:31.599] <Jack Works>
+but with slightly different semantics, it will call esbuild to bundle all transitive dependencies of `./danger.js`, which is different than our proposal proposed.
+
+[02:25:25.916] <Jack Works>
+I think we need to consider this case in the module reflection proposal:
+
+[02:26:55.082] <Jack Works>
+when using a library, it might contains many dependencies, but if we're reflecting them one-by-one and use importHook to provide all those files, it will be annoying to adopt, also with worse performance
+
+[02:28:40.910] <Jack Works>
+e.g. lodash-es has 1000+ esm files, it is unrealistic to import them all as Reflected Module and provide them in `importHook`, because you need to enumerate all files under that package.
+
+[02:29:40.072] <Jack Works>
+maybe we can change how import reflection works to make this case more convenient (and easier to be implemented in a bundler)
+
+[02:39:29.179] <Jack Works>
+proposed change:
+
+the import reflection "bundles"/"includes" all transitive dependencies by default, but takes an exclude list for Virtualization.
+
+e.g. 
+
+> danger/index.js
+
+```js
+import * as fs from 'node:fs'
+import { get } from 'lodash-es'
+import { helper } from './utils.js'
+```
+
+When we reflect this module, `await import('danger/index.js', { reflect: true })`, and feed it to a `Module` constructor, it will call `importHook` to acquire `node:fs`, `lodash-es` and `./utils.js`
+
+This is not coinvent if we have many dependencies to virtualize
+
+[02:42:03.989] <Jack Works>
+Proposed behavior:
+
+it will fetch `lodash-es` and `utils.js` in it's Module cache except `node:fs` (because it is a privilege/native module with no (?) source code)
+
+now it will only call `importHook` for `node:fs` to fetch I/O ability
+
+[02:47:08.323] <Jack Works>
+with a new option to "exclude" some module from the module tree
+
+[02:48:29.345] <Jack Works>
+e.g. `await import('./lib.js', { reflect: true, excludes: ["react"] })`. This allows something like "peer dependency"
+
+[02:48:57.908] <Jack Works>
+The problem of this new proposed way is we need to introduce `referrer` back again
+
+
+2022-11-22
+[15:16:46.178] <nicolo-ribaudo>
+Hey the agenda for today is empty, but if you want I can talk about Module declarations. I have an alternative version of the slides I'll present in plenary but more tailored to this group.
+
+[15:17:23.549] <nicolo-ribaudo>
+However, I would only be able to present starting from ~30 mins after the beginning of the meeting
+
+[16:47:37.301] <Kris Kowal>
+I will not be present. 
+
+[17:04:06.338] <Luca Casonato>
+It seems that no-one is there?
+
+[17:05:30.355] <guybedford>
+also waiting to join here
+
+[17:05:54.084] <guybedford>
+do we need to setup a new link? or do we have someone with access?
+
+[17:05:54.903] <nicolo-ribaudo>
+I can join in 5 minutes if there is a quorum 
+
+[17:10:07.510] <guybedford>
+since I wasn't getting access, heres another link we can use if it helps - https://meet.google.com/mgj-pcun-rkx
+
+[17:15:19.764] <nicolo-ribaudo>
+Nice firefox crashed
+
+[18:36:57.185] <nicolo-ribaudo>
+The slides I showed today: https://docs.google.com/presentation/d/1YBIdCxo9u2niMS5aPrCjYMFBoy\_El0qejij5kmwcoqY/edit
+
+They are the same as what I added to the agenda for the TC39 meeting, except for the "How do they interact with other proposals?" section which I will skip to save time (but it's probably the most interesting one for this group).
+
+
+2022-11-23
+[15:38:11.582] <yulia>
+I wasn't able to make it yesterday -- do you folks still want me to present on the layered proposal thing? i have something half way there and can finish it today
+
+[15:38:26.747] <yulia>
+also will the notes be posted from yeterday?
+
+[17:55:24.329] <guybedford>
+not many were present yesterday, so we just went through the slides and discussed various details of the declarations proposal
+
+
+2022-11-29
+[02:04:18.371] <Kris Kowal>
+I’ve got slides for +7hr https://drive.google.com/file/d/19Kxk7ohUgqBNlHpH63s91Fak0F1uSraA/view
+
+[02:11:19.146] <Kris Kowal>
+Intended to be 20 minutes of appetizer for this week’s bevy of module proposals.
+
+[09:35:51.796] <Kris Kowal>
+In case of emergency, use Google Slides https://docs.google.com/presentation/d/1EcfdospqfvDvE_7Qb2wbxNiJ4_3pM6RNNrQ7h6ghB3o/
+
+[14:32:05.146] <chair | yulia>
+ok, i should have made the slides for tiered proposals...
+

@@ -1,0 +1,531 @@
+2025-01-01
+[09:03:40.823] <Aapo Alasuutari>
+Now here's a spec question: Can GetBindingValue of Module Environment Record call user code?
+
+Inside the GetBindingValue AO when an indirect binding is accessed, the website thinks that the GetBindingValue call to get the value can call UC but the [[Get]] method of Module Namespace Exotic Objects does not think GetBindingValue can call UC.
+
+[15:35:34.480] <bakkot>
+I don't believe so; that's probably a bug from when we were doing manual annotations
+
+[15:37:29.196] <bakkot>
+GetBindingValue does sometimes invoke user code (because it can trigger getters) but in this case it's actually always invoking another module environment's GetBindingValue
+
+[18:08:31.109] <Aapo Alasuutari>
+> <@bakkot:matrix.org> I don't believe so; that's probably a bug from when we were doing manual annotations
+
+So in effect, neither should have UC on them. Can I open a PR somewhere to fix that?
+
+[18:14:32.775] <Aapo Alasuutari>
+Unrelated question: I'm kind of wondering about OrdinarySetWithOwnDescriptor's AO step 2.e.i: We've just called GetOwnProperty on Receiver for property P, and if we get undefined from that then we assert that Receiver does not have a property P: What is this for specifically? 
+
+
+2025-01-02
+[04:59:46.073] <bakkot>
+sure, you just need to remove the `<emu-meta effects="user-code">` in the GetBindingValue definition for module environment records. note that sending any PR, even trivial ones, currently requires signing https://tc39.es/agreements/contributor/
+
+[05:00:20.724] <bakkot>
+the repo is https://github.com/tc39/ecma262
+
+[05:02:07.007] <bakkot>
+I don't understand the question, sorry. what do you mean by "what is this for"? It's for... informing the reader that getting `undefined` here implies that Receiver does not currently have a property P.
+
+[05:02:51.249] <bakkot>
+all asserts are for informing the reader of something which it is helpful to know and is not necessarily obvious from the immediate context
+
+[21:22:51.637] <Francisco Tolmasky>
+Is there a term for "non-callable objects" (in other words, objects that *don't* have anything in the [[Call]] slot, and thus return "object" from typeof)? I don't see anything in the ECMAScript spec that gives such objects a definitive name (such as "plain object" or "non-callable object" etc)
+
+[21:24:24.413] <Francisco Tolmasky>
+I see "ordinary object", "exotic object", "standard object", and "built-in object", all of which could be callable or non-callable
+
+[21:30:20.887] <jmdyck>
+I'm pretty sure there isn't such a term. You might say "an object that isn't a function [object]", but I don't think the spec even does that.
+
+[21:34:14.509] <Francisco Tolmasky>
+unfortunate
+
+
+2025-01-03
+[05:53:47.612] <ljharb>
+“Non-callable object” seems pretty straightforward tho
+
+[05:54:33.841] <Eli Grey>
+is it possible to decorate the call slot of document.all?
+
+[11:34:28.180] <jmdyck>
+What do you mean by "decorate a slot"? The ES spec doesn't use the term "decorate". The HTML spec does, but only when talking about Web IDL interfaces, not objects.
+
+[20:03:20.919] <Michael Ficarra>
+I think the question might have been "can I use an HTMLDDA Object as the target of a Proxy whose handler implements `apply`?" and the answer to that is yes, you can
+
+[20:44:13.772] <bakkot>
+technically you can but morally you should not
+
+[21:26:06.417] <snek>
+when has that stopped us before 
+
+
+2025-01-04
+[01:40:54.502] <Francisco Tolmasky>
+Is there anywhere the spells out the choice of when to use the term "instantiate" vs. "construct" vs. "create" vs. "make". From what I can tell they follow that "call order", with make being the lowest level "allocate", but its not clear to me when a construct should be an instantiate
+
+[01:45:00.083] <jmdyck>
+You mean in operation names?
+
+[01:46:42.247] <Francisco Tolmasky>
+Right
+
+[01:47:56.095] <jmdyck>
+I don't think so.
+
+[01:48:09.381] <Francisco Tolmasky>
+InstantiateOrdinaryFunction calls CreateOrdinaryFunction for example
+
+[01:48:31.886] <Francisco Tolmasky>
+errr OrdinaryFunctionCreate*
+
+[01:49:20.454] <Francisco Tolmasky>
+(There's also that weird Verb prefix/suffix tension, the Construct and Create like to be suffixes, Make and Instantiate like to be prefixes)
+
+[01:56:29.996] <jmdyck>
+InstantiateFoo tends to operate on Parse Nodes (it's usually an SDO), whereas CreateFoo (or FooCreate) is usually building a specific kind of object.
+
+[01:57:25.260] <jmdyck>
+Which is why you're likely to see `Instantiate` call `Create` but not vice versa.
+
+[02:01:16.209] <jmdyck>
+`Construct` in an op name is normally closely associated with `[[Construct]]` semantics.
+
+[02:04:17.093] <jmdyck>
+`Make` is kind of a wild card.
+
+[02:10:42.215] <Francisco Tolmasky>
+gotcha
+
+
+2025-01-11
+[15:03:24.787] <Aapo Alasuutari>
+> <@bakkot:matrix.org> I don't understand the question, sorry. what do you mean by "what is this for"? It's for... informing the reader that getting `undefined` here implies that Receiver does not currently have a property P.
+
+The question was because, to me, "get own property returned empty" means that such a property does not exist on the object. Hence asserting it right after seemed redundant, and made me think that maybe there's a deeper meaning here.
+
+From an implementation standpoint, we've been adding asserts into our engine code as either debug or runtime checks for now, to make sure we're correct. engine262 doesn't write the assert in this case at all (maybe it never does?), and a few other engines likewise skip the assert. Others do check that the property storage indeed does not have this property.
+
+For our engine such a check is mildly problematic, as how a given property might be stored depends on the object type and even on its usage. That logic is of course all encoded in the internal methods. So I wondered if skipping this check was ... I don't know, the spec somehow asserting a need to know about object property stores or how they work or something.
+
+[15:11:21.396] <nicolo-ribaudo>
+Well the assertion is not observable (otherwise the spec would be wrong), so you can do whatever you want regardless of what assertions are there.
+
+[15:24:12.931] <bakkot>
+> to me, "get own property returned empty" means that such a property does not exist on the object
+
+This is a thing you know only after becoming familiar with the language and the specification. There's no intrinsic reason this would have to be true of an arbitrary operation called [[GetOwnProperty]]; rather, it's something which we arrange to be true, and the point of the assert is to point it out to the reader who may not be already be familiar with the language and specification.
+
+[15:40:09.658] <Aapo Alasuutari>
+Makes sense, thank you <3
+
+
+2025-01-23
+[01:54:19.603] <Sacha Greif>
+I'm not sure if this is of interest to this group, but our next survey will focus on AI tools for web developement. Currently in the preview/feedback phase if you want to make some suggestions: https://github.com/Devographics/surveys/issues/278
+
+[04:43:49.383] <Meghan Denny>
+make sure to have "do not use" options
+
+[05:55:13.319] <ljharb>
+also "use but never want on by default"
+
+[21:46:01.665] <ljharb>
+does anyone know of an available-by-default way to trigger a GC - any GC whatsoever as long as I can first make a weakref to it - so i can test `.deref` behavior?
+
+if i make my tests spin for like 10-20 seconds, then i can make it happen, but obviously i'd rather not do that
+
+[21:56:47.788] <Ashley Claymore>
+I've seen test262 harnesses create lots of array buffers to try and trigger memory pressure 
+
+[22:03:37.743] <shu>
+ah but there's no guarantee that a GC will clear a weakref
+
+[22:03:48.449] <shu>
+there is no ironclad way really
+
+[22:04:24.380] <shu>
+also you want to trigger a GC async
+
+[22:04:42.325] <shu>
+because on-stack roots with a JS stack can retain things in ways that are completely nonobvious at the JS source level
+
+[22:07:05.002] <Ashley Claymore>
+`window.reload()`should work 
+
+[22:08:33.006] <Chris de Almeida>
+ljharb: in what env?
+
+[22:09:04.197] <ljharb>
+ideally in node and the 3 browsers, at least :-)
+
+[22:09:13.064] <ljharb>
+async is totally fine, just ideally it doesn't sleep my tests so much
+
+[22:09:41.677] <shu>
+this is also what i see in exploit chains that depend on a GC
+
+[22:09:43.992] <ljharb>
+the way i do it now is:
+```
+			var holder = { x: {} };
+			var ref = new WeakRef(holder.x);
+			delete holder.x;
+			holder = null;
+			setTimeout(function () {
+				// assertion on ref.deref()
+			}, 20e3);
+```
+
+[22:09:56.752] <Chris de Almeida>
+no finalizationregistry?
+
+[22:10:02.190] <Chris de Almeida>
+node has:  
+
+https://nodejs.org/docs/v22.13.1/api/cli.html#--expose-gc
+
+[22:10:04.389] <Ashley Claymore>
+> <@shuyuguo:matrix.org> this is also what i see in exploit chains that depend on a GC
+
+I promise it wasn't me 
+
+[22:10:28.936] <ljharb>
+a finalization registry would be more efficient and reliable than a settimeout, true, but my tests would still have to pause until it was collected. node's expose-gc won't work because i don't want to have to use flags, and that won't work in browsers anyways
+
+[22:10:32.550] <shu>
+i don't hate on exploit writers, they're better than me
+
+[22:11:03.767] <Ashley Claymore>
+rising tide
+
+[22:11:03.908] <shu>
+ljharb: a portable way basically doesn't exist
+
+[22:11:11.302] <shu>
+like, by design, it doesn't exist
+
+[22:11:18.107] <Chris de Almeida>
+looks like you've gotta fork every browser, friend
+
+[22:11:21.130] <ljharb>
+right
+
+[22:11:44.792] <ljharb>
+it's fine if i have to do a different way for each engine :-p i just hoped there'd be some way to make it pretty likely it happens
+
+[22:12:25.994] <Chris de Almeida>
+what sorcery are you doing this for anyway?
+
+[22:12:28.323] <shu>
+i think allocating a lot of big-ish ArrayBuffers (but not so big that a single allocation will throw a RangeError) is a good high-likelihood way
+
+[22:13:12.023] <Ashley Claymore>
+https://chromedevtools.github.io/devtools-protocol/tot/HeapProfiler/#method-collectGarbage if the test runner has access 
+
+[22:13:42.338] <shu>
+any sustained allocation, really
+
+[22:14:15.878] <shu>
+```
+    for (let i = 0; i < 10000; i++) {
+      let s = new String("AAAA" + Math.random());
+    }
+```
+
+[22:14:21.010] <shu>
+i've seen that in some fuzz tests
+
+[22:17:17.025] <shu>
+your sleep test i think is depending on "idle gc", which engines try to schedule a GC task when nothing else seems to be happening
+
+[22:19:32.703] <ljharb>
+that was indeed the intent, i hadn't thought about memory pressure
+
+
+2025-01-24
+[00:48:45.463] <Richard Gibson>
+ljharb: I have a not-yet-committed version of what you're looking for; the ultimate fallback really is memory allocations. Simplified version:
+
+```js
+const enqueueTask = callback => {
+  const id = setTimeout(callback);
+  return () => clearTimeout(id);
+};
+const gcWatches = new FinalizationRegistry(([callback, data]) => void callback(data));
+const whenCollected = (target, data = undefined) =>
+  new Promise(resolve => gcWatches.register(target, [resolve, data]));
+const watchGC = (target, data = undefined) => {
+  const collected = whenCollected(target, data);
+  let retained = true;
+  collected.then(() => { retained = false; });
+  // Return a new promise that waits for GC plus a turn (in case the GC promise
+  // of the new sentinel object fulfills before that of the target) and then
+  // fulfills with the then-current retention status of the target.
+  const isRetained = () => whenCollected({}).then().then(() => retained);
+  return { collected, isRetained };
+};
+const forceCollectionP = (async () => {
+  let garbageScale = 2 ** 16;
+  const tryTriggerGC = () => void new Uint8Array(garbageScale);
+  const forceGC = async (patience = 1000) => {
+    const sentinelCollectedP = whenCollected({});
+
+    // Wait a turn to clear the stack, then add pressure in a sequence of prompt jobs.
+    await null;
+    let reject;
+    const pressureP = new Promise((...resolvers) => { reject = resolvers[1]; });
+    void pressureP.catch(() => {});
+    let jobCount = 0;
+    let abortNextJob = () => {};
+    const abort = () => {
+      abortNextJob();
+      reject();
+      patience = 0;
+    };
+    (function startNextJob() {
+      if (!(jobCount < patience)) return reject(Error(`failed to GC after ${jobCount} attempts`));
+      tryTriggerGC();
+      jobCount++;
+      abortNextJob = enqueueTask(startNextJob);
+    })();
+    await Promise.race([sentinelCollectedP, pressureP]);
+    abort();
+
+    // Try to tune garbageScale for forcing GC in one job.
+    if (jobCount > 1 && garbageScale > 0 && garbageScale < 2 ** 28) garbageScale *= 2;
+
+    return { jobCount };
+  };
+
+  // Run sanity checks before releasing the function.
+  await forceGC();
+  const weakmap = new WeakMap();
+  let { fastKeyWatch, slowKeyWatch, slowKey } = (() => {
+    const fastKey = {};
+    const slowKey = {};
+    weakmap.set(fastKey, 'fast-gc sanity check');
+    weakmap.set(slowKey, 'slow-gc sanity check');
+    const fastKeyWatch = watchGC(fastKey);
+    const slowKeyWatch = watchGC(slowKey);
+    return { fastKeyWatch, slowKeyWatch, slowKey };
+  })();
+  const fastKeyRetainedP = fastKeyWatch.isRetained();
+  const slowKeyRetainedP = slowKeyWatch.isRetained();
+  await forceGC();
+  if (await fastKeyRetainedP) throw Error('fast-gc key was not collected!');
+  if (!(await slowKeyRetainedP)) throw Error('slow-gc key was collected early!');
+  const slowKeyStillRetainedP = slowKeyWatch.isRetained();
+  slowKey = null;
+  await forceGC();
+  if (await slowKeyStillRetainedP) throw Error('slow-gc key was not collected!');
+
+  return forceGC;
+})();
+
+const forceGC = await forceCollectionP;
+```
+
+[03:05:58.770] <Domenic>
+Bikeshedding help requested for an error type that includes properties with how much X is available, versus how much X you requested: https://github.com/whatwg/webidl/issues/1463
+
+[20:29:53.492] <Matthew Dean>
+Hi all!
+
+[20:30:00.541] <Matthew Dean>
+How would one submit a proposal to TC39?
+
+[20:30:52.349] <Michael Ficarra>
+https://github.com/tc39/ecma262/blob/main/CONTRIBUTING.md
+
+[20:32:13.839] <Matthew Dean>
+🤔 I've been going through that, and I see that proposals are separate repos... but... you can't make a PR to submit a whole repo, can you? 
+
+[20:32:30.189] <Matthew Dean>
+It's related to: https://github.com/matthew-dean/proposal-hash-comments
+
+[20:32:48.158] <Michael Ficarra>
+yes, proposals are self-contained repos
+
+[20:32:55.487] <Michael Ficarra>
+they don't become PRs until much later in the process
+
+[20:33:07.479] <Matthew Dean>
+How would I move this under tc39 though?
+
+[20:34:08.439] <Michael Ficarra>
+from the CONTRIBUTING.md document,
+
+> If you have a new proposal you want to get into the language, you first need a TC39 "champion": a member of the committee who will make the case for the proposal at in-person TC39 meetings and help it move through the process. If you are a TC39 member, you can be a champion; otherwise, find a TC39 member to work with for this (e.g., through the TC39 discussion group or the Matrix chat room). Proposals may have multiple champions (a "champion group").
+
+[20:34:33.246] <Matthew Dean>
+ah ok
+
+[20:34:43.538] <Matthew Dean>
+So I have to find my champion a la Game of Thrones-style?
+
+[20:35:02.904] <Michael Ficarra>
+so you'll need to convince at least one delegate that it's worthwhile, and once it has been presented, it will be moved within the TC39 org
+
+[20:35:09.676] <Matthew Dean>
+got it
+
+[20:35:25.903] <Michael Ficarra>
+not familiar with the GoT process, but you can find champions both on here or on Discourse
+
+[20:36:18.453] <Michael Ficarra>
+Discourse is probably better since it's less synchronous and less ephemeral
+
+[20:36:22.113] <Matthew Dean>
+The Game of Thrones was a dumb joke reference to an episode
+
+[20:38:57.792] <Matthew Dean>
+But anyway, thanks for the help!
+
+[20:43:42.545] <Michael Ficarra>
+no problem
+
+
+2025-01-27
+[17:06:30.949] <Chris de Almeida>
+once you have a proposal repo and you want visibility, I'd encourage you to share it in both places 
+
+[17:08:10.063] <Chris de Almeida>
+Matthew Dean: ☝️
+
+
+2025-01-28
+[17:04:14.890] <bakkot>
+what are the odds we could get away with changing `String.prototype.indexOf` so that if you pass a regex it will actually use it instead of coercing to a string
+
+[17:04:28.302] <bakkot>
+my feeling is unfortunately low
+
+[17:04:44.148] <bakkot>
+(I'm thinking something like, if the argument is not primitive then look up `Symbol.exec` and use that instead of doing `.toString`)
+
+[17:05:09.580] <bakkot>
+presumably someone is somehow relying on like `'foo/bar/baz'.indexOf(/bar/)` returning 3
+
+[17:06:42.623] <Mathieu Hofman>
+> <@bakkot:matrix.org> presumably someone is somehow relying on like `'foo/bar/baz'.indexOf(/bar/)` returning 3
+
+Sounds like something that browsers can easily add a use counter for if you can convince them
+
+[17:07:16.555] <bakkot>
+browsers could add a use counter for regexp arguments but it's hard to automatically tell if someone is relying on it working (or not working)
+
+[17:19:30.374] <Michael Ficarra>
+well if they're not used at all, you don't have to worry about that
+
+[17:19:54.907] <Michael Ficarra>
+unfortunately, I highly doubt that nobody is doing it
+
+[19:00:19.803] <shu>
+my feeling is also the odds are not good
+
+[19:12:38.294] <ljharb>
+if you need a regex with a string, isn't that already `String.prototype.search`?
+
+[19:26:51.379] <bakkot>
+well, I want the offset argument instead of mutating the regex
+
+[19:27:00.750] <bakkot>
+but yeah I guess
+
+[19:27:43.812] <bakkot>
+much more likely we could get away with adding a second argument there
+
+[19:27:56.803] <bakkot>
+I did forget that `String.prototype.search` exists
+
+[19:28:37.598] <bakkot>
+oh actually `search` doens't even respect `lastIndex` so yeah it's not suitable at all currently
+
+[19:28:46.500] <bakkot>
+but it could be made to take the second parameter
+
+[19:29:02.924] <bakkot>
+... possibly, anyway
+
+[21:31:05.120] <ljharb>
+yeah it is weird that it ignores lastIndex
+
+[21:57:12.168] <bakkot>
+doesn't just ignore but actively mangles such that it throws if you try to pass a RegExp with a frozen nonzero lastIndex
+
+[21:57:14.702] <bakkot>
+what a dumb language
+
+
+2025-01-29
+[01:46:05.003] <Domenic>
+Honestly my instinct is that people passing regexps to indexof is nonzero but maybe low enough to be OK.
+
+On the other hand the benefits (vs. an overload or whatever) are maybe low enough that any nonzero usage would be enough to stop the proposal.
+
+[01:59:30.570] <ljharb>
+it'd certainly be web compatible to, when lastIndex isn't 0 and setting it fails, just *respect* the lastIndex that's there - but basically nobody freezes regexes anyways
+
+[20:20:45.156] <keithamus>
+Not exhaustive but https://github.com/search?q=%28language%3Ajavascript+OR+language%3Atypescript%29+%2FindexOf%5C%28%5C%2F%2F&type=code could provide some insight into code that does this.
+
+[21:11:34.155] <ljharb>
+lots of those seem like tsdoc comments at least
+
+
+2025-01-30
+[21:47:00.763] <Francisco Tolmasky>
+Do we have terminology for a template string with no substitutions? I see the syntax rule called NoSubstitutionTemplate, but that seems kind of incidental (and kind of awkward to use in documentation, but totally fine for a descriptive syntax name). 
+
+[21:49:48.492] <Francisco Tolmasky>
+Something like "static template string", but want to make sure there isn't established names already. The spec itself doesn't really ever describe template strings at a high level (the way it, for example, primitive values), so the "high level feature" is sort of emergent from the evaluation rules. As such, there really aren't many places that talk about "template strings" in like paragraph form to look for examples.
+
+[22:06:13.325] <jmdyck>
+incidental how?
+
+[22:09:07.287] <jmdyck>
+Seems like exactly the terminology you're looking for. You could "prosify" it as 'no-substitution template'.
+
+[23:28:41.979] <ljharb>
+there isn't a name that i'm aware of. i also don't say "template" by itself because i think that's a misnomer, i say "template literals" or something (i wish they'd been named "interpolation literals")
+
+
+2025-01-31
+[01:19:50.988] <Francisco Tolmasky>
+RE:incidental, I just meant that the syntax production names seem primarily in service of the hypothetical target EBNF-like target description, in other words, implementation details. Rather than say, something meant to be treated as a "public facing" AST-like node name.  As a quick example, "TemplateSpan" doesn't seem to represent any true conceptual idea, but simply a "temp variable" that needs to be named so that it can referenced and hold on to "middles and tails but not head" -- the idea of a "template span" isn't discussed in any meaningful way, and I wouldn't from this document say that this is some terminology I "trust" or anything. In large part, I don't thin the syntax production names make any sort of "backwards compatibility" guarantee, and have changed in the past (Formals became FormalParametersList, etc.) As such, since NoSubstitutionTemplate like TemplateSpan only shows up in that context, I simply wanted to check if it was something that perhaps is a term that gets used when discussin/documenting/etc. and thus I would make a point of trying to be consistent with that terminology in the stuff I write vs. if there not really any strong standard I may consider something else if I feel that it might make more sense to the audience
+
+[01:21:35.338] <Michael Ficarra>
+there's not really a strong convention and you should use whatever term you think communicates best to your target audience
+
+[04:16:23.833] <ljharb>
+(also i don't think no-substitution backticks are common - most styleguides/eslint configs ban them and force you to either interpolate, or use single or double quotes)
+
+[04:23:04.527] <bakkot>
+templates with no interpolations are very common in places which deal with multiline strings
+
+[04:24:46.021] <bakkot>
+I don't think eslint has a rule which forces you to use single quotes for strings with linebreaks in (other than no-restricted-syntax I guess)
+
+[05:28:16.819] <ljharb>
+true, line breaks would be the exception
+
+[05:31:43.238] <ljharb>
+hmm, true - i see a combo of `prefer-template` and `no-template-curly-in-string`, and the `allowTemplateLiterals` option of `quotes`, i think, that might do it?
+
+[16:23:55.665] <Aapo Alasuutari>
+> <@ljharb:matrix.org> it'd certainly be web compatible to, when lastIndex isn't 0 and setting it fails, just *respect* the lastIndex that's there - but basically nobody freezes regexes anyways
+
+Minor pet-peeve of mine that you can even set lastIndex to whatever you want and not just an integer. It is truly a silly language.
+
+[16:24:55.144] <ljharb>
+i mean it’s a data property, not sure that’s where I’d draw the silly line personally
+
+[22:36:37.493] <Meghan Denny>
+i also use no-substitution backtick strings when i know it will contain both ' and " since then i don't have to escape them
+

@@ -1,0 +1,5128 @@
+2015-01-02
+[22:52:09.000] <jandem>
+sunfish: it's sad bzhiq does not take the number of bits as immediate, or it'd be ideal for our Value unboxing on x64 :(
+
+
+2015-01-05
+[09:02:02.000] <lth>
+waldo: got it
+
+[14:59:44.000] <bbouvier>
+if i have an object that has MIRType_Object and passes it in as the first operand of MTruncateToInt32, it will fail unconditionnally, right?
+
+[14:59:52.000] <bbouvier>
+i don't see any place in IonAnalysis where this case can be avoided
+
+[15:02:27.000] <bbouvier>
+owait, actually an object would get boxed and then MTruncateToInt32 knows how to handle values
+
+[15:05:01.000] <h4writer>
+bbouvier, yeah it will get boxed and bail in LValueToInt32, since object isn't supported there
+
+[16:11:02.000] <bbouvier>
+i see there's a compiler constraint which freezes some flags on a typeobject
+
+[16:11:39.000] <bbouvier>
+and for instance, this is used for triggering a recompilation if the given type object is allocated in the default heap, and we decide to pre-tenure it
+
+[16:12:14.000] <bbouvier>
+does it mean that, given such a compiler constraint, for a single compiled function, we allocate all objects of the same type object in the same gc heap?
+
+[16:12:56.000] <bbouvier>
+(e.g. if i have a function f() { return {x:4} }; and f gets ion-compiled a first time, all allocated objects will go to the same heap?)
+
+[17:21:56.000] <terrence>
+bbouvier: yes, this is an optimization for splay
+
+[17:22:24.000] <terrence>
+bbouvier: the problem there is that we want to stop using the nursery for those long lived objects as soon as possible and we want to bake in the specific allocation path
+
+[17:22:45.000] <terrence>
+bbouvier: so we need to recompile when we discover an object type is long lived
+
+[17:26:34.000] <bbouvier>
+terrence: this makes sense even for real-world programs, not only benchmarks, right?
+
+[17:26:56.000] <terrence>
+bbouvier: yes
+
+[17:27:34.000] <terrence>
+bbouvier: before we fixed the store buffer we observied it kick in on a number of real workloads
+
+[17:31:14.000] <bbouvier>
+ha, nice
+
+
+2015-01-06
+[11:00:00.000] <nbp>
+Anybody interested in mentoring a good first bug:  Bug 1118158 ?
+
+[11:00:53.000] <bbouvier>
+nbp: there's already a patch and a reviewer, so...
+
+[11:01:03.000] <nbp>
+oh, I did not noticed :/
+
+[12:59:29.000] <bbouvier>
+sunfish: ping -- are you aware of any x86-only (not x64) instructions that would help for loadX/loadXY/loadXYZ for int32x4?
+
+[13:06:08.000] <h4writer>
+jandem, ping
+
+[15:31:41.000] <sunfish>
+bbouvier: pong: no, I'm not aware of any x86-only (not x64) instructions which operate on xmm registers
+
+[15:46:00.000] <bbouvier>
+was my question too general?
+
+[15:46:45.000] <bbouvier>
+so, for loadX, there is movss (float32x4) / movd (int32x4)
+
+[15:47:01.000] <bbouvier>
+loadXY, movsd / movq
+
+[15:47:29.000] <bbouvier>
+loadXYZ can use the two previous ones + movhlps
+
+[15:48:25.000] <bbouvier>
+sunfish: but for int32x4.loadXY it works only for x64, as x86 doesn't have movq, so my question was: is there something else for x86 i could use there?
+
+[15:48:44.000] <bbouvier>
+(being not movsd, i mean)
+
+[15:59:04.000] <jandem>
+bbouvier: is this similar to boxDouble in MacroAssembler-x86.h?
+
+[16:00:42.000] <bbouvier>
+jandem: could explore this, yeah
+
+[18:09:17.000] <nbp>
+jandem: what would happen if in GetTemplateObjectForNative I reuse the same templateObject for all allocations of the same SIMD kind?
+
+[18:09:32.000] <nbp>
+jandem: or I should have a unique for for each call site?
+
+[18:09:42.000] <nbp>
+s/for for/one for/
+
+[18:10:36.000] <nbp>
+jandem: unless this would mess-up with TI?
+
+[18:14:55.000] <sunfish>
+bbouvier: actually, 32-bit x86 does have movq for moving a 64-bit value from memory into an xmm
+
+[18:15:57.000] <sunfish>
+bbouvier: BaseAssembler-x86-shared.h currently think it's x64 only, but it's not
+
+[18:17:17.000] <bbouvier>
+sunfish: interesting
+
+[18:17:31.000] <bbouvier>
+sunfish: register to xmm is x64 only, it seems
+
+[18:17:36.000] <bbouvier>
+that makes things simpler!
+
+[18:17:46.000] <bbouvier>
+(and makes me want to clean up the base assembler code even more)
+
+[18:18:11.000] <bbouvier>
+h4writer: hey, you around?
+
+[18:18:51.000] <bbouvier>
+h4writer: unping
+
+[19:01:49.000] <h4writer>
+bbouvier, hey
+
+[19:02:22.000] <h4writer>
+/me was busy cooking
+
+[19:02:30.000] <h4writer>
+/me now only has to wait till it is done ;)
+
+[19:14:27.000] <jandem>
+nbp: sorry forgot to reply. I think it'd work as long as they have the same TypeObject (they probably have)
+
+[19:15:11.000] <nbp>
+jandem: I think I will first make one ofr each, and later optimize that by making a unique one.
+
+[19:15:33.000] <nbp>
+jandem: this would be easier than doing everything at first.
+
+[19:15:42.000] <jandem>
+nbp: sounds good
+
+[20:56:45.000] <jandem>
+shu: ping
+
+[21:30:46.000] <shu>
+jandem: pong here too
+
+[22:37:44.000] <terrence>
+jandem: ping
+
+[22:38:42.000] <terrence>
+jandem: I need someone to bounce some implementation ideas off of for bug 1103593... do you have a second to help me wrap my head around some of our ion code?
+
+
+2015-01-07
+[09:17:09.000] <jandem>
+terrence-afk: sorry late pong
+
+[09:18:33.000] <shu>
+jandem: did you figure out what you pinged me about earlier?
+
+[09:19:26.000] <jandem>
+shu: yeah, i'm fixing the baseline pc lookup thing and was wondering about some debugger cases, but i figured it out
+
+[09:19:31.000] <jandem>
+shu: should have a patch today hopefully
+
+[09:20:10.000] <shu>
+jandem: ah cool, looking forward to it
+
+[09:20:21.000] <jandem>
+shu: the idea is that all cases where we don't have an ICEntry will temporarily stash the pc in the frame, like the unwound scope pc you added
+
+[09:20:34.000] <jandem>
+shu: and there actually aren't a lot of those places it seems
+
+[09:21:37.000] <jandem>
+shu: oh btw, do you know offhand what the non-op vs op distinction is for?
+
+[09:21:45.000] <jandem>
+shu: for entries?
+
+[09:21:59.000] <shu>
+jandem: meaning every jsbytecode we generate baseline code for that doesn't have an ICEntry stashes its pc?
+
+[09:22:26.000] <shu>
+jandem: so for-op ICEntries are entries for ICs installed for a particular op code, like for a getprop or something
+
+[09:23:05.000] <shu>
+jandem: those are what's considered mappable from the native return addr
+
+[09:23:06.000] <jandem>
+shu: no we only stash this pc in VM code, like FinishBailoutToBaseline will have an Auto class to store it in the frame etc
+
+[09:23:30.000] <shu>
+jandem: the non-op entries, like the stuff in the prologue or the warmup counter ICs at osr points, aren't considered mappable
+
+[09:23:53.000] <shu>
+jandem: that was my understanding from reading the code
+
+[09:25:20.000] <shu>
+jandem: err, i got that backwards
+
+[09:25:34.000] <shu>
+jandem: mappable from jsbytecode pcs, not return addrs
+
+[09:26:11.000] <shu>
+jandem: so there's a 1-1 mapping between jsbytecode pcs and for-op ICEntries, but a 1-many mapping between jsbytecode pcs and not-for-op ICEntries
+
+[09:26:23.000] <jandem>
+shu: oh, I see, yes
+
+[09:27:05.000] <jandem>
+shu: was wondering if we could change that too, but this is probably ok
+
+[09:27:38.000] <jandem>
+shu: we could add a prologue nop bytecode it seems..
+
+[09:27:51.000] <shu>
+jandem: i thought i did add a prologue nop
+
+[09:28:04.000] <shu>
+jandem: the problem is that there's no prologue pc offset
+
+[09:28:12.000] <shu>
+jandem: if the first real pc offset started at 1 or something...
+
+[09:28:52.000] <shu>
+jandem: oh, did you mean JSOP_NOP?
+
+[09:29:25.000] <jandem>
+shu: oh i mean a bytecode nop yes, either NOP or JSOP_PROLOGUE (and maybe move some code to that)
+
+[09:30:22.000] <jandem>
+shu: anyway the op/non-op thing doesn't seem too bad
+
+[09:30:39.000] <jandem>
+shu: hm where do we map from ICEntry bytecode pc to native pc?
+
+[09:31:22.000] <shu>
+jandem: i'm not sure, usually the ICEntry is gotten to inspect the stubs and stuff
+
+[09:32:17.000] <shu>
+jandem: oh, yeah
+
+[09:32:29.000] <shu>
+jandem: to resume into a monitor stub on bailout
+
+[09:33:02.000] <shu>
+jandem: pc -> ICEntry -> return-from-IC addr
+
+[09:33:34.000] <shu>
+jandem: and debug mode OSR does it too, for patching the can-call ICs
+
+[09:34:03.000] <jandem>
+shu: ok, right. Though it seems all non-op entries there should be non-monitorable and skippable
+
+[09:34:10.000] <jandem>
+shu: ok
+
+[09:34:22.000] <shu>
+jandem: and the non-op entries should be unable to trigger debug mode OSR as well
+
+[09:35:06.000] <jandem>
+shu: nice
+
+[09:35:23.000] <shu>
+jandem: though i mean, they are actually ICs though
+
+[09:35:41.000] <shu>
+jandem: if anything needs separating out it's probably the fake ICEntries for the sake of address mapping
+
+[09:36:20.000] <jandem>
+shu: and then there are two prologue things hardcoded in JitFrameIterator::baselineScriptAndPc, prologueEntryAddr/postDebugPrologueAddr
+
+[09:36:31.000] <jandem>
+shu: I removed those as well and it seems to work..
+
+[09:36:38.000] <shu>
+jandem: how did you remove them?
+
+[09:38:51.000] <jandem>
+shu: just from baselineScriptAndPc, but that's probably not valid..
+
+[09:40:02.000] <jandem>
+shu: at least the postDebugPrologueAddr one. But I think DebugModeOSR can just stash the first pc in the frame there
+
+[09:40:18.000] <jandem>
+shu: and we can reset it after the DebugPrologue somewhere
+
+[09:40:28.000] <shu>
+jandem: that should not work in the case where you bail out of Ion before the scope chain is initialized, and then make another iterator and call baselinePcAndScript
+
+[09:40:40.000] <shu>
+jandem: the normal prologueEntryAddr case, that is
+
+[09:41:48.000] <jandem>
+shu: is that FinishBailoutToBaseline? that one is handled atm (we store the bytecode pc in the BaselineBailoutInfo* we pass to that, then store it in the frame during that call)
+
+[09:42:16.000] <shu>
+jandem: i think you're right for the postDebugPrologueAddr case...
+
+[09:42:43.000] <shu>
+jandem: "then store it in the frame" meaning with your patch?
+
+[09:42:56.000] <jandem>
+shu: yes
+
+[09:43:08.000] <shu>
+jandem: ah okay
+
+[09:43:36.000] <shu>
+jandem: i can't think of another scenario where we would re-enter the VM and get the native code addr to be the prologueEntryAddr
+
+[09:43:51.000] <shu>
+jandem: so it's probably fine to remove then
+
+[09:43:55.000] <jandem>
+shu: fwiw the main issue with this scheme I see is that you have to clear the pc at some point before we continue execution. Fortunately the main case is the exception handler and there it's easy with an auto class
+
+[09:44:01.000] <jandem>
+shu: cool
+
+[09:44:44.000] <jandem>
+shu: but we could emit some debug-only code when the frame returns to check no pc is set..
+
+[09:45:05.000] <shu>
+jandem: yeah, don't want to get ourselves into an SPS situation of balancing setting/clearing everywhere though...
+
+[09:46:36.000] <jandem>
+shu: yeah i think there are only a few places though
+
+[09:46:49.000] <jandem>
+shu: about the fake IC entries..
+
+[09:47:41.000] <jandem>
+shu: you mean the callVMs?
+
+[09:48:30.000] <shu>
+jandem: there're the callVMs and i added two to distinguish debugger stuff
+
+[09:50:35.000] <jandem>
+shu: what if we renamed ICEntry to something else, ReturnEntry? That would be worse in the context of ICs, but that's really what it is...
+
+[09:51:27.000] <shu>
+jandem: yeah i don't have a good suggestion here
+
+[09:51:41.000] <shu>
+jandem: they do hold a lot of IC-specific info
+
+[09:52:14.000] <shu>
+jandem: i was thinking maybe having 2 tables, one of ICEntries and one of ReturnEntries
+
+[09:52:26.000] <shu>
+jandem: but if that duplicates too much of the searching code, then i think it's not worth it
+
+[09:53:00.000] <jandem>
+shu: yeah indeed
+
+[09:54:12.000] <jandem>
+shu: we could get rid of the Kind_DebugTrap maybe, by overriding the pc during HandleDebugTrap
+
+[09:54:30.000] <jandem>
+shu: there we could use the PCMapping thing, it's also what we use to toggle them
+
+[09:54:37.000] <jandem>
+shu: but it might break DebugModeOSR?
+
+[09:55:35.000] <shu>
+jandem: i think it'd be best to just do your cleanup for now
+
+[09:55:42.000] <shu>
+jandem: don't break too many things at once :)
+
+[09:55:54.000] <jandem>
+shu: sure
+
+[09:56:16.000] <jandem>
+shu: oh btw, i got a jit-test failure and i thought your patch (the one i still have to review) would fix it
+
+[09:56:28.000] <jandem>
+shu: but it broke on x86 - some has(reg) assertion failure in RegisterSets.h somewhere
+
+[09:56:46.000] <jandem>
+shu: in the end it turned out to be an unrelated problem
+
+[09:57:12.000] <jandem>
+shu: will review it today
+
+[09:57:32.000] <shu>
+jandem: the bare CallVM patch?
+
+[09:57:43.000] <jandem>
+shu: yeah
+
+[09:57:51.000] <shu>
+jandem: is the unrelated problem debug mode OSR related?
+
+[09:58:43.000] <jandem>
+shu: it was a problem with my patch, i don't remember what it was (jit-test found a few different ones)
+
+[09:58:59.000] <jandem>
+shu: it was probably debug mode OSR related though
+
+[09:59:09.000] <jandem>
+*jit-tests
+
+[09:59:50.000] <shu>
+ah
+
+[10:00:30.000] <jandem>
+shu: just a heads up in case you push it without testing on x86 :)
+
+[10:02:06.000] <shu>
+jandem: wait sorry i'm confused
+
+[10:02:31.000] <shu>
+jandem: the callVM patch has failures on x86 as it is, or the callVM patch + your patch has failures on x86?
+
+[10:02:54.000] <jandem>
+shu: callVM patch
+
+[10:03:49.000] <shu>
+jandem: ah nuts, ok
+
+[10:03:51.000] <shu>
+jandem: thanks
+
+[10:11:51.000] <shu>
+jandem: oh i see it
+
+[10:13:16.000] <shu>
+oh hmm
+
+[14:47:13.000] <nbp>
+bbouvier: ping
+
+[14:47:52.000] <nbp>
+bbouvier: for MSimdUnbox, I guess you prefer that we have an MUnboxInt32x4 & MUnboxFloat32x4 ?
+
+[14:48:00.000] <nbp>
+s/an/a/
+
+[14:49:45.000] <nbp>
+bbouvier: or you won't mind if we have a LUnboxSimd
+
+[14:49:57.000] <nbp>
+^ s/MUnbox/LUnbox/
+
+[14:57:32.000] <bbouvier>
+well, both options look acceptable, having only one makes less boilerplate
+
+[15:51:02.000] <decoder>
+bhackett: will you be looking at all those typedobject bugs soon? it's hard for me to keep track of them (which ones are distinct)
+
+[15:51:41.000] <bhackett>
+decoder: I only know of one outstanding one, besides the two I haven’t landed because the tree has been closed like every time I’ve tried to land bugs this week
+
+[15:51:54.000] <bhackett>
+decoder: ok, plus the bug you just filed
+
+[15:52:29.000] <bhackett>
+the other outstanding one I can’t reproduce either, so not sure what to do with that
+
+[15:53:45.000] <bhackett>
+(that one being bug 1109517)
+
+[15:55:58.000] <decoder>
+ah okay :) well, ill check again once the existing stuff has landed and it has cleared up a bit
+
+[15:56:09.000] <decoder>
+im not even sure if the one I just filed isnt a dup
+
+[15:56:36.000] <bhackett>
+decoder: it’s probably a dupe of bug 1113744
+
+[15:57:22.000] <bhackett>
+which I’ll land as soon as I see an open tree
+
+[16:02:43.000] <decoder>
+ok cool
+
+[16:54:22.000] <nbp>
+bbouvier: I have a sad news for you … I am almost done with Add, and others should follow quickly.
+
+[16:54:57.000] <bbouvier>
+nbp: please take a week of PTO
+
+[16:57:46.000] <nbp>
+bbouvier: I am not sure to see the relation between taking PTO, and not working on SpiderMonkey.
+
+[18:00:53.000] <bhackett>
+decoder: ping
+
+[18:01:32.000] <decoder>
+bhackett: pong
+
+[18:01:48.000] <bhackett>
+decoder: hi, can you needinfo? me in bugs that involve TypedObjects?
+
+[18:02:20.000] <decoder>
+bhackett: yes, will do for future bugs :)
+
+[18:02:26.000] <bhackett>
+thanks
+
+[18:41:27.000] <decoder>
+jandem: im seeing this assert:
+
+[18:41:29.000] <decoder>
+Assertion failure: isFunctionScope(scope) && !scope.as<CallObject>().callee().nonLazyScript()->needsArgsObj(), at /srv/repos/mozilla-central/js/src/vm/ScopeObject.cpp:1507
+
+[18:41:37.000] <decoder>
+is this the same as bug 1115844 ?
+
+[18:42:10.000] <decoder>
+it also involves the debugger
+
+[18:42:25.000] <jandem>
+decoder: do you have a simple testcase or stack trace?
+
+[18:43:18.000] <decoder>
+jandem: https://fuzzing.own-hero.net/crashmanager/crashes/19012/
+
+[18:43:42.000] <decoder>
+https://fuzzing.own-hero.net/crashmanager/crashes/19046/ has a better reduced test
+
+[18:44:12.000] <decoder>
+load() inside tests is a real problem for the reducer
+
+[18:47:38.000] <jandem>
+decoder: looking
+
+[18:49:05.000] <decoder>
+if it's not the same, then I can file it
+
+[18:49:33.000] <jandem>
+decoder: will try to repro quickly with fix for that bug, sec
+
+[18:49:37.000] <jandem>
+decoder: i think it's different though
+
+[18:50:08.000] <jandem>
+decoder: yeah still repros
+
+[18:50:28.000] <decoder>
+ok ill file
+
+[18:50:49.000] <decoder>
+done
+
+[19:30:20.000] <decoder>
+jandem: ping
+
+[19:30:58.000] <jandem>
+decoder: pong
+
+[19:31:03.000] <decoder>
+jandem: i keep hitting this NYI:
+
+[19:31:09.000] <decoder>
+Hit MOZ_CRASH(NYI) at /srv/repos/mozilla-central/js/src/jit/arm/MacroAssembler-arm.cpp:5006
+
+[19:31:15.000] <decoder>
+so far so good. i didnt find a bug for it
+
+[19:31:19.000] <decoder>
+but now my question is:
+
+[19:31:27.000] <decoder>
+in an optimized build, this also crashes (without NYI)
+
+[19:31:31.000] <decoder>
+is this supposed to happen?
+
+[19:32:29.000] <jandem>
+decoder: hm that's atomicFetchOpARMv6
+
+[19:32:45.000] <jandem>
+decoder: probably harmless for now (SharedArrayBuffer)
+
+[19:33:21.000] <decoder>
+yea. do we have a bug on file for implementing this? I should link the signatures to that bug
+
+[19:33:29.000] <jandem>
+we probably shouldn't crash like that though
+
+[19:33:58.000] <jandem>
+decoder: bug 1077318
+
+[19:34:59.000] <decoder>
+thx!
+
+[20:07:03.000] <h4writer>
+jandem, ping
+
+[20:08:45.000] <jandem>
+h4writer: pong
+
+[20:10:22.000] <h4writer>
+naveed, ping
+
+[20:10:42.000] <naveed>
+h4writer : pong
+
+[20:14:22.000] <h4writer>
+naveed, see private message ;)
+
+[21:19:41.000] <sstangl>
+lol, mozilla internally just rolled out a workplace music selection service that requires an App that only exists for iPhone and Android
+
+[21:24:37.000] <Jesse>
+potch is on it
+
+[21:25:34.000] <Jesse>
+he found their API and already made a partial web app
+
+[21:26:12.000] <sstangl>
+it's been four minutes
+
+[21:26:33.000] <sstangl>
+oh, slightly more than that. :)
+
+[21:26:55.000] <sstangl>
+(gmail changes timestamps if it merges conversations)
+
+[21:28:45.000] <Jesse>
+wtf the android app autofilled my email address and used geolocation without asking
+
+[21:29:38.000] <Jesse>
+potch told me this yesterday, after the system was installed but before the email went out
+
+[23:02:25.000] <shu>
+nbp: ping
+
+[23:02:51.000] <nbp>
+shu: I am leaving …
+
+[23:02:59.000] <nbp>
+shu: getting back to home …
+
+[23:03:02.000] <shu>
+nbp: okay, i'll ping you tomorrow or later tonight
+
+[23:03:11.000] <shu>
+meaning, tomorrow for you
+
+
+2015-01-08
+[10:27:24.000] <h4writer>
+/me is impressed. Could successfully create a shell test from browsermark knockout test using Domjs
+
+[10:46:42.000] <nbp>
+shu: pong?
+
+[10:49:17.000] <shu>
+nbp: hey, had a question about the template callee in the frame iters, but i figured it out
+
+[10:50:16.000] <nbp>
+shu: ok :)
+
+[12:55:30.000] <evilpie>
+h4writer: nice work, inbox works nicely in Firefox actually
+
+[12:57:15.000] <h4writer>
+evilpie, yeah indeed. No missing features at all. (Only it felt a little bit more smooth on chrome. If I have/had some time I would look into it. Maybe in the future)
+
+[12:57:42.000] <h4writer>
+evilpie, but nothing blocking people from using Google Inbox on firefox
+
+[13:00:29.000] <bbouvier>
+h4writer: well, if you only have a phone on firefox os, you can't even sign in the first time for Inbox, as it requires to be activated through a mobile app running under ios or android
+
+[13:01:31.000] <evilpie>
+h4writer: oh I would probably not use the Google Logo
+
+[13:01:38.000] <h4writer>
+evilpie, it is not the google logo
+
+[13:02:04.000] <h4writer>
+evilpie, I carefully adjusted it to be different
+
+[13:02:22.000] <evilpie>
+oh right, well done!
+
+[13:04:05.000] <h4writer>
+bbouvier, yeah, I think you cannot activate through Firefox on desktop either
+
+[13:04:36.000] <h4writer>
+bbouvier, I don't know if my addon fixed that. But potentially it does
+
+[13:04:45.000] <bbouvier>
+which addon?
+
+[13:05:00.000] <h4writer>
+https://addons.mozilla.org/en-US/firefox/addon/enable-google-inbox/
+
+[13:06:24.000] <bbouvier>
+nice, let's give it a try!
+
+[13:06:43.000] <h4writer>
+:D
+
+[13:08:53.000] <evilpie>
+sweet, you can bundle labels in the inbox
+
+[13:10:04.000] <evilpie>
+oh they just remove the skip inbox option, that's not what I want
+
+[13:10:55.000] <bbouvier>
+h4writer: nothing shows up on inbox.google.com for me
+
+[13:10:58.000] <h4writer>
+evilpie, yeah. Some things are a bit different between gmail and inbox
+
+[13:11:06.000] <h4writer>
+bbouvier, ?
+
+[13:11:17.000] <evilpie>
+bbouvier: do you have an invite?
+
+[13:11:27.000] <bbouvier>
+h4writer: i do have one
+
+[13:11:32.000] <bbouvier>
+evilpie: ^
+
+[13:12:01.000] <h4writer>
+bbouvier, so you get the login page?
+
+[13:13:19.000] <bbouvier>
+h4writer: once on https://inbox.google.com, nothing happens
+
+[13:13:34.000] <bbouvier>
+well, the page shows up, with the title and the top banner, but that's it
+
+[13:13:36.000] <bbouvier>
+no form
+
+[13:14:36.000] <h4writer>
+bbouvier, can you try with new firefox profile?
+
+[13:15:53.000] <bbouvier>
+h4writer: actually, there's something written: Download on your phone to activate your account before using Inbox on the web.
+
+[13:16:09.000] <h4writer>
+bbouvier, oh 
+
+[13:16:13.000] <bbouvier>
+so here's the issue, and i need the app on an android or ios device
+
+[13:16:21.000] <bbouvier>
+such a bad practice
+
+[13:16:25.000] <h4writer>
+bbouvier, I forgot that is indeed a requirement
+
+[13:16:33.000] <h4writer>
+bbouvier, I used my brothers phone for this
+
+[13:16:50.000] <bbouvier>
+"hey guys, how can we ensure that our phone app is used? - let's force our users to install it in order to enable the service!"
+
+[13:17:03.000] <h4writer>
+bbouvier, yeah I used to be happy with how Google handles things
+
+[13:17:55.000] <h4writer>
+bbouvier, these days it seems that the "don't be evil" company is doing some nasty things to my liking
+
+[13:18:31.000] <bbouvier>
+h4writer: yeah, like eliminating open authentication models and force users into using google+ signing
+
+[13:19:56.000] <h4writer>
+bbouvier, or the fact they eliminated the "Free to work on whatever you want Friday"
+
+[13:20:34.000] <h4writer>
+bbouvier, or showing "install chrome" to Firefox users that use google because our agreement.
+
+[13:20:59.000] <bbouvier>
+h4writer: on that one, i am mitigated. When you start to have a lot of employees, getting all of them one day off while still having hot projects is a risky situation 
+
+[13:21:25.000] <bbouvier>
+h4writer: "that one" was referring to the 20% free time
+
+[13:21:43.000] <bbouvier>
+h4writer: indeed, the "install chrome" or "chrome only" are really unfair and bad for the web
+
+[13:21:45.000] <h4writer>
+bbouvier, well it is not really free time. Since everything you made was part of google
+
+[13:22:04.000] <h4writer>
+bbouvier, that's how GMail was created
+
+[13:22:27.000] <h4writer>
+bbouvier, people in google seeing a need for a better gmail client and acting upon it during their "free" time
+
+[13:23:00.000] <h4writer>
+*mail
+
+[13:23:45.000] <h4writer>
+bbouvier, I think it theoretical it is indeed wasted time, but practically I think it was better for Google!
+
+[13:24:53.000] <bbouvier>
+h4writer: yes, and one former google intern told me projects had to be approved somehow
+
+[13:26:33.000] <bbouvier>
+h4writer: yeah 20% time made sense, not sure it was really official though
+
+[13:26:39.000] <bbouvier>
+we should ask sunfish :)
+
+[13:27:23.000] <h4writer>
+bbouvier, yeah, possible not official. Which isn't that bad with good managers ;)
+
+[19:57:07.000] <sunfish>
+as a Mentor, if I have multiple people volunteering to work on a bug, how should I decide who gets it?
+
+[20:17:34.000] <ehoogeveen>
+sunfish: I usually see people using first come first serve, though people new to bugzilla generally aren't assigned to bugs until they've produced a patch. With that said, if it's a good first bug (simple bug, mostly helping people get everything set up) you probably don't want to choose someone who has done work before - and vice versa
+
+[20:17:51.000] <ehoogeveen>
+sunfish: I can't speak from personal experience though ;)
+
+[20:18:12.000] <nbp>
+sunfish: let them fight :P
+
+[20:19:19.000] <sunfish>
+ok, I have three options:
+
+[20:19:24.000] <nbp>
+sunfish: I usually try to find another good first bug for the second person, except when this is the first week of december, and they are 5 on the same bug :P
+
+[20:19:37.000] <sunfish>
+ - first to contact me, though privately and not publically in bugzilla
+
+[20:19:45.000] <sunfish>
+ - first to post in bugzilla
+
+[20:19:49.000] <sunfish>
+ - first to post a patch
+
+[20:20:05.000] <sunfish>
+all three are "new to bugzilla"
+
+[20:20:08.000] <nbp>
+sunfish: I usually asign them to the bug after the first patch.
+
+[20:20:58.000] <nbp>
+sunfish: and tag routing comments as "obsolete" once the person commented on the other bug
+
+[20:21:29.000] <nbp>
+sunfish: the "obsolete" tag hides the discussion without flagging anybody as a spammer.
+
+[22:18:34.000] <sstangl>
+nbp: finally reviewed bug 1063918
+
+[22:19:08.000] <sstangl>
+I didn't even realize I had reviews left! This also caused me to discover that apparently people submit pull requests to iongraph on github, which I never check. Just merged someone's patches from 2013 >_>
+
+
+2015-01-09
+[10:37:22.000] <nbp>
+sstangl: Thanks!
+
+[10:48:09.000] <h4writer>
+argh, annoying MacOSX and browser regression testing
+
+[13:21:22.000] <nbp>
+h4writer: now, you should see the memory dependency set by Alias Analysis in result produced by IonGraph.
+
+[13:21:44.000] <h4writer>
+nbp, cool
+
+[13:56:07.000] <h4writer>
+nbp, it is a bad day for the awfy slaves :0
+
+[14:14:57.000] <nbp>
+h4writer: hopefully, not for long :)
+
+[14:34:22.000] <nbp>
+h4writer: apparenmtly not :(
+
+[14:34:52.000] <nbp>
+h4writer: apparently a failure never comes alone.
+
+
+2015-01-12
+[17:53:53.000] <nbp>
+haha … jit-test/tests/basic/bug908915.js
+
+
+2015-01-13
+[09:48:51.000] <bbouvier>
+h4writer: ping
+
+[09:48:56.000] <h4writer>
+bbouvier, hey
+
+[09:49:09.000] <bbouvier>
+h4writer: hey, just a question for bug 1118686
+
+[09:49:19.000] <h4writer>
+bbouvier, yes
+
+[09:49:40.000] <bbouvier>
+h4writer: iiuc, sizeof(TreeEntry) == 224 bytes
+
+[09:49:59.000] <h4writer>
+bbouvier, 172 or something alike IIRC
+
+[09:50:15.000] <bbouvier>
+https://dxr.mozilla.org/mozilla-central/source/js/src/vm/TraceLoggingGraph.h#89
+
+[09:50:20.000] <bbouvier>
+this says 64 + 64 + 64 + 32
+
+[09:50:50.000] <h4writer>
+that should be 64+64+32+32 IIRC, gonna take a look
+
+[09:50:52.000] <bbouvier>
+(the union is max(32 + 32, 32), i.e. 64)
+
+[09:51:06.000] <bbouvier>
+owait, you're right, sorry
+
+[09:51:08.000] <h4writer>
+bbouvier, union is 31bit + 1 bit
+
+[09:51:17.000] <bbouvier>
+yeah, i've read too fast
+
+[09:51:42.000] <bbouvier>
+so, when you count in capacity(), you count in number of elements, so you have to multiply both hand sides by sizeof(TreeEntry), is that right?
+
+[09:52:19.000] <h4writer>
+yes
+
+[09:52:32.000] <h4writer>
+bbouvier, IIRC the actual amount is 125mb
+
+[09:52:39.000] <h4writer>
+(instead of the reported 100mb ;))
+
+[09:52:45.000] <bbouvier>
+in this case, 5 * 172 = 800, so you're actually limiting to 800 * 1024 * 1024 bytes == 800 MB?
+
+[09:53:09.000] <h4writer>
+800 bits!
+
+[09:53:17.000] <h4writer>
+800 Mega bits
+
+[09:53:21.000] <bbouvier>
+HAHA
+
+[09:53:48.000] <bbouvier>
+(i actually added a comment that the "mb" in your comment was confusing, is it bits or bytes :))
+
+[09:53:59.000] <h4writer>
+hehe :P
+
+[09:54:12.000] <h4writer>
+yeah, I should adjust it to MB
+
+[09:54:40.000] <h4writer>
+(btw just recalculated 64+64+32+32 = 192 ;))
+
+[09:55:10.000] <h4writer>
+so the actual amount is 125MB
+
+[09:55:35.000] <bbouvier>
+but sizeof is in bytes, not in bits?
+
+[09:56:03.000] <bbouvier>
+(ContinuousSpace reserves memory for capacity() * sizeof(TreeEntry))
+
+[09:56:13.000] <h4writer>
+think so
+
+[09:56:54.000] <h4writer>
+but that won't make a difference, because TreeEntry is aligned on bytes
+
+[10:00:30.000] <bbouvier>
+h4writer: yeah, got it. Do we really need to bump the version number for this?
+
+[10:00:56.000] <h4writer>
+bbouvier, version number? I though I removed that patch?
+
+[10:01:03.000] <h4writer>
+bbouvier, oh oops
+
+[10:01:07.000] <h4writer>
+bbouvier, no not at all
+
+[10:01:12.000] <h4writer>
+bbouvier, I split my patch wrongly
+
+[10:02:11.000] <bbouvier>
+alright, r+ with nits addressed :P
+
+[10:02:47.000] <h4writer>
+bbouvier, :D
+
+[10:04:57.000] <bbouvier>
+h4writer: for the static initializers, would there be another better way than using atexit?
+
+[10:05:04.000] <bbouvier>
+according to man atexit, the number of callbacks is limited to 32
+
+[10:05:17.000] <bbouvier>
+and if everybody in the tree uses it, we'll reach such a limit really quickly
+
+[10:05:23.000] <bbouvier>
+h4writer: what about a lazy getter?
+
+[10:05:31.000] <bbouvier>
+well, lazy initializer
+
+[10:08:09.000] <h4writer>
+bbouvier, I would prefer to have the old code, actaully :P
+
+[10:09:07.000] <h4writer>
+bbouvier, what do you mean exactly with lazy init.
+
+[10:09:54.000] <bbouvier>
+h4writer: hmm, sorry, read wrong
+
+[10:11:17.000] <bbouvier>
+h4writer: what about reference counting on the TraceLoggerGraphState instance?
+
+[10:12:46.000] <h4writer>
+bbouvier, not sure how that would fix it. TraceLoggerGraphState signals to TraceLoggerGraphThreads that it must die
+
+[10:13:08.000] <h4writer>
+bbouvier, the TraceLoggerGraphThreads don't know anything about when to shut up :P
+
+[10:15:10.000] <bbouvier>
+mmh, i need to read more code
+
+[10:15:33.000] <h4writer>
+bbouvier, maybe I can link the code into JS_NewRuntime, though
+
+[10:15:46.000] <h4writer>
+bbouvier, so it gets created/destructed along that
+
+[10:18:31.000] <h4writer>
+bbouvier, ohoh, I think I found it: https://dxr.mozilla.org/mozilla-central/source/js/src/jsapi.cpp?from=jsapi.cpp&case=true#502
+
+[10:18:34.000] <bbouvier>
+h4writer: with a ref count: every call to TLGraph::init() would increment the refcount, every call to TLGraph's dtor would decrement it
+
+[10:18:42.000] <bbouvier>
+h4writer: what's wrong with a refcount?
+
+[10:21:17.000] <h4writer>
+bbouvier, 1) it doesn't solve TLThreadState (which has the same issue) 2) Eventually I want TLGraph in another thread. So TLGraph will have an TLThread instance and read the events async
+
+[10:22:09.000] <h4writer>
+bbouvier, I think I might want to use "JS_Init" and "JS_Shutdown" for both, just like "HelperThreadsState"
+
+[10:36:42.000] <bbouvier>
+h4writer: how could you use JS_Init/Shutdown? i'm not following. The comment seems to say they're called only once at startup?
+
+[10:37:20.000] <h4writer>
+bbouvier, yes. And TLThreadState and TLGraphState only need to get created once and only once ;)
+
+[10:37:45.000] <bbouvier>
+h4writer: oh, so you'd put this code *inside* JS_Init/Shutdown, that seems to make sense. Would it be protected by #ifdef?
+
+[10:38:09.000] <h4writer>
+yes, by "#ifdef JS_TRACE_LOGGING", which is enabled by default atm
+
+[10:38:41.000] <bbouvier>
+h4writer: cool, works for me. Should i can cancel reviews?
+
+[10:38:46.000] <h4writer>
+bbouvier, yes :D
+
+[10:38:46.000] <bbouvier>
+s/can//
+
+[10:43:17.000] <bbouvier>
+h4writer: alright, last question and i swear to not bother you anymore, afterwards :)
+
+[10:43:24.000] <h4writer>
+bbouvier, hehe
+
+[10:43:27.000] <bbouvier>
+(well, for today :D)
+
+[10:44:00.000] <bbouvier>
+h4writer: for bug 1119220, your change is equivalent to putting the masm.bind(&skipPrologue); just after the emitTraceLog... calls, right? wasn't it enough to do this?
+
+[10:44:01.000] <h4writer>
+bbouvier, oh :(
+
+[10:45:17.000] <h4writer>
+bbouvier, no, that isn't equal
+
+[10:45:37.000] <h4writer>
+bbouvier, we now call "generatePrologue" twice
+
+[10:45:52.000] <h4writer>
+bbouvier, one for the entry without arguments check and once for the netry with arguments check
+
+[10:46:04.000] <bbouvier>
+oh didn't see this
+
+[10:46:05.000] <h4writer>
+bbouvier, we want emitTraceLog for both entries
+
+[10:46:29.000] <bbouvier>
+indeed, i understand. I am rather doubtful of the copy/paste approach tho
+
+[10:48:03.000] <h4writer>
+bbouvier, epilogue has this duplication already
+
+[10:48:12.000] <bbouvier>
+h4writer: kill it there as well :P
+
+[10:48:28.000] <bbouvier>
+h4writer: i'm fine with the patch, but could we open a followup for avoiding duplication?
+
+[10:51:12.000] <h4writer>
+bbouvier, hmmm. sure
+
+[10:52:23.000] <bbouvier>
+h4writer: alright, r+ with followup
+
+[10:52:54.000] <h4writer>
+bbouvier, cool :D
+
+[10:55:01.000] <bbouvier>
+h4writer: btw, there's a platform specific difference in the epilogue code
+
+[10:55:03.000] <bbouvier>
+https://dxr.mozilla.org/mozilla-central/source/js/src/jit/shared/CodeGenerator-x86-shared.cpp#53
+
+[10:55:11.000] <bbouvier>
+https://dxr.mozilla.org/mozilla-central/source/js/src/jit/mips/CodeGenerator-mips.cpp#62
+
+[10:55:17.000] <bbouvier>
+TraceLogger:: vs TraceLogger_
+
+[10:55:34.000] <bbouvier>
+h4writer: feel free to add the fix in this patch as well
+
+[10:59:40.000] <h4writer>
+bbouvier, good catch
+
+[11:37:52.000] <h4writer>
+bbouvier, just a sanity check: http://pastebin.mozilla.org/8193798
+
+[12:17:26.000] <bbouvier>
+h4writer: yes, that's the idea
+
+[12:30:29.000] <h4writer>
+bbouvier, hehe. the MIPS issue just got solved :P
+
+[12:31:20.000] <bbouvier>
+nice
+
+[17:33:53.000] <sunfish>
+bbouvier: hey
+
+[18:39:50.000] <shu>
+jandem: ping
+
+[18:40:29.000] <jandem>
+shu: hey
+
+[18:40:40.000] <shu>
+jandem: so about the approximatePc thing
+
+[18:41:11.000] <shu>
+jandem: what i had in mind was just the simplest case of calling a function. imagine 2 frames f2 -> f1
+
+[18:42:33.000] <shu>
+jandem: wouldn't the sampler get a native address for f2 that's both the return-from-IC address for f2's CallIC stub into f1 and the start-of-op address for the jsbytecode after the jsop_call?
+
+[18:43:39.000] <jandem>
+shu: ok, and the problem is that we get the op after the call?
+
+[18:43:58.000] <shu>
+jandem: yeah, if the op after the call is on a different line
+
+[18:45:03.000] <jandem>
+shu: hm it should be a pop or something usually, although that doesn't necessarily emit code
+
+[18:45:54.000] <shu>
+jandem: i think non-leaf frames need different searching strategies than leaf frames
+
+[18:46:32.000] <jandem>
+shu: should we file a followup profiler bug? it's basically a pre-existing issue, my patch just makes it more obvious by renaming the function it uses
+
+[18:47:26.000] <jandem>
+shu: does the profiler at that point know if we have a non-leaf frame?
+
+[18:47:39.000] <shu>
+jandem: for leaf frames it makes sense to return the last matching PCMappingEntry, for non-leaf frames you probably want to report the last matching PCMappingEntry that *approaches* the native addr, or something like that
+
+[18:47:58.000] <shu>
+jandem: that's good question, i'm not sure
+
+[18:48:12.000] <shu>
+jandem: yeah, followup is totally fine
+
+[18:48:57.000] <jandem>
+shu: it's a good point, bringing back maybeICEntry* might be easiest
+
+[18:49:07.000] <jandem>
+shu: that way we don't need to test for leaf/non-leaf
+
+[18:49:26.000] <jandem>
+shu: just a bit unfortunate because i hoped we killed it for good, but it's not that bad
+
+[18:49:50.000] <shu>
+jandem: i think it's still a win to not have code correctness depend on it
+
+[18:50:20.000] <shu>
+jandem: but that code i commented about isn't in use yet i don't think?
+
+[18:50:20.000] <jandem>
+shu: true
+
+[18:50:45.000] <shu>
+jandem: we can figure it out once djvj lands i guess
+
+[18:50:52.000] <jandem>
+shu: i don't think so
+
+[18:51:13.000] <jandem>
+shu: yeah i wonder if we have lineno tests, seems like "f();\n" should catch it
+
+[18:52:13.000] <jandem>
+shu: actually i don't think there's an issue but it's subtle
+
+[18:52:46.000] <shu>
+jandem: oh?
+
+[18:52:59.000] <jandem>
+shu: emitCall syncs the stack before it enters the IC, the frame.popn(argc + 2) that follows the IC call always emits at least one instruction
+
+[18:53:38.000] <shu>
+jandem: ah ha, and those pops are emitted by the BytecodeEmitter with the same line note
+
+[18:54:00.000] <shu>
+jandem: cool, then this is a problem we only have to deal with with the Ion mapping
+
+[18:54:42.000] <jandem>
+shu: i mean the frame.popn we do in BaselineCompiler's emitCall
+
+[18:55:27.000] <jandem>
+shu: there's also a JSOP_POP usually but that one doesn't necessarily have JIT code associated because it just pops R0, a no-op
+
+[18:55:43.000] <jandem>
+shu: but yes seems we're ok here
+
+[18:56:17.000] <shu>
+jandem: ah ok
+
+[18:56:43.000] <shu>
+jandem: could you comment in the bug saying no followup needed?
+
+[18:58:57.000] <shu>
+oh interesting, looks like setting the return addr = nullptr caught something. wonder if we missed a case
+
+[19:04:21.000] <jandem>
+shu: will do
+
+[19:04:38.000] <jandem>
+shu: yeah it seems bogus, will fix in a bit
+
+[19:05:00.000] <jandem>
+shu: also we probably don't want to use the script/pc cache if we have an override pc..
+
+[19:05:37.000] <shu>
+jandem: makes sense
+
+[19:06:06.000] <jandem>
+shu: also a DebugModeOSR assert coming in
+
+[19:09:07.000] <shu>
+oh god timeout
+
+[19:09:36.000] <shu>
+jandem: looking now
+
+[19:11:28.000] <jandem>
+shu: it's from my patch probably so i can also investigate :)
+
+[19:17:22.000] <shu>
+jandem: i'm going to get to work then
+
+[19:18:13.000] <shu>
+jandem: i looked at it very quickly, it seems like when collecting on-stack JIT scripts, we're triggering debug mode OSR via a non-op callVM in the prologue
+
+[19:20:28.000] <shu>
+jandem: perhaps it's easiest to just always override the pc when calling onExceptionUnwind (e.g., override it in AutoDebuggerHandlingException)
+
+[19:20:31.000] <shu>
+jandem: bb in 30
+
+[19:21:39.000] <jandem>
+shu: thanks, yeah that's what i had at some point, may be good idea, looking...
+
+[19:21:53.000] <jandem>
+*a good
+
+[19:26:03.000] <jandem>
+hm gkw is going to town with randorderfuzz
+
+[19:26:28.000] <gkw>
+jandem: ;-)
+
+[19:26:57.000] <gkw>
+jandem: Jesse and I are looking to further improve the code and integrate randorderfuzz w/jsfunfuzz more
+
+[19:28:47.000] <jandem>
+gkw: so now's a good time to take some pto ;)
+
+[19:28:58.000] <gkw>
+haha
+
+[19:29:21.000] <jandem>
+gkw: but nice, will look at those bugs you filed yesterday and today now
+
+[19:29:35.000] <gkw>
+jandem: feel free to open some up if they are not s-s
+
+[19:31:25.000] <jandem>
+gkw: ok
+
+[19:59:55.000] <jandem>
+shu: yes that fixes it, seems pretty clean and simple
+
+[20:00:28.000] <jandem>
+shu: so NonOp entries can't trigger DebugModeOSR directly right, only via the exception handler?
+
+[20:17:27.000] <shu>
+jandem: correct
+
+[20:19:28.000] <jandem>
+shu: cool
+
+[20:20:33.000] <jandem>
+shu: the testcase is pretty clever: the debugger ignores overrecursion exceptions, so it has to use timeout() + recursion + werror to get the overrecursion check to fail and throw an exception the debugger won't ignore
+
+[20:21:43.000] <shu>
+pesky fuzzers...
+
+[22:07:25.000] <bbouvier>
+sunfish: hey
+
+[22:08:25.000] <sunfish>
+bbouvier: hey, is they're anything you're waiting for from me?
+
+[22:09:03.000] <bbouvier>
+sunfish: no i don't think so, why?
+
+[22:09:34.000] <sunfish>
+bbouvier: just making sure I haven't lost track of anything
+
+[22:10:49.000] <bbouvier>
+sunfish: thanks. Still working on the asm.js partial load/store, but i've been sidetracked by some issues these last few weeks
+
+[22:12:39.000] <sunfish>
+ok, that's cool
+
+[22:17:44.000] <sunfish>
+h4writer: does disabling AVX fix the perf regression in 1118235?
+
+[22:18:22.000] <h4writer>
+sunfish, yes the three regressions on different dates I reported are all solved
+
+[22:19:11.000] <h4writer>
+sunfish, (well actually I only looked at box2d-throughput which had regressions on the three dates) and with this patch it is back to pre-12 december
+
+[22:19:51.000] <h4writer>
+sunfish, if you have an another idea I should test. I can try
+
+[22:20:10.000] <sunfish>
+h4writer: actually, I do have one more quick idea
+
+[22:20:37.000] <h4writer>
+sunfish, okay. Feel free to create a diff or give me some pointers that I can try ;)
+
+[22:20:49.000] <sunfish>
+h4writer: could you try making useLegacySSEEncoding and useLegacySSEEncodingForVblendv return false when useAVX_ is true?
+
+[22:21:42.000] <h4writer>
+sunfish, okay, I'll try that. IIRC I tried this on an earlier run, but that gave me runtime js errors
+
+[22:22:04.000] <h4writer>
+sunfish, give me approx 15min. ;)
+
+[22:22:32.000] <sunfish>
+awesome, thanks!
+
+[22:23:06.000] <sunfish>
+The documentation I have, and the benchmarking on the machines I have, suggest that there's no penalty to mixing legacy encodings in with AVX encodings
+
+[22:23:50.000] <h4writer>
+sunfish, FYI on the shell benchmark we have an improvement on that benchmark
+
+[22:24:12.000] <sunfish>
+so it's an improvement in the shell, and a slowdown in the browser?
+
+[22:24:18.000] <h4writer>
+sunfish, indeed
+
+[22:24:32.000] <h4writer>
+sunfish, so I think there is something fishy going on
+
+[22:24:42.000] <sunfish>
+yeah, I wonder what's going on there
+
+[22:25:19.000] <h4writer>
+<sunfish> h4writer: could you try making useLegacySSEEncoding and useLegacySSEEncodingForVblendv return false when useAVX_ is true?
+
+[22:25:29.000] <h4writer>
+sunfish, did you mean useVEX_ ?
+
+[22:26:23.000] <sunfish>
+yeah
+
+[22:27:05.000] <h4writer>
+sunfish, oh I see what I probably did wrongly, when I tested that. I did: "return true" instead of "return false", like you are suggesting in that case
+
+[22:27:50.000] <sunfish>
+h4writer: yeah, I guess it is counter-intuitive that true means use the old encoding
+
+[22:29:19.000] <h4writer>
+sunfish, ok that gives an improvement, but doesn't fix the full regression
+
+[22:29:32.000] <sunfish>
+interesting
+
+[22:29:49.000] <h4writer>
+sunfish, score with regressions: 1.3, score with your patch: 20, score before regressions: 30
+
+[22:30:57.000] <sunfish>
+h4writer: and this is on trunk, with the fix for bug 1110570 and everything?
+
+[22:31:37.000] <h4writer>
+sunfish, this is bleeding edge (pulled 2h ago). With only the proposed fix
+
+[22:31:46.000] <h4writer>
+(inbound)
+
+[22:32:19.000] <sunfish>
+ok, so it should be good
+
+[22:32:43.000] <h4writer>
+indeed
+
+[22:33:01.000] <h4writer>
+hg parent
+
+[22:33:02.000] <h4writer>
+date:        Tue Jan 13 08:14:00 2015 -0500
+
+[22:33:13.000] <h4writer>
+changeset:   223601:fda146977dfe
+
+[22:33:23.000] <h4writer>
+yeah, I didn't mess it up ;)
+
+[22:34:13.000] <h4writer>
+sunfish, other ideas. Or just take the "disable AVX" fix for now? And see when you can back to it?
+
+[22:34:29.000] <sunfish>
+I guess just disable AVX for now
+
+[22:34:44.000] <sunfish>
+until we figure out what's going on
+
+[22:35:18.000] <h4writer>
+sunfish, ok. If you happen to think of other things I can test. Let me know (email/chat). Since I can repro rather easily ;)
+
+[22:35:55.000] <h4writer>
+sunfish, if I find some time, I will probably also try some things
+
+[22:37:17.000] <sunfish>
+h4writer: I'm out of good ideas. if you want a crazy idea, you could try disabling just the Assembler::HasAVX() call in Lowering-x86-shared.cpp, and see what that does
+
+[22:37:45.000] <sunfish>
+that should make register allocation act more like it does when it has to use legacy encodings
+
+[22:38:21.000] <h4writer>
+sunfish, IIRC only  lowerForFPU has HasAVX, right
+
+[22:38:34.000] <h4writer>
+sunfish, I tried that and it didn't fix it
+
+[22:38:40.000] <sunfish>
+right
+
+[22:38:44.000] <sunfish>
+oh, ok
+
+[22:40:43.000] <h4writer>
+sunfish, I think I will try tomorrow to get a codegen snapshot of the shell and browser benchmark and hopefully be able to create a diff between them
+
+[22:40:59.000] <sunfish>
+ok
+
+[22:46:04.000] <sunfish>
+h4writer: do we know if this regression exists on windows or linux?
+
+[22:46:47.000] <h4writer>
+sunfish, actually not.
+
+[22:47:05.000] <h4writer>
+sunfish, only the AWFY mac os x slave is running massive
+
+[22:47:19.000] <h4writer>
+*AWFY mac os x browser slave
+
+[22:47:32.000] <h4writer>
+the AWFY windows slave is not running Massive
+
+[22:47:36.000] <h4writer>
+but should be easy to find out
+
+[22:51:44.000] <h4writer>
+sunfish, no regression on 64bit linux
+
+[22:51:53.000] <h4writer>
+sunfish, 13 -> 23
+
+[22:53:15.000] <sunfish>
+a big speedup?
+
+[22:58:42.000] <h4writer>
+sunfish, on windows 32bit, no regression, no speedup
+
+[23:00:45.000] <sunfish>
+ok
+
+[23:01:42.000] <h4writer>
+sunfish, ok, second run on 64bit linux, is also no regression, no speedup
+
+[23:02:36.000] <h4writer>
+(there must have been something running on the background when I was testing the first time in linux)
+
+[23:09:18.000] <sunfish>
+ah, ok. so it's basically what I'd expect then
+
+
+2015-01-14
+[03:01:19.000] <decoder>
+who is maintaining simd?
+
+[03:01:22.000] <decoder>
+we have a topcrasher there
+
+[03:02:05.000] <shu>
+sunfish: ^
+
+[03:04:26.000] <decoder>
+sunfish: ping
+
+[04:08:42.000] <sstangl>
+hannes is also handling it while dan is on PTO iirc
+
+[08:25:47.000] <h4writer>
+morning
+
+[08:35:32.000] <Sushant94>
+h4writer, Morning! :)
+
+[12:54:32.000] <decoder>
+jandem: we still havent found this GC issue btw: https://fuzzing.own-hero.net/crashmanager/crashes/?bucket=85&all=1
+
+[12:54:50.000] <decoder>
+but it happily keeps reproducing multiple times a day
+
+[12:55:36.000] <decoder>
+similar: https://fuzzing.own-hero.net/crashmanager/crashes/?bucket=214&all=1
+
+[12:57:41.000] <decoder>
+jandem: i also found one instance of a crash at 0x4b4b.. with that
+
+[12:57:43.000] <decoder>
+also no test
+
+[12:59:32.000] <h4writer>
+bbouvier, ping
+
+[13:00:15.000] <h4writer>
+bbouvier, unping
+
+[13:03:17.000] <jandem>
+decoder: hm, maybe ask the gc folks about it?
+
+[13:03:17.000] <decoder>
+terrence?
+
+[13:03:17.000] <decoder>
+or jonco?
+
+[13:03:29.000] <bbouvier>
+h4writer: pong / unpong
+
+[13:04:17.000] <bbouvier>
+decoder: i'm unautorized
+
+[13:10:37.000] <decoder>
+it'll soon be tied to LDAP and moved somewhere else
+
+[13:10:42.000] <decoder>
+so security-group people should be able to see it
+
+[13:13:20.000] <nbp>
+decoder: do we know when it started?
+
+[13:14:05.000] <decoder>
+nbp: not exactly. but it has been there *at least* for a month now
+
+[14:43:21.000] <decoder>
+jandem: jonco made me a patch to dump some debug information when the assertion is hit
+
+[14:43:25.000] <decoder>
+im scaling this out to 90 cores on AWS now
+
+[14:43:28.000] <decoder>
+for quicker results
+
+[14:43:46.000] <decoder>
+new technology \o/
+
+[14:59:53.000] <bbouvier>
+nice!
+
+[15:06:10.000] <jandem>
+decoder: awesome :)
+
+[19:36:52.000] <nbp>
+jandem: Bug 1121613 is not urgent ;)
+
+[19:38:52.000] <jandem>
+nbp: ok :)
+
+[19:39:13.000] <sstangl>
+nbp: I've been meaning to ask you, what are your thoughts on guix?
+
+[19:40:48.000] <bbouvier>
+what's the criteria for bubbling up calls to typePolicy()->adjustInputs(alloc, ins)?
+
+[19:40:58.000] <bbouvier>
+nbp or jandem ^
+
+[19:43:28.000] <nbp>
+sstangl: (negate (know (I) (what (to say)))
+
+[19:43:36.000] <nbp>
+sstangl: :P
+
+[19:44:06.000] <nbp>
+bbouvier: bubbling up?
+
+[19:44:38.000] <bbouvier>
+nbp: i mean repeating, as in a few TypePolicy, let me find you an example
+
+[19:44:48.000] <nbp>
+sstangl: Guix is like Nix but in scheme, they are using the Nix daemon.
+
+[19:45:14.000] <bbouvier>
+https://dxr.mozilla.org/mozilla-central/source/js/src/jit/TypePolicy.cpp?from=TypePolicy.cpp#383
+
+[19:45:17.000] <bbouvier>
+nbp: ^
+
+[19:45:43.000] <bbouvier>
+owait, i got it, sorry
+
+[19:45:45.000] <nbp>
+bbouvier: oh … simple, you can always do it.
+
+[19:46:07.000] <nbp>
+bbouvier: the idea is that the inserted replacement instruction also have a TypePolicy
+
+[19:46:16.000] <bbouvier>
+yeah, got it afterwards
+
+[19:47:24.000] <nbp>
+sstangl: for the moment this is just a clone of Nix / NixOS under the Gnu project, made by Ludovic Courtès which used to be a Nix/NixOS user.
+
+[19:47:43.000] <nbp>
+sstangl: So I like it as it gives us more credit ;)
+
+[19:51:31.000] <sstangl>
+nbp: they're building the blessed/vanguard GNU system around it
+
+[19:52:17.000] <h4writer>
+bbouvier, as soon as you create a new instruction you should run typepolicy on it ;)
+
+[19:52:43.000] <h4writer>
+bbouvier, that's something I changed and made us have less TypePolicy bugs ;)
+
+[19:55:17.000] <h4writer>
+bbouvier, e.g. when adding MUnbox, some tested input needed to be MIRType_Value. Others would box it themself, some would call boxpolicy, some tested nothing and assumed all would be ok. Now all that code is removed and the TypePolicy of the Munbox is called
+
+[19:59:21.000] <bbouvier>
+nbp: lowestBit = ((off ^ (off - 1)) + 1) >> 1; // wtf
+
+[19:59:46.000] <bbouvier>
+/me gets in bits twiddling mode
+
+[20:02:29.000] <h4writer>
+hehe :P
+
+[20:03:49.000] <h4writer>
+bbouvier, what is wrong with "off % 2" ?
+
+[20:04:13.000] <h4writer>
+bbouvier, though probably that other one is faster
+
+[20:04:25.000] <mjrosenb>
+h4writer: that isn't 'get wether or not the lowest bit is set'
+
+[20:04:35.000] <mjrosenb>
+h4writer: that is 'get the lowest bit that is set in the integer'
+
+[20:04:46.000] <h4writer>
+oh :0
+
+[20:04:50.000] <mjrosenb>
+/me thinks
+
+[20:05:02.000] <mjrosenb>
+so off = 24, lowestBit should be 8.
+
+[20:05:19.000] <bbouvier>
+sounds right
+
+[20:05:35.000] <mjrosenb>
+yeah, python agrees.
+
+[20:05:51.000] <h4writer>
+isn't there an assembly function for that?
+
+[20:07:10.000] <mjrosenb>
+h4writer: there is ctz, which doesn't exist on arm, and iirc, has a few implementations on x86, one of which actually works
+
+[20:07:33.000] <h4writer>
+mjrosenb, yeah, I was thinking about that one
+
+[20:07:42.000] <h4writer>
+"few implementations", what do you mean?
+
+[20:07:56.000] <bbouvier>
+Theorem: if this isn't common accross platforms, there has to be an implementation in mfbt
+
+[20:08:44.000] <mjrosenb>
+isn't there an old mmx era ctz that is undefiend when given 0, and a newer one that gives 32 when given zero
+
+[20:08:53.000] <mjrosenb>
+also, this returns the bit being set, not the number of zeros
+
+[20:09:07.000] <mjrosenb>
+so 24 => 8, rather than 24 => 3 or 24 => 4
+
+[20:10:41.000] <bbouvier>
+but with the count of trailing zeros, you can infer which bit is the lowest one, which is what it does here
+
+[20:10:43.000] <bbouvier>
+right?
+
+[20:11:30.000] <mjrosenb>
+right, so it would be count = ctz(off); lowestBit = 1 << count;
+
+[20:12:18.000] <bbouvier>
+that looks simpler
+
+[20:13:55.000] <mjrosenb>
+bbouvier: take it up with nbp :-p
+
+[20:15:31.000] <Waldo>
+there are count-trailing-zeroes (and leading) in mfbt, yeah :-)
+
+[20:16:24.000] <Waldo>
+h4writer: "few implementations" probably refers to there being one op that has a failure mode if you pass it something with either no/all trailing zeroes, and a newer one in newer x86 instruction sets that doesn't have that failure mode, I think
+
+[20:16:36.000] <Waldo>
+or wait, mjrosenb said that
+
+[20:20:51.000] <bbouvier>
+"such that the jit frame would be aligned once the return address is pushed on the stack."
+
+[20:20:59.000] <bbouvier>
+CAN HAZ ENGLISH SPEAKERZ? OKTHXBYE
+
+[20:21:23.000] <bbouvier>
+is it correct?
+
+[20:21:33.000] <mjrosenb>
+ahh, the old instruction was bsr/bsf, which were undefined on 0 input, and the new ones are lzcnt/bzcnt, but detecting those seems fun.
+
+[20:22:05.000] <mjrosenb>
+bbouvier: "such that the jit frame will be aligned one the return address is pushed on the stack."
+
+[20:23:04.000] <bbouvier>
+mjrosenb: thanks
+
+[20:23:17.000] <mjrosenb>
+*once
+
+[21:56:06.000] <bbouvier>
+11 reviews and needinfos cleared today, i'm free!
+
+[21:56:40.000] <bbouvier>
+/me GOTO bed;
+
+[22:11:12.000] <djvj>
+sstangl: your patch, it reddens jsreftests
+
+[22:15:50.000] <sstangl>
+yes I'm attempting to back it out now
+
+[22:18:48.000] <sstangl>
+it's backed out, panic mode disengage
+
+[22:27:18.000] <mjrosenb>
+for red, itchy patches, try backout </ben_stein_voice>
+
+[22:27:40.000] <sstangl>
+apparently "(function*(){(1, yield 1, 2)})" requires syntax parsing
+
+[23:24:07.000] <nbp>
+bbouvier: is ctz defined on 0?  If ctz is not available, then the substitute is more costly than these operations.
+
+
+2015-01-15
+[07:32:27.000] <bbouvier>
+nbp: pretty sure mfbt's ctz is
+
+[17:52:22.000] <nbp>
+bbouvier: SimdArithPolicy?
+
+[17:53:01.000] <nbp>
+bbouvier: This way, each class of operations will have the same type policy.
+
+[17:53:10.000] <nbp>
+bbouvier: and the Compare one will have a different one.
+
+[19:33:00.000] <sstangl>
+html5 video ads on youtube behave like intentionally-placed jump scares
+
+
+2015-01-16
+[11:28:17.000] <jandem>
+nbp: ping
+
+[12:19:49.000] <nbp>
+jandem: pong
+
+[12:44:40.000] <decoder>
+nbp: so regarding bug 1122199, the crash is also not exploitable? because in some cases, this crashed at a bad address
+
+[12:45:14.000] <nbp>
+decoder: I do not think so.
+
+[12:45:20.000] <decoder>
+ok
+
+[12:45:23.000] <nbp>
+decoder: but I am not a security expert :/
+
+[12:46:02.000] <nbp>
+decoder: to be exploitable we should be writting something, or getting the random-read result.
+
+[14:29:33.000] <jandem>
+nbp: for a JitFrame_Bailout frame, what is it.returnAddress()?
+
+[14:41:32.000] <nbp>
+jandem: the same as any other kind of frames?
+
+[14:42:14.000] <nbp>
+jandem: this is the returnAddress to the caller of the bailing frame.
+
+[15:04:05.000] <jandem>
+nbp: GetPcScript uses that address for the cache lookup
+
+[15:04:37.000] <jandem>
+nbp: won't it give us the script/pc of the caller?
+
+[15:06:49.000] <nbp>
+jandem: no, unless we are using GetPcScript under one of the bailout functions.
+
+[15:06:56.000] <nbp>
+jandem: which I doubt.
+
+[15:07:21.000] <bhackett>
+jandem: ping
+
+[15:07:25.000] <nbp>
+jandem: otherwise, there would be an exit frame, which has a returnAddress into the Jit frame which is calling it.
+
+[15:07:48.000] <nbp>
+jandem: but I don't think we are using the it.returnAddress() on a JitFrame.
+
+[15:08:36.000] <jandem>
+nbp: didn't we fix a bug yesterday where we had a GetPcScript call while we were bailing out, and GetPcScript had to handle Bailout frames?
+
+[15:08:39.000] <jandem>
+bhackett: pong
+
+[15:09:02.000] <bhackett>
+jandem: hi, I’m trying to fix bug 934502 (backtracking allocator can’t spill to arguments slots)
+
+[15:09:08.000] <nbp>
+jandem: yes, this was the same bug.
+
+[15:09:31.000] <bhackett>
+jandem: the issue is that the allocator isn’t free to allocate these slots as it sees fit, near as I can tell because marking other things can mark the space which the Ion frame uses for its arguments
+
+[15:09:42.000] <nbp>
+jandem: and the return address was into the JitFrame_Entry
+
+[15:09:47.000] <bhackett>
+jandem: (near as I can tell, because I don’t have a testcase for the problem)
+
+[15:09:58.000] <nbp>
+jandem: so this is not a big deal. I think.
+
+[15:10:24.000] <bhackett>
+jandem: so I was thinking of just leaving control of the space for the formal arguments entirely left to the allocator to control, and only mark that space through the safepoint info in the callee
+
+[15:10:37.000] <bhackett>
+jandem: do you know which other places can mark the actual arguments being passed in?
+
+[15:10:46.000] <bhackett>
+direct calls from other ion code / baseline, anything else?
+
+[15:11:41.000] <bhackett>
+not sure how this is handled when we enter ion via IonCannon
+
+[15:12:30.000] <jandem>
+bhackett: ok so the argument slots will no longer be guaranteed to hold Values?
+
+[15:12:41.000] <bhackett>
+jandem: yes
+
+[15:13:14.000] <jandem>
+bhackett: MarkFrameAndActualArguments will mark all arguments for a frame
+
+[15:13:24.000] <bhackett>
+jandem: yeah, I need to fix that
+
+[15:13:38.000] <bhackett>
+it needs to mark any extra actuals, but not the formals
+
+[15:14:08.000] <jandem>
+hmm
+
+[15:14:46.000] <jandem>
+bhackett: so the safepoint does contain formal slots already?
+
+[15:15:09.000] <bhackett>
+jandem: yeah, the safepoint will contain all info for how to mark the formal slots
+
+[15:15:13.000] <bhackett>
+for backtracking at least
+
+[15:15:19.000] <bhackett>
+if lsra doesn’t I’ll fix that for it
+
+[15:15:49.000] <jandem>
+bhackett: i don't understand the question, i think MarkFrameAndActualArguments is the only place where we mark Ion frame arguments?
+
+[15:16:06.000] <bhackett>
+jandem: suppose ion frame A calls ion frame B
+
+[15:16:19.000] <bhackett>
+during execution of A it will push the actual arguments onto the stack
+
+[15:16:37.000] <bhackett>
+the space for these arguments is (presumably) shared with the formal/actual arguments of frame B
+
+[15:16:49.000] <bhackett>
+jandem: we can end up marking those slots while tracing both frames A and B
+
+[15:16:56.000] <bhackett>
+in B they are the actual arguments
+
+[15:16:59.000] <bhackett>
+in A they are pushedArguments
+
+[15:18:07.000] <jandem>
+bhackett: right, i didn't realize we marked them in A, i wonder if we can remove that now
+
+[15:18:22.000] <bhackett>
+jandem: well, we can remove it when an ion frame calls another one
+
+[15:18:32.000] <bhackett>
+jandem: but I think we rely on this when the arguments are used by a native call
+
+[15:18:45.000] <bhackett>
+er, an inlined JSNative call
+
+[15:18:51.000] <bhackett>
+I think they provide the rooting in that circumstance
+
+[15:19:43.000] <bhackett>
+jandem: what I was thinking of doing was, assuming that we always trace callee frames before caller frames, keeping a frontier of the top of the formal arguments stack that have been scanned while tracing an ion frame
+
+[15:19:44.000] <jandem>
+bhackett: those should be marked in MarkJitExitFrame
+
+[15:19:48.000] <bhackett>
+ok
+
+[15:19:53.000] <jandem>
+bhackett: the isExitFrameLayout<NativeExitFrameLayout>() case
+
+[15:20:49.000] <bhackett>
+jandem: the pushed arguments might still be needed when there is a GC while some arguments have been pushed but the call hasn’t been made yet
+
+[15:20:58.000] <bhackett>
+jandem: and, what happens when baseline calls into ion code?
+
+[15:21:40.000] <bhackett>
+are the arguments pushed by the baseline frame marked by both the ion frame and baseline frame?
+
+[15:22:09.000] <jandem>
+bhackett: that was the original purpose but i think that's no longer true since we removed MPassArg
+
+[15:22:21.000] <jandem>
+bhackett: see LIRGenerator::lowerCallArguments, it adds StackArgV/T right before the Call
+
+[15:22:29.000] <jandem>
+bhackett: and nothing can run between those and the call itself
+
+[15:22:35.000] <bhackett>
+ok
+
+[15:22:56.000] <jandem>
+bhackett: baseline calls rely on the callee tracing its own arguments 
+
+[15:23:34.000] <jandem>
+bhackett: it copies all arguments on the stack in reverse order so they are not the values that are on the caller's expression stack
+
+[15:23:37.000] <bhackett>
+jandem: ok, so the callee really is always responsible for tracing its own arguments?
+
+[15:24:31.000] <bhackett>
+assuming I remove the pushedArguments stuff
+
+[15:24:36.000] <jandem>
+bhackett: i think so, other than the callArguments thing
+
+[15:24:42.000] <jandem>
+*pushedArguments
+
+[15:24:43.000] <jandem>
+yes
+
+[15:24:46.000] <bhackett>
+jandem: great, thanks!
+
+[15:24:56.000] <h4writer>
+bhackett, just throwing something here. But if frame A calls to frame B. Than the agruments pushed in frame A >= actual arguments in B. AND e.g. the fun.apply optimization takes the arguments from the pushedarguments!
+
+[15:24:57.000] <bhackett>
+I’ll remove pushedArguments and fix MarkFrameAndActualArguments then
+
+[15:25:46.000] <jandem>
+bhackett, h4writer: oh good point, yeah there may be places other than GC marking that read argv[i], like arguments[i] :(
+
+[15:26:05.000] <bhackett>
+well, if |arguments| is used in the function then the formals will be treated as escaping
+
+[15:26:14.000] <bhackett>
+but I need to check what foo.arguments does
+
+[15:26:19.000] <bhackett>
+its behavior changed a while ago
+
+[15:26:32.000] <bhackett>
+is it still able to read arguments from the current activation?
+
+[15:26:56.000] <jandem>
+nbp: ^ i think it uses the safepoint/snapshot?
+
+[15:29:53.000] <bhackett>
+jandem: CopyScriptFrameIterArgs uses a ScriptFrameIter and |unaliasedForEachActual|
+
+[15:29:59.000] <bhackett>
+so it should use the safepoint
+
+[15:30:04.000] <bhackett>
+it reads a copy of the current state of each actual
+
+[15:30:19.000] <nbp>
+/me read the log
+
+[15:30:25.000] <bhackett>
+and with lsra we definitely don’t require those actuals to all be in their original stack placement
+
+[15:31:30.000] <jandem>
+bhackett: there's also unaliasedForEachActual in JitFrameIterator that reads argv(), but it asserts isBaselineJS()...
+
+[15:37:11.000] <nbp>
+bhackett: jandem: pushedArguments was needed to mark arguments of calls such as   foo(a, bar(), c)
+
+[15:37:24.000] <nbp>
+as we might have half of the arguments pushed on the stack.
+
+[15:37:53.000] <nbp>
+and which are not part of the latest callee.
+
+[15:38:32.000] <nbp>
+if we are trying to mark within bar's call, we would not mark "c".
+
+[15:38:52.000] <bhackett>
+nbp: jandem pointed out above that lowerCallArguments now waits until right before the call (in this case, the one to foo) to push the arguments on the stack
+
+[15:39:23.000] <nbp>
+oh, then yes, we can get rid of it :)
+
+[15:39:36.000] <bhackett>
+nbp: within bar(), “c” hasn’t executed yet.  I think the issue earlier would be that within bar(), if we didn’t have pushedArguments then “a” wouldn’t have been marked, even though it is live
+
+[15:40:10.000] <bhackett>
+but since MPassArg is gone and the stack args aren’t pushed until the call to foo(), the vreg for “a” will still be live at the call to bar(), and will be marked as normal as part of the safepoint
+
+[15:40:10.000] <bhackett>
+cool
+
+[15:42:16.000] <nbp>
+for foo.arguments, we are reading the formal arguments from the snapshot,and the actual arguments from the stack.
+
+[15:42:59.000] <nbp>
+and we might need the safepoint to figure out register allocations.
+
+[15:43:22.000] <nbp>
+jandem: ^ sorry that would be too easy otherwise :P
+
+[15:43:51.000] <nbp>
+except that the safepoint happens only for the generation of the MachineState which is used by the Snapshot ;)
+
+[15:46:55.000] <nbp>
+bhackett: if |arguments| is used, then yes we take a snapshot of the current state, but they do not alias anymore, you have no way to have a live view, nor a way to write back.
+
+[15:47:18.000] <bhackett>
+ok
+
+[15:49:31.000] <nbp>
+for the above, note that we might also read the actual arguments from the snapshot, if we are requesting the list of arguments of an inlined frame.
+
+[18:11:53.000] <mjrosenb>
+am I ever allowed to write to the output before a bailout?
+
+[19:21:47.000] <mjrosenb>
+/me -> lunch
+
+[21:08:10.000] <luke>
+sunfish: whoa, i didn't know we had c++ ion tests
+
+[21:08:25.000] <luke>
+cool
+
+[21:12:41.000] <sunfish>
+we totally do!
+
+[22:23:04.000] <mjrosenb>
+luke: we've been adding them slowly for a while now.
+
+
+2015-01-17
+[22:13:43.000] <arthurg>
+Hi. Is this the right channel to ask about Spidermonkey internals? Could not find dedicated channel.
+
+[22:20:33.000] <ehoogeveen>
+arthurg: Here for the JITs or #jsapi for the rest, though there aren't usually a lot of people around during the weekend
+
+[22:21:09.000] <arthurg>
+ok, thanks
+
+
+2015-01-19
+[12:39:26.000] <decoder>
+anyone who might have a clue:
+
+[12:39:29.000] <decoder>
+if I have this instruction:
+
+[12:39:30.000] <decoder>
+=> 0x7ffff672f368:      movabs $0x7fffffffffff,%rbx
+
+[12:39:33.000] <decoder>
+which SIGTRAPs
+
+[12:39:39.000] <decoder>
+what's the crash address?
+
+[12:39:55.000] <decoder>
+as far as I understand, this is a mov [$0x7fffffffffff], %rbx
+
+[12:40:04.000] <decoder>
+so it's trying to access 0x7fffffffffff, is that right?
+
+[13:24:42.000] <nbp>
+decoder:  (gdb) x /i $pc - 1  
+
+[13:25:13.000] <decoder>
+nbp: ah there's an int3
+
+[13:25:21.000] <decoder>
+that sucks :( how should my automation detect that >.<
+
+[13:26:14.000] <nbp>
+decoder: I guess we could change the implementation of masm.breakpoint() to produce 2 instead of 1.
+
+[13:26:41.000] <decoder>
+well. i should rather be able to detect this independently of the product
+
+[13:26:48.000] <decoder>
+maybe I really need to look at the last instruction too
+
+[13:27:03.000] <nbp>
+otherwise the SIGTRAP is related to the int3 ;)
+
+[15:06:41.000] <decoder>
+Assertion failure: Baseline OSR lastProfilingFrame mismatch., at /srv/repos/mozilla-central/js/src/jit/MacroAssembler.cpp:1324
+
+[15:06:41.000] <decoder>
+Simulator hit BKPT.
+
+[15:06:41.000] <decoder>
+0xf771b9bcbash: llvm-mc: command not found
+
+[15:06:44.000] <decoder>
+oh wtf
+
+[15:06:46.000] <decoder>
+nbp: ^^
+
+[15:07:10.000] <decoder>
+who built an interactive prompt in there and had it enabled in --fuzzing-safe?
+
+[15:08:20.000] <decoder>
+jandem: ^^
+
+[15:09:18.000] <jandem>
+decoder: that's been there since we added the simulator, but we should probably disable it with fuzzing-safe yes :(
+
+[15:09:36.000] <decoder>
+jandem: i never noticed. this probably breaks all fuzzing on the arm simulator when hitting a breakpoint
+
+[15:09:39.000] <decoder>
+can you make a patch for that?
+
+[15:10:36.000] <jandem>
+decoder: yes will do in a bit, in the middle of debugging a gaia crash..
+
+[15:14:39.000] <decoder>
+jandem: thanks!
+
+[15:20:11.000] <jandem>
+decoder: np
+
+[15:26:05.000] <nbp>
+decoder: Yeah I have the same error with the ARM simulator
+
+[15:26:28.000] <nbp>
+jandem: the problem is that this is a silent failure if llvm-mc is not present
+
+[15:27:33.000] <nbp>
+jandem: at least in the test suite.
+
+[15:29:07.000] <jandem>
+nbp: we should probably require an env var or shell flag for the builtin debugger
+
+[15:29:25.000] <jandem>
+nbp: and else MOZ_CRASH
+
+[15:31:06.000] <jandem>
+decoder: didn't you have a crash under AssertValidObjectPtr?
+
+[15:31:54.000] <decoder>
+jandem: checking
+
+[15:32:19.000] <jandem>
+i've a patch that makes gaia calendar tests crash like that
+
+[15:32:23.000] <jandem>
+but no idea why yet
+
+[15:35:12.000] <decoder>
+jandem: nope, nothing
+
+[15:36:15.000] <jandem>
+decoder: sorry, must have seen it somewhere else then, thanks
+
+[15:57:16.000] <jandem>
+nbp: ping
+
+[16:01:33.000] <nbp>
+jandem: pong
+
+[16:02:25.000] <jandem>
+nbp: i've an annoying problem and i'm not sure what's the best way to fix it,
+
+[16:02:38.000] <nbp>
+/me run away …
+
+[16:02:45.000] <jandem>
+:D
+
+[16:02:47.000] <nbp>
+jandem: what is the problem?
+
+[16:03:16.000] <nbp>
+jandem: is that the assertValidObjectPtr above?
+
+[16:03:18.000] <jandem>
+nbp: so if we do polymorphic inlining in IonBuilder atm, we add MConstant(target) for each callee and everything works
+
+[16:04:03.000] <nbp>
+ok, I know a bit about this code
+
+[16:04:18.000] <jandem>
+nbp: for bug 900849 i want to handle the case where we don't know which particular JSFunction it is, because we only have a TypeObject. In this case we don't add the MConstant, which is fine except..
+
+[16:04:45.000] <jandem>
+nbp: if one of the callee loads something from its scope chain, we will host the MFunctionEnvironment etc above the FunctionDispatch
+
+[16:05:07.000] <jandem>
+nbp: that's what caused the AssertValidObjectPtr crash
+
+[16:06:51.000] <nbp>
+2 of them are lambdas ?
+
+[16:07:04.000] <nbp>
+both created in the same function?
+
+[16:07:16.000] <jandem>
+nbp: in this case 2 lambdas, different scope chains
+
+[16:07:44.000] <nbp>
+and we have no typeObject for the call object :/
+
+[16:08:19.000] <jandem>
+nbp: that doesn't matter right? it's just that we load the scope chain for one of them and hoist it above the dispatch
+
+[16:09:07.000] <nbp>
+well … the functionenvironment are returning the scope chain, so we don't want to be hoisting loads as well.
+
+[16:09:56.000] <nbp>
+and this is the kind of thing that we usually do with an MGuard when we do it on an object.
+
+[16:10:12.000] <nbp>
+but we don't have any MGuard on the scope chain.
+
+[16:10:42.000] <jandem>
+i think i just want some kind of Nop that's not movable, and use that for the callee
+
+[16:13:08.000] <nbp>
+or just have an MScopeChainGuard on the function environment result which has the right alias set to prevent loads from being hoisted, and prevent this guard from being folded.
+
+[16:13:46.000] <nbp>
+and not congruent with anything, unless we can later garantee that this is the same environment.
+
+[16:14:19.000] <nbp>
+which will be a nop, yes.
+
+[16:15:31.000] <nbp>
+still, I wonder, what would happen if we do a MFunctionEnvironment on a top-level function, would we load a null JSObject that we would attempt to mark later?
+
+[16:16:59.000] <jandem>
+nbp: the environment in that case is the global object probably
+
+[16:17:17.000] <nbp>
+jandem: even in the JSFunction object?
+
+[16:18:19.000] <jandem>
+nbp: you mean wit the patch right? without the patch we add a MConstant so we always load from the right JSFunction
+
+[16:18:22.000] <jandem>
+*with
+
+[16:18:39.000] <nbp>
+yes.
+
+[16:18:49.000] <nbp>
+I guess you want to support inlining lambdas?
+
+[16:19:14.000] <jandem>
+nbp: yes, we can do that already just not the polymorphic case
+
+[16:19:15.000] <nbp>
+which means that the TypeObject is not capable of returning a singleton object which would be valid.
+
+[16:21:18.000] <jandem>
+nbp: yes
+
+[16:22:15.000] <nbp>
+so, if we have a valid JSObject* while reading the environment, the problem is to prevent folding the loads.
+
+[16:22:30.000] <nbp>
+otherwise, we should prevent folding the MFunctionEnvironment.
+
+[16:24:37.000] <jandem>
+nbp: i think i'll add a non-movable/non-foldable nop instruction instead of the MConstant when we do the polymorphic inlining, so that we don't need a store alias set
+
+[16:24:40.000] <nbp>
+jandem: I guess in both case this can be handled with a No-op which has the proper alias set, and thus the MFunctionEnvironment should probably have an additional alias set for lambdas.
+
+[16:25:15.000] <nbp>
+jandem: especially if this is not a constant.
+
+[16:25:43.000] <nbp>
+jandem: does that help?
+
+[16:27:08.000] <jandem>
+nbp: yeah though i don't think we even need the alias set if we just make the nop non-movable and non-foldable
+
+[16:27:38.000] <jandem>
+nbp: as it will be explicit in the mir
+
+[16:28:08.000] <jandem>
+/me writes a shell test
+
+[16:29:34.000] <nbp>
+the problem is that this add more things in the data-flow.
+
+[16:30:18.000] <nbp>
+and then this add complexity for matching, then the instruction has to be lowered as a copy of its input.
+
+[16:31:09.000] <nbp>
+at least this is my understanding of why all our guards are not part of the data-flow, and I kind of agree.
+
+[16:53:45.000] <bhackett>
+jandem: ping
+
+[16:57:25.000] <jandem>
+bhackett: pong
+
+[16:57:37.000] <bhackett>
+jandem: hi, do you know when you’ll be able to do those unboxed object reviews?
+
+[16:57:55.000] <jandem>
+bhackett: sorry, will get to them this week
+
+[16:58:03.000] <bhackett>
+ok, thanks
+
+[16:59:53.000] <jandem>
+hopefully tomorrow
+
+[16:59:56.000] <jandem>
+just a lot of requests lately and it's hard to get any real work done
+
+[17:06:00.000] <nbp>
+djvj: jandem: why do we have a difference between the rectifier frame on x86/x64? Why do we have an extra frame pointer in the x86 one?
+
+[17:07:48.000] <jandem>
+nbp: good question.. does the blame patch/bug help?
+
+[17:09:18.000] <nbp>
+/me looking at Bug 805877 …
+
+[17:19:02.000] <nbp>
+hum … the comment does not seems to explain itself :/
+
+[17:20:00.000] <nbp>
+Do we always push a frame pointer ?!
+
+[17:20:23.000] <nbp>
+why are we doing that, especially, why are we doing that on x86 ?!
+
+[17:20:40.000] <nbp>
+we already have the descriptor, we don't need both.
+
+[17:21:26.000] <nbp>
+and this miss-align everything else which is pushed on the stack after, which means that on x86, we would be wasting 12 bytes for storing an extra descriptor :/
+
+[17:23:02.000] <nbp>
+djvj: ^
+
+[18:07:13.000] <jandem>
+nbp: r? http://paste.fedoraproject.org/171512/42169073/ this fixes the gaia test and is the simplest/safest fix i think
+
+[18:07:42.000] <jandem>
+fwiw i think the mozilla pastebin is much harder to read: http://pastebin.mozilla.org/8252883
+
+[18:07:57.000] <jandem>
+with those different line colors
+
+[18:08:49.000] <jandem>
+nbp: does it still work if you remove it on x86?
+
+[18:11:17.000] <jandem>
+or djvj: ^
+
+[18:35:29.000] <djvj>
+nbp: looking
+
+[19:25:49.000] <jandem>
+djvj: can you r? the small followup fix ^ for the poly inlining failure? there's a comment but i can also explain it here
+
+[19:26:54.000] <djvj>
+jandem: sure
+
+[19:27:15.000] <djvj>
+jandem: in exchange, can you tell me a bit about unwound frames in the jit?
+
+[19:27:30.000] <djvj>
+specifically, when and how Unwound_IonJS, Unwound_BaseilneJS, and Unwound_BaselineStub come into play :)
+
+[19:28:24.000] <djvj>
+jandem: oh wait, I was looking in the bug for the followup-fix
+
+[19:28:37.000] <jandem>
+djvj: sure, let me check some code
+
+[19:29:19.000] <jandem>
+djvj: no it was the pastebin, basically the issue was that we were no longer using an MContant(callee), so LICM could hoist MFunctionEnvironment + MLoadFixedSlot etc above the dispatch instruction
+
+[19:31:15.000] <jandem>
+djvj: so i changed that case to add a nop that's never moved
+
+[19:31:41.000] <djvj>
+jandem: what's the MFunctionEnvironment and MLoadFixed slot being generated for?
+
+[19:31:49.000] <djvj>
+jandem: well, the MFunctionEnvironment makes sense
+
+[19:31:53.000] <djvj>
+jandem: what MLoadFixedSlot?
+
+[19:32:11.000] <jandem>
+djvj: so the environment gets the call object, the LoadFixedSlot gets a slot from that
+
+[19:32:31.000] <jandem>
+djvj: so the callee accesses something on its scope chain, basically
+
+[19:34:05.000] <djvj>
+djvj: well, you were adding support for non-MConstant callees for inlining right?
+
+[19:34:21.000] <djvj>
+jandem: why would it hoist above that non-constant callee?
+
+[19:35:22.000] <jandem>
+djvj: before the patch we'd always add MConstant, so it's alwayas fine to hoist the whole MConstant <- MFunctionEnvironment <- MLoadFixedSlot chain
+
+[19:35:27.000] <jandem>
+*always
+
+[19:35:56.000] <jandem>
+djvj: if we don't add MConstant, we'll have $callee <- MFunctionEnvironment <- MLoadFixedSlot
+
+[19:36:03.000] <djvj>
+ok, and in the new case we'll have  MSomeCalleProducer <- MFunctionEnvironment <- MLoadFixedSlot
+
+[19:36:06.000] <djvj>
+yhean
+
+[19:36:36.000] <djvj>
+right
+
+[19:36:40.000] <jandem>
+yes
+
+[19:37:41.000] <jandem>
+the problem is that we can't hoist MFunctionEnvironment <- MLoadFixedSlot on some unknown callee, because it could be one of the other callees
+
+[19:38:18.000] <djvj>
+oh, and the callee gets computed earlier, well before the guard + dispatch?
+
+[19:38:35.000] <jandem>
+djvj: yeah, it could be passed as argument to us or something
+
+[19:38:54.000] <djvj>
+ok that makes sense
+
+[19:39:18.000] <djvj>
+jandem: but is that a correctness issue?
+
+[19:39:27.000] <djvj>
+both MFunctionEnvironmet and MLoadFixedSlot are effectless
+
+[19:39:44.000] <djvj>
+so them getting hoisted might be a perf issue, but it shouldn't cause correctness problems.
+
+[19:39:48.000] <djvj>
+is GVN unifying them/
+
+[19:39:48.000] <djvj>
+?
+
+[19:40:20.000] <jandem>
+djvj: it caused gaia test crashes because the MLoadFixedSlot (or MLoadSlot) can be out of bounds
+
+[19:40:36.000] <djvj>
+wait.. that shouldn't be an issue either..
+
+[19:40:37.000] <djvj>
+hmm
+
+[19:40:41.000] <jandem>
+if the other call object doesn't have as many slots
+
+[19:40:47.000] <jandem>
+s/other/actual
+
+[19:40:51.000] <djvj>
+oh..
+
+[19:40:56.000] <djvj>
+ok, so TI is introducting information in the callee
+
+[19:41:04.000] <djvj>
+and the hoister is losing the context for that
+
+[19:41:12.000] <djvj>
+and pulling it upt and out of the context
+
+[19:41:14.000] <djvj>
+where it's no longer valid
+
+[19:41:32.000] <djvj>
+ew
+
+[19:42:30.000] <jandem>
+yeah it's a GETALIASEDVAR that knows which slot it has to load from, but that's only valid if the function dispatch branches to it
+
+[19:42:31.000] <djvj>
+ok, patch looks good, small nit:
+
+[19:43:05.000] <djvj>
+In the comment in IonBuilder.cpp, it says "Use the MConstant in the inline resume point and on stack."
+
+[19:43:24.000] <djvj>
+it's no longer just an MConstant..
+
+[19:43:31.000] <djvj>
+something like "Use the inlined callee definition in the ..."
+
+[19:43:43.000] <djvj>
+r+
+
+[19:43:59.000] <jandem>
+djvj: oh, good point, thanks
+
+[19:44:20.000] <jandem>
+djvj: so about the Unwound_* stuff, is it causing problems?
+
+[19:44:45.000] <djvj>
+jandem: this suggests some general notion of having no-op guard instructions that serve as barriers for contextual information
+
+[19:45:25.000] <djvj>
+jandem: yeah.  my stack frame walker is running into unwound frames.  I just want to make sure I understand where they come into play
+
+[19:45:42.000] <djvj>
+jandem: an unwound frame is, layout-wise, the same as an exit frame right?
+
+[19:46:17.000] <djvj>
+and it will always only show up in situations where the "callee" is in C++ land?
+
+[19:46:26.000] <jandem>
+djvj: what we do for bounds checks etc is "chaining it" in the MIR, but that doesn't work for MFunctionDispatch because it's a ControlInstruction, hence the "no-op chaining instruction"
+
+[19:47:16.000] <djvj>
+jandem: yeah, that makes sense.
+
+[19:47:48.000] <djvj>
+jandem: if at some point we want to do type-specialization in conditionals (i.e. extract type information from conditionals in the code, and have type information apply selectively to sub-blocks in JS code).. then this will become an issue
+
+[19:49:04.000] <djvj>
+e.g. we realize that (pt.x : Int) implies (pt.y : Int), and we see in the code if (is_int(pt.x)) { ... }, we put constraints for pt.y : Int, within that block.. (far fetched.. but interesting to think about)
+
+[19:49:26.000] <jandem>
+djvj: yeah, makes sense
+
+[19:50:05.000] <djvj>
+jandem: anyway, the unwound stuff.. lemme find the source code ref..
+
+[19:52:20.000] <djvj>
+jandem: https://dxr.mozilla.org/mozilla-central/source/js/src/jit/JitFrames.cpp#2897
+
+[19:52:33.000] <djvj>
+jandem: I'm crashing in this function, because the prevFrameType I'm pulling out is unexpected
+
+[19:53:37.000] <djvj>
+note that I don't handle any Unwound frames here.. and that was for the same reason I don't handle exit frames - because they will never show up.  I had assumed Unwound frames (like with exit frames), would always be the "last frame" in an activation, so ++ wouldn't ever have to deal with it.
+
+[19:53:45.000] <djvj>
+this assumption is breaking and I don't know why
+
+[19:53:53.000] <jandem>
+djvj: looking
+
+[19:54:21.000] <jandem>
+djvj: why don't we have an exit frame there? what happens if we have C++ -> JIT -> C++ <profiler interrupt>
+
+[19:54:41.000] <djvj>
+jandem: the iterator will be initialized off of the exit frame
+
+[19:54:54.000] <jandem>
+djvj: ok, the issue is probably this:
+
+[19:54:55.000] <djvj>
+every frame prior to that should not be an exit frame
+
+[19:55:02.000] <djvj>
+(this only covers the frames in a single activation)
+
+[19:55:09.000] <jandem>
+right
+
+[19:55:37.000] <jandem>
+djvj: ok so HandleException has this problem: if it unwinds past a JIT frame, it has to "pop" that frame somehow because otherwise debugger hooks get confused
+
+[19:56:21.000] <jandem>
+djvj: like let's say we have f -> g -> h -> i frames, and i() throws,
+
+[19:56:29.000] <djvj>
+ok
+
+[19:56:34.000] <djvj>
+/me listens
+
+[19:56:35.000] <jandem>
+then we enter the exception handler
+
+[19:56:48.000] <jandem>
+let's assume none of those scripts on the stack have try-catch
+
+[19:56:54.000] <jandem>
+so we will unwind them all
+
+[19:57:21.000] <jandem>
+the debugger happens to be enabled, so we have to call onExceptionUnwind for each frame
+
+[19:57:44.000] <jandem>
+this can call back into JS, where we can do dbg.getNewestFrame()  (or what the right name is)
+
+[19:58:06.000] <djvj>
+jandem: but that call back into JS will be from the exception handler, no?
+
+[19:58:21.000] <djvj>
+jandem: it should still go   Exit -> C++ Exception Handler -> Debugger JS Activation
+
+[19:58:31.000] <jandem>
+djvj: true
+
+[19:58:46.000] <jandem>
+but for example if we're unwinding past "g" atm, we don't want that getNewestFrame() call to return "i", right?
+
+[19:59:01.000] <djvj>
+ah
+
+[19:59:05.000] <jandem>
+so that's one of the things unwound frames are used for,
+
+[19:59:21.000] <djvj>
+so we successively pop frames and set the next one to be the top frame in JitActivation, and mark it with Unwound_* ?
+
+[19:59:30.000] <jandem>
+we set jitTop to some other frame and turn "g" into an unwound frame
+
+[19:59:33.000] <jandem>
+yeah exactly
+
+[20:00:25.000] <djvj>
+so is this a race, maybe?  I'm profiling after it sets the frame type to Unwound_, but not before it gets set as the new JitTop.. ?
+
+[20:01:18.000] <jandem>
+does it start at jitTop or at its own pointer? i thought it was the latter and that would explain it, but if it starts at jitTop, hmm
+
+[20:01:36.000] <jandem>
+djvj: is it hard to trigger? 
+
+[20:01:45.000] <djvj>
+jandem: oh, right.. it does start at its own pointer..
+
+[20:01:56.000] <djvj>
+that was the whole point of my patch :)
+
+[20:02:02.000] <jandem>
+yeah :)
+
+[20:02:09.000] <djvj>
+ok, so lastProfilingFrame still points to the tail frame
+
+[20:02:24.000] <jandem>
+is HandleException on the stack btw?
+
+[20:02:39.000] <djvj>
+I lost the debug session, but I'll try to get it back
+
+[20:03:14.000] <jandem>
+we also use this in some other places (debugger onPop, bailout) but the idea is the same
+
+[20:03:26.000] <jandem>
+and i think those cases will all end up in HandleException too
+
+[20:04:46.000] <djvj>
+I think there's a windows crashreport I can check
+
+[20:05:13.000] <jandem>
+was just curious, it probably doesn't matter
+
+[20:05:55.000] <djvj>
+I guess the solution is to always update lastProfilignFrame when updating jitTop, when profiling is on
+
+[20:06:38.000] <djvj>
+we might have to suppress profiling, because there the frame type change and the lastProfilingFrame update has to happen atomically
+
+[20:07:06.000] <jandem>
+djvj: i was going to say it probably doesn't matter if the profiler shows those extra frames, but what you said is nicer
+
+[20:07:15.000] <jandem>
+djvj: and that way we don't have to check for those unwound* types
+
+[20:07:51.000] <djvj>
+jandem: my way is a bit more heavyweight, and involves profiler logic seeping into other places.. which is one of the things I was trying to avoid
+
+[20:08:05.000] <djvj>
+jandem: maybe just allowing those frame types is fine..
+
+[20:08:16.000] <jandem>
+djvj: do lastProfilingFrame and jitTop point at the same location in the frame?
+
+[20:08:50.000] <djvj>
+jandem: I think so.  lastProfilingFrame points at the returnAddr
+
+[20:09:02.000] <djvj>
+so,  lastProfilingFrame -> [ ReturnAddr, Descriptor, ... ]
+
+[20:10:07.000] <djvj>
+jandem: actually, I think I'll just modify the ++ operator to accept those frame types.  One of the reasons I wanted to get away from the old SPS implementation is precisely the situation where the general runtime had to care about making sure it played nice with the profiler.
+
+[20:11:28.000] <djvj>
+jandem: ok, thanks for the help!  I think I'm good.  This should be a quick 3-line patch.
+
+[20:11:30.000] <jandem>
+djvj: is it possible to trigger those interrupts in the shell and make them hit when we're inside the exception handler? maybe with some debugger hook that calls into JS and gives the profiler some time, or a loop that throws and then catches a few frames up on the stack...
+
+[20:11:51.000] <djvj>
+jandem: maybe
+
+[20:12:18.000] <djvj>
+jandem: I'm going to fix this up and give a build to some of the guys here that have been running into it, and just smoke test it
+
+[20:12:39.000] <jandem>
+djvj: sounds good and seems like it's the easiest fix
+
+[20:12:56.000] <djvj>
+jandem: were you asking about that so that we coudl write up a test case?
+
+[20:13:20.000] <jandem>
+djvj: yeah and was wondering if the fuzzers could hit this
+
+[20:13:54.000] <djvj>
+I think they should be able to
+
+[20:14:04.000] <djvj>
+if they were able to hit the old pseudostack bugs, they should be able to hit this
+
+[20:14:12.000] <djvj>
+it's the same basic kind of corner cases in play
+
+[20:14:23.000] <jandem>
+heh, crash-stats comment "was peacefully reading an HN thread"
+
+[20:14:36.000] <jandem>
+djvj: cool
+
+[20:14:39.000] <djvj>
+they probably haven't yet simply because it landed on friday.
+
+[20:16:16.000] <jandem>
+ok
+
+[20:16:57.000] <djvj>
+rol.  "did nothing"
+
+[20:17:30.000] <jandem>
+djvj: the signature is on crash-stats and the 4 reports i opened are all hitting the MOZ_CRASH at the end so that's good
+
+[20:19:11.000] <djvj>
+quickly trending in topcrashers
+
+[20:21:00.000] <jandem>
+djvj: i saw shu was posting followup patches already, this will be a lot of fun to try out on jquery etc
+
+[20:21:38.000] <djvj>
+indeed
+
+
+2015-01-20
+[07:59:58.000] <shu>
+jandem: followup patches? you mean the optimization tracking stuff?
+
+[08:48:13.000] <jandem>
+shu: yeah
+
+[08:52:12.000] <shu>
+jandem: yeah! can't wait to get something really rough and juts play with it with stuff in the wild
+
+[08:53:36.000] <jandem>
+shu: indeed :)
+
+[13:38:43.000] <nbp>
+jandem: (18:07:13) nbp: r? -- I really don't know if I like having it as part of the data flow. 
+
+[13:40:52.000] <jandem>
+nbp: it was the simplest fix and consistent with what we do for bounds checks etc
+
+[13:41:08.000] <jandem>
+nbp: do you think bounds checks etc should also not be represented like that?
+
+[13:41:36.000] <nbp>
+yes.
+
+[13:42:10.000] <nbp>
+these are annotations on the data, not a new data.
+
+[13:42:32.000] <nbp>
+some of these annotation might need some code or not.
+
+[13:43:00.000] <nbp>
+but this should not change the data flow.
+
+[13:44:47.000] <nbp>
+for example, it might be easier to move bounds check to earlier point in the control flow, by doing some mutation of the bound check based on linear algebra, without replacing the operands of one by another.
+
+[13:46:28.000] <nbp>
+I think we made a terrible job at giving a name to these annotation.
+
+[13:47:32.000] <nbp>
+for example, if we have bound-checked "i", do we know anything about "i + 1" ?
+
+[13:47:53.000] <nbp>
+and the opposite.
+
+[13:49:32.000] <nbp>
+I tihnk that the instructions which are making the hypothesis should have transparent-operand (dependency) on these annotations, without having these annotations as part of the data-flow.
+
+[13:50:41.000] <nbp>
+such that, if an annotation can be proved / folded, then this does not change the data-flow, only this side-graph.
+
+[13:54:48.000] <nbp>
+hum … I wonder if we could generalize everything like that.  Such that one simple instruction, will depends on a predicate, which can later be folded independently of the instruction.
+
+[13:56:32.000] <nbp>
+currently our predicates are part of the instructions which are doing the coercion, but they don't have to, and if we manage to proove that the predicates are true, then we can do the coercion without any runtime check.
+
+[13:57:03.000] <nbp>
+in a similar way as we are doing for every optimized instruction today.
+
+[13:58:04.000] <nbp>
+Range Analysis is trying to remove the guards, and to specialize the instructions (if we can proove even more guards to be ok.)
+
+[14:00:22.000] <nbp>
+I guess I should keep this idea, make a prototype of a few multiple thousands lines, get it refused for a year or so, and then be asked to do it mainstream once others got it implemented in their engines …
+
+[15:01:45.000] <h4writer>
+the lowering and codegen still feels strange without all those "return" statements
+
+[15:53:22.000] <mjrosenb>
+uh-oh
+
+[15:53:37.000] <mjrosenb>
+that sounds like it is not going to be a fun change to rebase around.
+
+[16:06:55.000] <nbp>
+h4writer: Yeah, I had the same feeling for a while.
+
+[16:08:03.000] <nbp>
+Yeah, finally the "git diff" is now considering the fact that I am coding in a C-like language
+
+[17:55:15.000] <nbp>
+jandem: thanks for the ARM simulator :)
+
+[17:58:59.000] <jandem>
+nbp: :)
+
+[22:43:45.000] <sstangl>
+h4writer: ping
+
+[22:43:49.000] <h4writer>
+sstangl, pong
+
+[22:44:06.000] <sstangl>
+h4writer: what's the current best way to figure out where execution time is spent in a JS script?
+
+[22:44:53.000] <h4writer>
+sstangl, depends on how hard it is hitting IonMonkey/Baseline
+
+[22:45:06.000] <h4writer>
+sstangl, oprofiler for non-ionmonkey/baseline stuff
+
+[22:45:10.000] <sstangl>
+mostly ion, yeah.
+
+[22:45:23.000] <h4writer>
+sstangl, you can try tracelogger
+
+[22:45:30.000] <sstangl>
+I tried using the tracelogger, but tracelogger.html is giving me a ton of syntax errors
+
+[22:45:46.000] <h4writer>
+sstangl, uh? It works locally here
+
+[22:46:13.000] <sstangl>
+engine.js:107 failed with "too much recursion", and every tl-dict.* file gave a syntax error, although on manual inspection the files look fine
+
+[22:46:36.000] <h4writer>
+sstangl, the syntax errors are nothing
+
+[22:46:37.000] <sstangl>
+hm.
+
+[22:46:44.000] <h4writer>
+sstangl, did you update your engine.js file?
+
+[22:46:52.000] <sstangl>
+I just pulled from the repo, yeah
+
+[22:47:08.000] <h4writer>
+sstangl, did you run on a recent mozilla build?
+
+[22:47:19.000] <h4writer>
+sstangl, with env: TLLOG=Default TLOPTIONS=EnableMainThread,EnableOffThread,EnableGraph
+
+[22:47:34.000] <sstangl>
+h4writer: I ran the shell from mozilla-central with those envvars
+
+[22:47:45.000] <sstangl>
+does it require full browser?
+
+[22:48:02.000] <h4writer>
+sstangl, to capture not
+
+[22:48:13.000] <h4writer>
+(only to view the html file ;))
+
+[22:48:28.000] <h4writer>
+sstangl, is it a small testcase?
+
+[22:48:39.000] <h4writer>
+sstangl, else I would be very interested in trying it here locally
+
+[22:50:15.000] <sstangl>
+h4writer: https://people.mozilla.org/~sstangl/tracelogging-error.tar.bz2
+
+[22:50:28.000] <sstangl>
+I nuked all the tl-* files and re-ran the trace, so they're not stale.
+
+[22:54:00.000] <h4writer>
+sstangl, looking
+
+[22:57:29.000] <h4writer>
+sstangl, ok, the data in the tl-* file seems strange
+
+[22:57:43.000] <h4writer>
+sstangl, it doesn't contain a lot
+
+[22:58:23.000] <sstangl>
+h4writer: this was by running an opt x86_64 js shell on shumway's shell.js -x arewefastyet/benchmarks/shumway/deltablue.swf
+
+[22:59:54.000] <h4writer>
+sstangl, aha, it only contains TL_Internal :0
+
+[22:59:56.000] <h4writer>
+sstangl, hu
+
+[23:00:05.000] <h4writer>
+sstangl, how recent is your mozilla build?
+
+[23:00:10.000] <sstangl>
+about 30 minutes
+
+[23:00:30.000] <h4writer>
+sstangl, did tracelogger report something in the shell when executing?
+
+[23:00:59.000] <sstangl>
+h4writer, nope
+
+[23:02:32.000] <h4writer>
+sstangl, I'm gonna try to repro. Since that log is so totally wrong
+
+[23:03:12.000] <h4writer>
+sstangl, so just running deltablue on shumway shell, right?
+
+[23:09:30.000] <sstangl>
+h4writer: yeah, -x deltablue.swf
+
+[23:10:47.000] <h4writer>
+sstangl, running it locally gives me something totally different with much more information
+
+[23:11:23.000] <sstangl>
+TLLOG=DEFAULT TLOPTIONS=EnableMainThread,EnableOffThread,EnableGraph ~/dev/gecko-dev/js/src/opt64/js/src/js build/ts/shell.js -x ~/dev/arewefastyet/benchmarks/shumway/deltablue.swf
+
+[23:11:27.000] <sstangl>
+invocation line look alright to you?
+
+[23:11:47.000] <sstangl>
+oh, "Default".
+
+[23:11:48.000] <h4writer>
+sstangl, "Default"
+
+[23:11:53.000] <sstangl>
+/me smacks his face
+
+[23:12:49.000] <h4writer>
+sstangl, that makes sense, why it only recorded TL_Internal events
+
+[23:13:28.000] <h4writer>
+sstangl, yeah I can repro with that command
+
+[23:13:47.000] <h4writer>
+sstangl, I'll open a bug for the too much recursion in that case ;)
+
+[23:13:58.000] <sstangl>
+h4writer: heh. Got it working now, thank you!
+
+[23:16:24.000] <h4writer>
+sstangl, np
+
+[23:19:13.000] <sstangl>
+h4writer: how do I use reduce.py? It doesn't seem to be emitting an output file.
+
+[23:19:21.000] <sstangl>
+(I followed the directions >_>)
+
+[23:19:35.000] <h4writer>
+sstangl, ohoh. I think that might be my fault
+
+[23:20:26.000] <h4writer>
+sstangl, let me check if it hits the case i'm thinking about
+
+[23:22:56.000] <h4writer>
+sstangl, did you use "pypy" ?
+
+[23:23:00.000] <sstangl>
+h4writer: yeah
+
+[23:23:17.000] <h4writer>
+sstangl, can you try python. (It seems there is a bug in some pypy version I'm hitting)
+
+[23:24:23.000] <sstangl>
+oh, it actually worked with pypy just now. I think I messed up the arguments by giving it a directory name instead of an output file..name..pattern..thing.
+
+[23:25:16.000] <h4writer>
+if the output is empty. You are hitting the pypy bug ;)
+
+[23:25:45.000] <sstangl>
+it's non-empty, but the trace is suspiciously empty, and one function has -103.5% total time :P
+
+[23:27:27.000] <h4writer>
+hehe :P
+
+[23:27:37.000] <h4writer>
+sstangl, yeah that is the other bug.
+
+[23:28:20.000] <h4writer>
+sstangl, that was stupid of me to not fix
+
+[23:28:36.000] <h4writer>
+but shouldn't be too hard
+
+[23:35:51.000] <h4writer>
+sstangl, this patch should do the trick: http://pastebin.mozilla.org/8265466
+
+[23:40:43.000] <h4writer>
+sstangl, I've also uploaded it to the tracelogger repo
+
+[23:40:48.000] <h4writer>
+sstangl, for others ;)
+
+[23:45:00.000] <h4writer>
+/me is not entirely sure he wants to know what the 50% BaselineCompilation in that benchmark is all about
+
+[23:49:13.000] <h4writer>
+sstangl, Am I wrong to hope bug 1113378 should have moved the shumway benchmarks on awfy
+
+[23:49:14.000] <h4writer>
+(http://arewefastyet.com/#machine=28&view=breakdown&suite=shumway)
+
+[23:51:37.000] <sstangl>
+h4writer: it won't -- startup time is not really the problem, they spend a lot of time in execution
+
+[23:51:56.000] <h4writer>
+sstangl, ah ok
+
+[23:52:14.000] <sstangl>
+I have some ideas for what might be the problem with the benchmarks :)
+
+[23:52:43.000] <h4writer>
+sstangl, okay. So I definitely need to add a "startup" time benchmark.
+
+[23:53:12.000] <h4writer>
+sstangl, oh awesome :D
+
+[23:53:22.000] <h4writer>
+sstangl, and are they doable to fix ?
+
+[23:54:22.000] <sstangl>
+yeah, probably. It looks like the worst offender is the Shumway Interpreter, which is a single function with a huge 256-case switch block, which suffers from the obvious switch problem.
+
+[23:54:58.000] <h4writer>
+sstangl, oh yeah. Big function and no inlining
+
+[23:55:28.000] <sstangl>
+and no jump table! a humongous cascade of 256 if() statements
+
+[23:56:04.000] <sstangl>
+unless someone implemented a jump table while I wasn't looking, but I'm betting no
+
+[23:56:07.000] <h4writer>
+sstangl, oh what's the limit on using if statements instead of jump table?
+
+[23:56:30.000] <sstangl>
+h4writer: afaik we always use if()
+
+[23:56:53.000] <h4writer>
+sstangl, for integer inputs that are dense we use TableSwitch IIRC
+
+[23:57:31.000] <sstangl>
+yeah, I'll reduce it to a simple testcase and look at what's happening.
+
+[23:57:54.000] <sstangl>
+tableswitch iirc requires JSOP_TABLESWITCH which is determined by the frontend
+
+[23:58:04.000] <h4writer>
+sstangl, yes indeed
+
+
+2015-01-21
+[10:22:15.000] <nbp>
+bbouvier: r? ping Bug 1123631
+
+[11:10:39.000] <shu>
+jandem: ping
+
+[11:11:02.000] <jandem>
+shu: pong, just wanted to write you but didn't expect you to be awake still
+
+[11:11:33.000] <shu>
+jandem: i happened to be up debugging some weird event suppression thing in gecko
+
+[11:11:42.000] <shu>
+jandem: oh nevermind, the test case reproduced for me on 32bit
+
+[11:11:58.000] <shu>
+jandem: let me see if it's an easy fix. thanks a lot for the test case :)
+
+[11:13:35.000] <jandem>
+shu: thanks for looking into it so quickly. I don't know why the stack showed a frame inside "case Kind_DebugPrologue:" that made no sense; it's just NonOp call
+
+[11:13:52.000] <jandem>
+*a NonOp call
+
+[11:16:37.000] <shu>
+jandem: optimized code i guess
+
+[11:16:42.000] <shu>
+jandem: it's nonop callvm, yeah
+
+[11:18:43.000] <jandem>
+shu: i think it'd be really nice if at some point we added a separate JSOp for each of those prologue things
+
+[11:19:29.000] <jandem>
+shu: probably not necessary for this bug but it'd avoid a lot of these issues with pc 0
+
+[11:19:35.000] <shu>
+jandem: well, it might even be necessary for this bug
+
+[11:19:59.000] <shu>
+jandem: so there is a legitimate path from the over-recursed check to the interrupt handler, eventually calling debug mode OSR
+
+[11:20:15.000] <jandem>
+yeah..
+
+[11:20:23.000] <shu>
+well shit
+
+[11:20:38.000] <shu>
+jandem: that shell function is kinda unsafe
+
+[11:20:56.000] <shu>
+jandem: but it looks like the slow script thing i did can indeed re-enter the VM via the interrupt handler, which makes sense
+
+[11:21:43.000] <jandem>
+shu: yeah
+
+[11:22:22.000] <nbp>
+http://jsperf.com/number-of-digits-in-number ok, now let's make MLength & MToString recover instructions :P
+
+[11:25:43.000] <jandem-brb>
+shu: for now, would it work to add a new Kind_ for the interrupt handler, and rejoin there, like a normal CallVM entry?
+
+[11:28:13.000] <shu>
+jandem-brb: it would, like how we treat DebugPrologue
+
+[11:28:45.000] <shu>
+jandem-brb: thta was my first thought, i was trying to think if there's a common solution to these nonop VM calls
+
+[11:53:30.000] <jandem-brb>
+shu: yes makes sense
+
+[11:57:50.000] <shu>
+jandem: can't think of a better idea
+
+[11:58:15.000] <shu>
+jandem: the debug prologue/epilogue cases are different because whether or not an ICEntry is there for them depends on if we compiled with debug instrumentation
+
+[11:58:20.000] <shu>
+jandem: but we need to record an offset regardless
+
+[11:58:27.000] <shu>
+jandem: the stack check, on the other hand, is always emitted
+
+[12:02:28.000] <shu>
+jandem: though, now that i think about it, those could also be made into fake ICEntries i suppose
+
+[12:07:11.000] <jandem>
+shu: yes so that makes the stack check simpler right? it's just a callVM except that we can't get it from the pc offset
+
+[12:07:44.000] <shu>
+jandem: yeah, patch up for the stack check part
+
+[12:08:00.000] <shu>
+jandem: if you're fine with the approach i'll change the prologue/epilogue stuff over to that tomorrow. falling asleep
+
+[12:09:20.000] <jandem>
+shu: seems reasonable at first glance
+
+[12:09:56.000] <shu>
+jandem: ttyl
+
+[12:13:45.000] <jandem>
+shu: night
+
+[12:28:17.000] <decoder>
+bbouvier: ping
+
+[13:53:09.000] <bbouvier>
+decoder: pong -- sorry for the latency, packing out stuff right now
+
+[14:23:58.000] <decoder>
+bbouvier|box: np. the two SIMD bugs that are open are critical for fuzzing, their frequency is very high
+
+[14:24:03.000] <decoder>
+would be good if landing could be accelerated
+
+[14:42:53.000] <bbouvier|box>
+decoder: i've r+'d one, and will be looking at the other one today as well
+
+[15:02:00.000] <decoder>
+bbouvier|box: thx
+
+[15:02:22.000] <decoder>
+bbouvier|box: for the one you r+'ed i get about 200 reports per hour (!)
+
+[15:04:45.000] <sunfish>
+decoder: is it possible to temporarily disable SIMD in the fuzzer?
+
+[15:05:14.000] <sunfish>
+decoder: it's just an idea, since SIMD is Nightly-only and doesn't need fuzzing urgently yet
+
+[15:05:35.000] <decoder>
+nope, not so easy
+
+[15:05:56.000] <decoder>
+i would have to change the driver on all machines currently fuzzing
+
+[15:22:17.000] <bbouvier|box>
+we could make the SIMD object unsafe for fuzzing, but i think after these few issues, everything will be solved
+
+[15:22:31.000] <bbouvier|box>
+well, not many things should be as erratic as this
+
+[15:25:19.000] <decoder>
+yea agreed
+
+[15:25:30.000] <decoder>
+though you guys could do at least some basic testing when adding features to SIMD
+
+[15:25:43.000] <decoder>
+including testing simple error paths like the ones found
+
+[15:26:02.000] <decoder>
+(esp just calling it without arguments seems like a standard test to me)
+
+[15:26:06.000] <decoder>
+not sure who implemented this
+
+[15:26:31.000] <bbouvier|box>
+yes indeed, for the simple test case in the interpreter i should have caught this, sorry
+
+[15:26:50.000] <bbouvier|box>
+but for the Ion path, this happened because two different people were working on the same thing around the same time
+
+[15:26:55.000] <decoder>
+ah ok :)
+
+[15:27:24.000] <decoder>
+jandem-brb: im going to make some OOM testing. ready? :P
+
+[16:00:57.000] <jandem>
+decoder: hehe, feel free to needinfo
+
+[16:23:06.000] <decoder>
+jandem: looks like bug 1122361 will prevent most of the testing for now
+
+[16:24:23.000] <jandem>
+decoder: hm ok
+
+
+2015-01-22
+[12:17:48.000] <decoder>
+jandem-brb: ping
+
+[12:18:38.000] <jandem>
+decoder: hey
+
+[12:18:49.000] <decoder>
+hey :)
+
+[12:18:55.000] <decoder>
+jandem: i have a problem with a JS shell function
+
+[12:19:02.000] <decoder>
+it has been there for quite a while but I never got to it
+
+[12:19:08.000] <decoder>
+it's the quit() function
+
+[12:19:13.000] <decoder>
+it accepts an exit value as far as I can see
+
+[12:19:23.000] <decoder>
+would it be ok to restrict that exit code to 7 bit?
+
+[12:19:44.000] <decoder>
+problem is, sometimes the fuzzer does something like quit(139)
+
+[12:20:07.000] <decoder>
+indicating a segfault to the framework
+
+[12:20:27.000] <jandem>
+decoder: yeah that seems fine, we could also make  quit fuzzing unsafe but that may be overkill
+
+[12:21:08.000] <decoder>
+yea, quit sometimes is even desired
+
+[12:21:19.000] <decoder>
+i think my driver uses it to quit when something in the driver is messed up
+
+[12:22:09.000] <jandem>
+decoder: ok i can write a patch to make it throw an error if the value >= 128
+
+[12:22:19.000] <decoder>
+jandem: that would be super awesome :D
+
+[12:22:20.000] <decoder>
+thx
+
+[12:23:16.000] <jandem>
+decoder: if that's a problem we can do that only with fuzzing-unsafe, but i hope we can avoid the difference in behavior
+
+[12:29:07.000] <decoder>
+sure
+
+[12:59:34.000] <nbp>
+jandem: sunfish: If we go for UInt32, then we should probably not backport it.
+
+[13:00:25.000] <nbp>
+jandem: sunfish: I would be happy if we could have UInt32 support especially since till / alon reported improvements for shumzay / asmjs.
+
+[13:00:28.000] <bbouvier>
+wat wat
+
+[13:00:36.000] <bbouvier>
+nbp: bug# please?
+
+[13:00:46.000] <nbp>
+bbouvier: Bug 1122402
+
+[13:01:42.000] <nbp>
+bbouvier: the removal of comparisons is too eager, and as we remove dead code, we fail to keep the instructions which are bailing before the condition.
+
+[13:03:43.000] <nbp>
+sunfish: I tihnk the best plan so far is to disable the removal of comparisons based on RA, if any fallible instruction is part of the computation of the result.
+
+[13:08:35.000] <jandem>
+nbp: yes https://bugzilla.mozilla.org/show_bug.cgi?id=750947 would be nice
+
+[13:09:54.000] <nbp>
+jandem: I am not sure how much time this would take :/
+
+[13:10:21.000] <jandem>
+nbp: yeah :(
+
+[14:37:52.000] <bbouvier>
+nbp: can you explain this more, please? masm.addl(Imm32(alignment - 1 /* for padding */ + 1 /* for |this| */), rcx);
+
+[14:37:58.000] <bbouvier>
+why the -1 for padding?
+
+[14:38:55.000] <nbp>
+bbouvier: sure,  we want to align the number, so we add the maximum which is below, then truncate with an and.
+
+[14:39:35.000] <nbp>
+bbouvier: this is like doing a Math.ceil with a scale of alignment with discrete numbers.
+
+[14:39:48.000] <nbp>
+bbouvier: you raise it up, and truncate.
+
+[14:40:27.000] <nbp>
+bbouvier: alignment - 1 /* padding */
+
+[14:40:43.000] <bbouvier>
+ha right, the -1 has sense only with alignment
+
+[14:40:47.000] <bbouvier>
+here we go, okay thanks
+
+[14:50:01.000] <bbouvier>
+nbp: static_assert(sizeof(Value) == 8, "Index arguments on the stack"); // what does the text mean in this case?
+
+[14:50:29.000] <nbp>
+bbouvier: TimesEight
+
+[14:50:43.000] <nbp>
+bbouvier: this is used as the multiplier of lea.
+
+[14:50:47.000] <bbouvier>
+alright
+
+[14:52:53.000] <bbouvier>
+nbp: what does the <rsp and such mean, in the ascii comments?
+
+[14:53:10.000] <nbp>
+bbouvier: where the rsp register points to.
+
+[14:55:41.000] <bbouvier>
+nbp: okay
+
+[15:01:46.000] <bbouvier>
+nbp: in the x86 patch, you're pushing fp to avoid having to do the x64 machinery with |this|?
+
+[15:02:20.000] <bbouvier>
+ha, because a Value is 8 bytes and fp is void* so 4 bytes...
+
+[15:02:34.000] <bbouvier>
+so as we can't push half a Value, you do this instead, is that correct, nbp ?
+
+[15:02:51.000] <nbp>
+bbouvier: correct.
+
+[15:03:02.000] <nbp>
+bbouvier: this miss-alignment will always be there.
+
+[15:03:37.000] <nbp>
+bbouvier: so we would always have to push 4 extra bytes, whatever they are staticaly or dynamically pushed
+
+[15:04:20.000] <nbp>
+bbouvier: so I am just pushing extra 4 bytes to align on 8 bytes, and then do it dynamically with the UndefValue.
+
+[15:04:53.000] <nbp>
+the logic is a bit different than x64, as we already have some padding on the stack.
+
+[15:07:06.000] <bbouvier>
+nbp: why do we need FP at all in this frame? is it for the profiler?
+
+[15:09:52.000] <nbp>
+bbouvier: I tried to remove it but all started failing.
+
+[15:09:59.000] <bbouvier>
+nbp: if so, where does the profiler read FP? is it expected to be at the top of the rectifier frame?
+
+[15:10:11.000] <bbouvier>
+/me brb
+
+[15:10:12.000] <nbp>
+bbouvier: I ni? djvj for this exact question, and got no answer so far.
+
+[15:12:37.000] <bbouvier>
+nbp: ok, do you expect the rectifier frame to be aligned on 16 bytes, at calls? because i think this patch assumes this
+
+[15:14:07.000] <nbp>
+bbouvier: not yet, and this patch does not assume that.
+
+[15:14:49.000] <nbp>
+bbouvier: I expects the frame size of the rectifier frame to be a multiple of JitStackAlignment.
+
+[15:15:17.000] <nbp>
+bbouvier: which means that when it would be aligned, then the callee will also be aligned too
+
+[15:15:35.000] <bbouvier>
+nbp: okay, makes sense
+
+[15:15:53.000] <nbp>
+bbouvier: this also helps at isolating alignments issues better, as this point to the falty frame, and not to the first miss-aligned frame.
+
+[15:16:06.000] <bbouvier>
+indeed
+
+[15:30:54.000] <nbp>
+bbouvier: I don't think we can use function calls in static_assert, as a general rule.
+
+[15:31:20.000] <bbouvier>
+nbp: then you can just inline it :P x&(x-1)==0
+
+[15:32:49.000] <nbp>
+bbouvier: bit twidling ?
+
+[15:32:55.000] <bbouvier>
+yay
+
+[15:36:51.000] <nbp>
+bbouvier: I would say this does not matter much, as this code is run once per-runtime
+
+[15:37:18.000] <nbp>
+bbouvier: which still means ~10000 times in jit-tests :D
+
+[15:37:54.000] <bbouvier>
+hehe
+
+[15:38:13.000] <bbouvier>
+nbp: actually i was even thinking that JitStackAlignment and sizeof(Value) are known on x64, so you could just put 2 instead of alignment there, and that'd be fine
+
+[15:49:00.000] <nbp>
+bbouvier: true, but who knows if we might not want to resize that later.
+
+[15:49:34.000] <nbp>
+bbouvier: and the logic will remain the same as long as we have a power of 2.
+
+[16:19:12.000] <bbouvier>
+sunfish: ping
+
+[16:24:55.000] <sunfish>
+bbouvier: pong
+
+[16:26:18.000] <bbouvier>
+sunfish: hi! i am touching BaseAssembler-x86-shared, how do i know whether a given opcode needs its operands to be reversed or not, when spewing?
+
+[16:27:16.000] <bbouvier>
+there's a list of opcodes in IsXMMReversedOperands, but i don't follow the logic there
+
+[16:31:41.000] <sunfish>
+bbouvier: as far as I can tell, x86 is just weird in some places
+
+[16:32:37.000] <sunfish>
+bbouvier: fortunately, IsXMMReversedOperands is just used to control spew strings
+
+[16:33:19.000] <sunfish>
+bbouvier: so what you can do is just implement the opcode without adding it to IsXMMReversedOperands first, and if it prints correctly, then you're good
+
+[16:33:40.000] <sunfish>
+bbouvier: and if the operands print backwards from what GAS/llvm-mc accept, then add them to the list to swap
+
+[16:34:11.000] <bbouvier>
+sunfish: ha ok, so that's related to these tools.  What are they?
+
+[16:34:34.000] <sunfish>
+GAS and llvm-mc are assemblers
+
+[16:34:56.000] <sunfish>
+they accept "AT&T" syntax by default
+
+[16:35:13.000] <sunfish>
+in which the operand order is the opposite of "Intel" syntax
+
+[16:35:24.000] <bbouvier>
+i see
+
+[16:36:24.000] <sunfish>
+the whole AT&T thing is because hysterical raisins
+
+[16:36:47.000] <sunfish>
+but weirdly, it's still what most compilers on Unix-ish systems today use
+
+[16:40:28.000] <bbouvier>
+sunfish: and so can we feed llvm-mc with our codegen spew?
+
+[16:42:50.000] <bbouvier>
+sunfish: also, what does the "Int32" mean in this function name: twoByteOpInt32Simd?
+
+[16:44:06.000] <sunfish>
+bbouvier: yes, I've been using that to test our encodings
+
+[16:45:09.000] <sunfish>
+bbouvier: it's for SIMD instructions which have a GPR input
+
+[16:47:35.000] <bbouvier>
+haaaa, okay
+
+[16:48:25.000] <bbouvier>
+sunfish: so when it is a memory operand, should another form be used instead? twoByteOpSimd?
+
+[16:50:00.000] <sunfish>
+there are overloads for twoByteOpSimd for memory operands
+
+[16:50:26.000] <bbouvier>
+cool, less functions to implement \o/
+
+[16:51:29.000] <bbouvier>
+(and less code duplication)
+
+[17:00:55.000] <sunfish>
+and, it's automatically VEX-enabled
+
+[17:34:22.000] <nbp>
+h4writer: hopefully, I kept the Unagi working, because the flame are apparently no longer compiling for the moment :/
+
+[18:02:52.000] <h4writer>
+nbp, oh what happened?
+
+[18:04:58.000] <nbp>
+h4writer: lately this is a compilation issue, I will look more deeply into that tomorrow
+
+[18:05:49.000] <nbp>
+h4writer: but I had many issue, with work-around patches which were not working, with the build system which attemts to find Android.mk file in /sys (while following symlinks)
+
+[18:06:41.000] <h4writer>
+nbp, fun
+
+[18:07:27.000] <nbp>
+h4writer: I am no longer sure that I want to qualify this as fun.
+
+[18:07:43.000] <h4writer>
+nbp, it was also sarcastic ;)
+
+[18:07:51.000] <nbp>
+h4writer: I wish we had a real talos for b2g
+
+[18:08:13.000] <nbp>
+h4writer: but as you might have heard, currently this is mostly the opposite :(
+
+[18:08:37.000] <h4writer>
+nbp, yeah :'(
+
+[20:44:37.000] <jld>
+Unagi was EOLed a while ago, I thought?
+
+[20:56:11.000] <sstangl>
+afaik yes
+
+
+2015-01-23
+[13:47:16.000] <nbp_>
+bbouvier: do you have an example of inline transparent typed object which is not SIMD?
+
+[13:58:17.000] <bbouvier>
+nbp_: no. Can they be forged?
+
+[14:07:47.000] <nbp_>
+bbouvier: no idea, but the idea seems to discrimitate these.
+
+[14:08:05.000] <bbouvier>
+nbp_: what do you mean
+
+[14:14:09.000] <nbp_>
+bbouvier: I mean that I do not know enough about Typed Objects to be able to claim that these are useless, and to know how to build them.
+
+[14:14:46.000] <nbp_>
+nmatsakis: ^ https://bugzilla.mozilla.org/show_bug.cgi?id=1112156#c14 (first comment)
+
+[14:17:22.000] <bbouvier>
+nbp_: you should rather ask bhackett
+
+[14:20:17.000] <nbp_>
+bbouvier: I guess I can get some code from TypedObject/inlinetransparent.js
+
+[14:31:10.000] <nbp_>
+bbouvier: the test case seems to work well, even with a TypeObject.StructType which has 4 int32 values.
+
+[14:38:08.000] <bbouvier>
+cool
+
+[14:49:40.000] <bbouvier>
+ogod, loadXYZ is annoying
+
+[14:49:43.000] <bbouvier>
+luke, sunfish: ping
+
+[14:51:26.000] <luke>
+bbouvier: pong
+
+[14:52:11.000] <bbouvier>
+luke: hi, i'm implementing SIMD.float32x4.loadXYZ, which is loading 3 lanes out of 4, from a given typed array
+
+[14:52:59.000] <bbouvier>
+luke: there are several ways to do it in assembly, but not a single instruction. I've used a load of a 32bits followed by a load of 64bits, and then movhlps to "concatenate" the two parts 
+
+[14:53:27.000] <bbouvier>
+luke: the issue is that on x64, the mprotect mechanism and these two loads don't get well together
+
+[14:54:49.000] <bbouvier>
+luke: i thought about making two AsmJSHeapAccess-es in the masm (1 for the 32bits load, 1 for the 64bits load), but then you can get OOB on only one of them :/ (the high part)
+
+[14:56:16.000] <bbouvier>
+another way to do it, was load 128 bits and then zero the last lane, but that doesn't behave well with the mprotect mechanism as well
+
+[14:56:19.000] <bbouvier>
+luke: any idea?
+
+[15:04:11.000] <nbp_>
+I am back!
+
+[15:08:35.000] <luke>
+bbouvier: hm, sunfish has a patch in the works that disassembles the faulting pc
+
+[15:08:52.000] <luke>
+bbouvier: that might be able to simplify things here
+
+[15:09:14.000] <luke>
+bbouvier:  you would still need separate AsmJSHeapAccesses for cases where there are bounds checks that need to be patched, though
+
+[15:09:48.000] <luke>
+bbouvier, sunfish: but i wonder if a single 128-bit load is the intended implementation anyway
+
+[15:09:58.000] <nmatsakis>
+nbp: you want to know what use an inline, transparent typed object might have?
+
+[15:10:26.000] <nbp>
+nmatsakis: I was looking for an example, but I think I found one in the test suite.
+
+[15:10:37.000] <nbp>
+nmatsakis: one which is not a SIMD object.
+
+[15:10:48.000] <bbouvier>
+luke: the spec code checks that the typed array buffer is at least 96 bits long (not 128!), and then load the 3 lanes
+
+[15:11:05.000] <nmatsakis>
+nbp: ok.
+
+[15:11:35.000] <luke>
+bbouvier: could you handle the overlap case in the signal handler like sunfish is planning to do with the load+offset patch?
+
+[15:14:31.000] <bbouvier>
+luke: yes, i can try this. Do you have a bug number for sunfish's work?
+
+[15:19:49.000] <luke>
+bug 986981
+
+[15:19:52.000] <luke>
+bbouvier: ^
+
+[15:20:14.000] <luke>
+bbouvier: but i'm curious if there is a more-ideal insn sequence
+
+[15:20:37.000] <luke>
+given that the arch memory width is probably 128-bit, i would guess a single load was good
+
+[15:21:11.000] <luke>
+bbouvier, sunfish: but, if loadXYZ = load+withW(0), why even have it?
+
+[15:22:12.000] <bbouvier>
+luke: withW has bad perf on pre-sse4.1 machines
+
+[15:27:11.000] <luke>
+bbouvier: ahh
+
+[15:27:19.000] <luke>
+bbouvier: can loadXYZ do any better?
+
+[15:27:31.000] <luke>
+(on pre-sse4.1)
+
+[15:28:47.000] <bbouvier>
+luke: it would need measurements, but withW on pre-sse4.1 needs spilling the register onto the stack, change the value on the stack, load from the stack to the register, which is sub(esp)+2 loads+add(esp)
+
+[15:28:58.000] <bbouvier>
+luke: in comparison, loadXYZ in two loads is ... 2 loads
+
+[15:33:40.000] <bbouvier>
+luke: wow, i might as well wait for sunfish's disassembler patch to land first
+
+[15:34:31.000] <luke>
+bbouvier: ah, so for loadXYZ on pre-sse4.1 it'd be better to have two loads
+
+[15:53:56.000] <sunfish>
+bbouvier: I'm hoping to post reviewable patches later today
+
+[16:37:47.000] <bhackett>
+jandem: ping
+
+[16:41:19.000] <jandem>
+bhackett: pong
+
+[16:41:32.000] <bhackett>
+jandem: hi, I’m running into a problem with the remove-pushedArguments stuff
+
+[16:41:48.000] <bhackett>
+jandem: InvokeFunction in VMFunctions.cpp takes an argv array
+
+[16:42:00.000] <bhackett>
+which points into the pushed arguments space in the calling ion frame
+
+[16:42:16.000] <bhackett>
+but these arguments are not marked anywhere with the pushed arguments stuff removed
+
+[16:42:25.000] <bhackett>
+since InvokeFunction is called via a normal callVM I guess
+
+[16:42:37.000] <jandem>
+bhackett: can you use an auto rooter? I think that's what baseline's call IC does
+
+[16:42:48.000] <bhackett>
+jandem: in InvokeFunction itself?
+
+[16:43:55.000] <jandem>
+bhackett: yeah something like AutoArrayRooter foo(cx, argc + 2, argv)
+
+[16:43:57.000] <jandem>
+bhackett: would that work?
+
+[16:44:18.000] <bhackett>
+jandem: I started doing that, but couldn’t find a builtin class that roots an external array
+
+[16:44:25.000] <nbp>
+won't we have the same problem for native function calls too?
+
+[16:44:38.000] <bhackett>
+jandem: ok, I was looking at AutoValueArray
+
+[16:44:41.000] <bhackett>
+not AutoArrayRooter
+
+[16:44:43.000] <bhackett>
+good grief
+
+[16:44:55.000] <bhackett>
+jandem: ok, I’ll use that
+
+[16:45:08.000] <jandem>
+nbp: the exit frame should mark those arguments
+
+[16:45:16.000] <jandem>
+bhackett: cool
+
+[16:45:25.000] <bhackett>
+nbp: native calls have a special exit frame which MarkJitExitFrame handles
+
+[16:45:35.000] <nbp>
+ok.
+
+[16:45:43.000] <bhackett>
+jandem: thanks
+
+[16:45:50.000] <jandem>
+np
+
+[16:47:26.000] <nbp>
+jandem: It seems that you are owning all the marking of Jit frame now?  I guess that's the cost you pay for moving files around :P
+
+[16:48:01.000] <jandem>
+nbp: yeah :(
+
+[16:48:02.000] <jandem>
+;)
+
+[16:53:24.000] <jandem>
+bhackett: (sorry just realized it should be argc + 1)
+
+[16:53:40.000] <jandem>
+there's 'this' but no callee
+
+[16:54:01.000] <bhackett>
+jandem: yeah
+
+[16:54:19.000] <bhackett>
+yeah, saw that
+
+[16:55:12.000] <jandem>
+cool
+
+[16:56:23.000] <nbp>
+Why don't we get notifications when others are asking reviews on your behalf?!
+
+[17:13:07.000] <bbouvier>
+luke: actually, thinking about it again, a simpler solution for loadXYZ is to force the bounds check for this one, the other two loadX and loadXY can be done in one load and don't have this issue
+
+[17:13:46.000] <luke>
+bbouvier: oh, you mean use the dynamic bounds check for loadXYZ?
+
+[17:13:53.000] <bbouvier>
+luke: yes
+
+[17:30:55.000] <evilpie>
+nbp: looked at that math function bug you reviewed
+
+[17:31:29.000] <evilpie>
+seems like it should use isConstantValue and not sure about that, but maybe NumberValue? not sure if we are allowed to return ints
+
+[17:37:42.000] <nbp>
+math / reviewed,  can you be more specific?
+
+[17:48:24.000] <nbp>
+evilpie: feel free to report to him, I've never heard of it before.
+
+[17:48:43.000] <nbp>
+evilpie: on the other hand, I do not expect int constants to be boxed.
+
+[17:49:38.000] <nbp>
+evilpie: otherwise I have no idea what you are talking about …
+
+[17:56:06.000] <nbp>
+sunfish: am I reading correctly, as disassembler?
+
+[17:56:19.000] <nbp>
+sunfish: what is the goal of it?
+
+[17:58:49.000] <bbouvier>
+diversifying the x64 signal handlers, by reading what was the instruction that faulted and figuring out what to do, with respect to the instruction
+
+[17:58:58.000] <bbouvier>
+among probably other things :)
+
+[18:01:08.000] <sunfish>
+nbp: yep!
+
+[18:01:30.000] <nbp>
+sunfish: so even on ARM / MIPS ?
+
+[18:01:34.000] <sunfish>
+nbp: the immediate goal is to support bug 986981
+
+[18:01:59.000] <sunfish>
+and that bug really only needs x64 disassembly for now, since it's just being used in the asm.js segfault handler to figure out what instruction faulted
+
+[18:02:10.000] <nbp>
+sunfish: the goal is to disassemble the load address to emulate it in the SEGV handler?
+
+[18:02:16.000] <sunfish>
+yes
+
+[18:02:44.000] <nbp>
+sunfish: This sounds like an awful corner case, for a large code base.
+
+[18:02:47.000] <sunfish>
+however, there are many other uses for a disassembler, so I'm making an effort to keep the code general
+
+[18:03:10.000] <sunfish>
+I had the same feeling initially
+
+[18:03:46.000] <sunfish>
+It's a lot of code to support something which will never happen in minimally sane code
+
+[18:03:54.000] <nbp>
+couldn't we make an index table attached to the jitted asmjs code?
+
+[18:04:50.000] <nbp>
+it would be safer, to have an index which maps to a well understood structure.
+
+[18:05:09.000] <sunfish>
+we actually already do have such a table
+
+[18:07:28.000] <sunfish>
+and you're right that we could add everything we need to that table
+
+[18:07:54.000] <nbp>
+would it be possible to automatically produce the disassembler from the assembler?  in such a way that we can garantee that we have a bijective function.
+
+[18:08:33.000] <sunfish>
+however, the disassembler approach seemed cleaner, since we don't have to duplicate all the information
+
+[18:08:55.000] <sunfish>
+nbp: such things are possible, however that would probably require a complete rewrite of the assembler code
+
+[18:09:15.000] <nbp>
+sunfish: which sounds fine, as the assembler is a well used code-base.
+
+[18:09:42.000] <nbp>
+sunfish: where the disassembler is a corner case.  Having them tight together gives more confidence in the disassembler code.
+
+[18:10:54.000] <sunfish>
+my approach to building confidence in the disassembler is to make codegen invoke the disassembler on every heap load and store which might need to be disassembled
+
+[18:11:06.000] <sunfish>
+and confirm that the disassembly matches the assembly
+
+[18:11:25.000] <nbp>
+ok :)
+
+[18:11:35.000] <sunfish>
+or rather, confirm that the disassembly matches what codegen wanted
+
+[18:12:05.000] <nbp>
+how do you garantee that you would have a good pc? don't you have to look back to get more context?
+
+[18:12:20.000] <sunfish>
+we get the pc from the OS
+
+[18:12:44.000] <nbp>
+which is the first falty instruction.
+
+[18:13:01.000] <nbp>
+is that the only one we are interested in?
+
+[18:13:14.000] <sunfish>
+for the moment, yes
+
+[18:13:21.000] <sunfish>
+and it's just a load or a store
+
+[18:13:57.000] <sunfish>
+the asm.js signal handler checks whether the faulting address is in the asm.js memory map first too
+
+[18:14:25.000] <sunfish>
+so that we don't try to cope with random segfaults
+
+[18:15:01.000] <nbp>
+sunfish: hum … I was wondering about making a disassembler in JS, by taking objdump, but I never realize that I could infer it from the assembler … :thinking:
+
+[18:21:04.000] <sunfish>
+nbp: I don't think you can infer a disassembler from the code currently in BaseAssembler-x86-shared.h
+
+[18:21:39.000] <sunfish>
+nbp: but if you or someone is interested in a more extensive revamp of that code, it could certainly be done
+
+[21:27:46.000] <mjrosenb>
+/me wrote about half of a disassembler for arm, and vixl came with a complete disassembler!
+
+[21:27:51.000] <mjrosenb>
+they are quite useful.
+
+
+2015-01-26
+[10:25:14.000] <bbouvier>
+h4writer: hey, have you started something for FOSDEM? :)
+
+[10:25:44.000] <h4writer>
+bbouvier, hey
+
+[10:26:26.000] <h4writer>
+bbouvier, I already dumped some starting slides. So actually nothing.
+
+[10:26:49.000] <h4writer>
+bbouvier, and I already looked at how I can present some of the es6 items
+
+[10:27:28.000] <h4writer>
+bbouvier, I didn't know anymore how we would make the presentations and that you weren't fan of google docs. But just to give me a visual idea of what I wanted I already started in google docs ;)
+
+[10:27:49.000] <h4writer>
+bbouvier, but I can convert that easily to whatever thing we decide ;)
+
+[10:31:30.000] <bbouvier>
+h4writer: meh, gdocs is fine. I'll throw some slides for you to see as well, plus i'll need feedback from other peoples in the JS team
+
+[10:31:48.000] <h4writer>
+bbouvier, prezi or impress.js is also good for me ...
+
+[10:32:38.000] <h4writer>
+bbouvier, IIUC impress.js is a github thing. Seems cool to try :P
+
+[10:33:14.000] <bbouvier>
+impress is really nice, indeed, i love it. And there's even a wysiwig editor, iirc
+
+[10:33:57.000] <h4writer>
+bbouvier, ok, let's go for impress in that case
+
+[10:49:56.000] <h4writer>
+bbouvier, voila we can start: https://github.com/h4writer/impress-javascript-future ;)
+
+[10:51:28.000] <h4writer>
+bbouvier, I'm gonna import the deck I have and play a bit ;)
+
+[11:02:40.000] <bbouvier>
+h4writer: sounds good !
+
+[11:09:20.000] <nbp>
+h4writer: bbouvier: We have an HTML template for slides.
+
+[11:09:47.000] <nbp>
+I use it for all my presentations now.
+
+[11:12:22.000] <h4writer>
+nbp, https://github.com/codepo8/mozilla-presentation-templates ?
+
+[11:13:11.000] <nbp>
+h4writer: yes.
+
+[11:14:18.000] <h4writer>
+nbp, that isn't impress, right?
+
+[11:15:04.000] <nbp>
+h4writer: no, just a simple slide deck, nothing 3D.
+
+[11:15:14.000] <h4writer>
+nbp, oh I see
+
+[11:16:36.000] <nbp>
+but at least you have one constraint, which is not putting too much on a slide, and no temptation for scaling down things :P
+
+[12:11:59.000] <h4writer>
+bbouvier, I created some initial things. And noticed it is better to first create content and style afterwards instead of create slide, style slide, repeat...
+
+[12:12:12.000] <h4writer>
+bbouvier, so I'm gonna focus on content only for now
+
+[12:47:03.000] <bbouvier>
+makes sense
+
+[13:07:46.000] <nbp>
+jandem: http://pastebin.mozilla.org/8362183 r?  I am checking it right now.
+
+[13:08:12.000] <jandem>
+nbp: r+
+
+[13:08:22.000] <nbp>
+jandem: and sorry for the previous merge issue with ObjectCreate.
+
+[13:08:39.000] <jandem>
+nbp: np it was easy to fix
+
+[18:04:00.000] <sfink>
+does BasementMonkey record pccounts?
+
+[18:04:01.000] <sfink>
+sorry
+
+[18:04:07.000] <sfink>
+does the baseline compiler record pccounts?
+
+[18:49:08.000] <nbp>
+bhackett: ^
+
+[18:49:30.000] <bhackett>
+nbp, sfink: no
+
+[19:11:39.000] <sfink>
+bhackett: does ion? It looks like there is *some* code there for it.
+
+[19:11:51.000] <bhackett>
+sfink: Ion has a separate IonScriptCounts thing or something
+
+[19:11:59.000] <bhackett>
+that tracks hit counts at a basic block granularity
+
+[19:12:11.000] <bhackett>
+I use that feature a lot
+
+[19:13:19.000] <sfink>
+bhackett: ok. jcranmer was using pccounts for code coverage, and had heard it had been removed. I was trying to figure out the current state.
+
+[21:53:46.000] <djvj>
+sfink: wouldn't be too hard to add pccounts to baseline.. maybe 2 dys work
+
+[21:56:10.000] <sfink>
+djvj: sounds like it might gain us testing coverage results for all of the gecko JS code, which would be pretty nice. (I suppose you could disable the JITs, but *I* would hate to run the mochitests that way!)
+
+[22:35:05.000] <djvj>
+sfink: willing to work on it after say... june or so
+
+
+2015-01-27
+[14:33:19.000] <bbouvier>
+decoder: ping -- can we get a bisection for bug 1125561, please? i doubt it's solved
+
+[14:42:22.000] <decoder>
+bbouvier: in progress
+
+[14:46:53.000] <bbouvier>
+decoder: wow, seems the assertValidJitStack function got deleted. nbp, are you aware of this?
+
+[14:48:38.000] <nbp>
+what ?!
+
+[14:49:55.000] <bbouvier>
+duh, sorry, it got renamed, that was a review comment, i realize now
+
+[14:50:05.000] <bbouvier>
+decoder: no need for bisecting, just the function name changed
+
+[14:55:16.000] <decoder>
+bbouvier: ok. so we need an updated test?
+
+[14:55:33.000] <bbouvier>
+decoder: yes, i'll post it on the bug
+
+[14:55:47.000] <decoder>
+ok
+
+[14:56:06.000] <decoder>
+bbouvier: also post the lines after the test that gkw posted
+
+[14:56:10.000] <decoder>
+like the runtime flags and so on
+
+[14:56:29.000] <decoder>
+best is to copy all of his comment except the tinderbox bisection thing
+
+[14:57:14.000] <decoder>
+jsbugmon parses/analyzes that comment data to find the right build/runtime settings
+
+[14:57:35.000] <bbouvier>
+ha, cool
+
+[14:59:17.000] <bbouvier>
+decoder: posted the new version in the bug
+
+[15:03:38.000] <decoder>
+bbouvier: thx!
+
+[17:21:12.000] <decoder>
+bhackett: any progress on bug 1125840? that thing is making fuzzing pretty much impossible
+
+[17:21:32.000] <bhackett>
+decoder: I’m working on it right now
+
+[17:21:35.000] <decoder>
+ah cool thx!
+
+[17:21:40.000] <bhackett>
+decoder: do you see non-backtracking crashes?
+
+[17:22:11.000] <decoder>
+i have looked at a few and they were all backtracking so far
+
+[17:28:02.000] <bhackett>
+jandem: ping
+
+[17:40:31.000] <bhackett>
+!seen jandem
+
+[17:40:36.000] <bhackett>
+ugh
+
+[17:47:16.000] <nbp>
+bhackett: 1h ago on #jsapi
+
+[17:47:53.000] <bhackett>
+nbp: thanks, figured it out
+
+[17:57:34.000] <jandem>
+bhackett: pong
+
+[17:58:06.000] <bhackett>
+jandem: sorry, nm, posted a patch
+
+[17:58:21.000] <bhackett>
+jandem: I was pretty confused by the baseline bailouts stuff not overwriting |thisv| for global/eval frames
+
+[17:59:10.000] <jandem>
+bhackett: oh i should have seen that one
+
+[18:33:49.000] <jandem>
+terrence: ping
+
+[18:35:42.000] <terrence>
+jandem: meeting...
+
+[18:38:18.000] <jandem>
+terrence: ping me when you're done?
+
+[18:39:10.000] <terrence>
+jandem: will do
+
+[18:39:45.000] <jandem>
+terrence: thanks!
+
+[19:07:20.000] <terrence>
+jandem: ping
+
+[19:07:53.000] <jandem>
+terrence: hey so i'm fixing bug 1113240
+
+[19:08:10.000] <jandem>
+terrence: a few questions about the ggc part
+
+[19:08:31.000] <terrence>
+jandem: yes
+
+[19:08:41.000] <jandem>
+terrence: so i will have a Vector of nursery-allocated objects, one for each off thread compilation
+
+[19:08:51.000] <terrence>
+jandem: could we just do an EVICT_NURSERY minorGC there if we hit that specific case?
+
+[19:09:05.000] <terrence>
+jandem: or do we not know until codegen?
+
+[19:09:31.000] <terrence>
+jandem: oh, so it sounds like you actually want to introduce a mechanism to allow nursery pointers in general?
+
+[19:09:33.000] <jandem>
+terrence: IonBuilder knows but we can't really trigger gc there. We could abort compilation, gc and retry but..
+
+[19:09:46.000] <terrence>
+jandem: oh, right!
+
+[19:10:00.000] <jandem>
+terrence: so i have something working that looks pretty straight-forward,
+
+[19:10:17.000] <terrence>
+jandem: yeah, so I guess just barriering the writes into the MIR graph is out?
+
+[19:10:41.000] <terrence>
+jandem: what did you have in mind?
+
+[19:11:06.000] <jandem>
+terrence: i was wondering what's the best way to trace those nursery object vectors. A generic store buffer entry is out i think, because the Vector may be destroyed before we gc
+
+[19:11:39.000] <jandem>
+terrence: but i think i can just call a function as part of the nursery gc, that marks the vectors of any off-thread IonBuilders
+
+[19:11:46.000] <terrence>
+jandem: it sounds like a job for the generic buffer
+
+[19:12:48.000] <jandem>
+terrence: but then i need to remove the generic entry when we destroy the vector right? is that possible?
+
+[19:12:54.000] <terrence>
+jandem: at the start of compilation just drop a BufferableRef with a pointer to the vector in the generic buffer and make the virtual |mark| method call MarkObject on each entry in the vector
+
+[19:13:05.000] <terrence>
+jandem: oh, yeah, good point!
+
+[19:13:22.000] <terrence>
+jandem: that is problematic!
+
+[19:14:04.000] <terrence>
+jandem: how would your callback tell that the Vector is gone and could you make the BufferableRef::mark callback do that instead?
+
+[19:15:00.000] <jandem>
+terrence: the function would just look at all off-thread compilations and mark their vectors
+
+[19:15:36.000] <terrence>
+jandem: in theory, the generic buffer should be more or less identical to us adding a callback+closure mechanism to minorGC, so I'd think it should be possible to use the GenericBuffer here
+
+[19:17:17.000] <terrence>
+jandem: I guess you could just give the entry a pointer to the runtime (or jit runtime) and discover the off-thread-compilations from there, right? 
+
+[19:17:58.000] <jandem>
+terrence: so the entry would just avoid an explicit call in Nursery::collect? hm that makes sense
+
+[19:20:04.000] <terrence>
+jandem: yup... if we end up calling nursery collect while the compilation is ongoing we'll update the pointers, if it doesn't happen until after, we've avoiding having to clear the nursery unnecessarily
+
+[19:23:52.000] <jandem>
+terrence: clear the nursery?
+
+[19:31:08.000] <terrence>
+jandem: evicting before every compilation
+
+[19:31:52.000] <jandem>
+terrence: oh right
+
+[19:32:34.000] <jandem>
+terrence: but i could call my mark function from Nursery::collect or use a generic entry, but the latter is probably preferable if we don't expect this to be common
+
+[19:32:56.000] <terrence>
+jandem: yes
+
+[19:33:24.000] <terrence>
+jandem: the question is if the generic buffer is sufficient
+
+[19:33:47.000] <terrence>
+jandem: i.e. if we trigger multiple minor gc, only the first would call the generic buffer entry
+
+[19:34:03.000] <terrence>
+jandem: but this is only a problem if new nursery things can get inserted into the vector during the compilation
+
+[19:34:28.000] <jandem>
+terrence: yeah, this should be fine because the vector is only touched on the main thread (IonBuilder or after compilation is done and we finish things up)
+
+[19:43:34.000] <jandem>
+terrence: great, it seems to work
+
+[19:46:12.000] <terrence>
+jandem: \o/
+
+[19:47:42.000] <jandem>
+terrence: the background thread will only have access to the index in the nursery-object Vector, then after compilation, on the main thread, we patch the pointers in the code and constant list to the right ones
+
+[19:48:04.000] <jandem>
+terrence: so it should be pretty safe; no direct nursery pointers on the background thread
+
+[19:49:43.000] <terrence>
+jandem: oh, excellent!
+
+
+2015-01-28
+[11:16:31.000] <bbouvier>
+do we agree that all float32 can be represented as float64, and so are all int32?
+
+[11:19:47.000] <lth>
+bbouvier: i believe so
+
+[11:33:24.000] <bbouvier>
+when i have a choice, should i rather use a temp, or overwrite an input and restaure its value at the end?
+
+[11:33:59.000] <bbouvier>
+(knowing that Lowering and Codegen are generic.  Using a temp would imply splitting Lowering/Codegen to platform specific paths...)
+
+[11:34:04.000] <bbouvier>
+jandem, h4writer ^?
+
+[11:35:09.000] <h4writer>
+bbouvier, I think it depends on how hot it is
+
+[11:35:52.000] <h4writer>
+bbouvier, if it is really performance intensive, splitting the lowering/codegen might be worth it
+
+[11:36:32.000] <bbouvier>
+h4writer: MToInt32 that has a float32 input, it's not very used in the wild, but can impact a lot asm.js code
+
+[11:38:00.000] <h4writer>
+bbouvier, and which platforms need an extra reg?
+
+[11:38:20.000] <bbouvier>
+h4writer: only arm
+
+[11:38:29.000] <bbouvier>
+perhaps mips as well...
+
+[11:38:36.000] <h4writer>
+bbouvier, doesn't arm have a Scratch register?
+
+[11:39:31.000] <h4writer>
+bbouvier, "ScratchRegister" is free on ARM
+
+[11:39:47.000] <bbouvier>
+h4writer: yes it does, but i actually need two
+
+[11:39:48.000] <h4writer>
+bbouvier, so that means only codegen should get splitted
+
+[11:39:52.000] <h4writer>
+bbouvier, ah
+
+[11:41:18.000] <h4writer>
+bbouvier, well I wouldn't mind splitting it, if you can try to keep same code together. (e.g. creating an emitXXX that is platform independent).
+
+[11:41:27.000] <h4writer>
+bbouvier, we do it for others too
+
+[11:42:47.000] <bbouvier>
+oh right, i can do this, create an emit function, it's less heavyweight
+
+[14:18:57.000] <decoder>
+shu: rebasing your patch on top of m-c failed
+
+[14:19:09.000] <decoder>
+im having trouble to manually rebase the chunk with inlineMathHypot
+
+[14:19:17.000] <decoder>
+can you please post a rebased patch? thanks
+
+[18:31:43.000] <bbouvier>
+does movss need the source operand to be 4-bytes aligned?
+
+[18:46:30.000] <bhackett>
+jandem: ping
+
+[18:47:09.000] <jandem>
+bhackett: pong
+
+[18:47:22.000] <bhackett>
+jandem: do you know which registers are actually valid for byte ops on x86?
+
+[18:47:33.000] <bhackett>
+my googling is not going well
+
+[18:51:05.000] <bhackett>
+oh, is this SingleByteRegs?
+
+[18:51:33.000] <jandem>
+bhackett: was looking for an assert in BaseAssembler-x86-shared but can't find it
+
+[18:51:41.000] <jandem>
+bhackett: sounds like it
+
+[18:51:59.000] <bhackett>
+hmm, well, I’ll see what happens with other regs
+
+[18:52:19.000] <bhackett>
+jandem: ok, found the assert
+
+[18:52:26.000] <bhackett>
+jandem: oneByteOp8 in BaseAssembler-x86-shared.h
+
+[18:53:07.000] <jandem>
+bhackett: ok, that matches SingleByteRegs
+
+[18:53:14.000] <bhackett>
+cool, thanks
+
+[18:53:23.000] <bhackett>
+jandem: I’m going to fix store8 to work on any register, to avoid this footgun
+
+[18:53:44.000] <bhackett>
+just push/pop when given a non-e*x reg
+
+[18:54:50.000] <jandem>
+fwiw for typed array byte stores we use a fixed eax reg
+
+[18:55:05.000] <jandem>
+at least x64 fixed this
+
+[19:11:07.000] <luke>
+bhackett: could also xchg src, eax; store al; xchg src, eax
+
+[19:19:54.000] <sunfish>
+bbouvier: movss doesn't require 4-byte alignment, but it is sometimes faster on aligned accesses than unaligned
+
+[19:25:10.000] <sunfish>
+for the typed array byte stores, I wonder if it would be better to claim eax as a clobbered temporary, so that we can just mov reg, eax, store al
+
+
+2015-01-29
+[13:46:42.000] <lth>
+is there a documented (a la #define) maximum number of arguments to a jitted function?
+
+[13:47:49.000] <lth>
+or equivalently perhaps a ceiling on the stack frame size?
+
+[14:05:59.000] <jandem>
+lth: TooManyActualArguments in Ion.h suggests js_JitOptions.maxStackArgs (4096 atm)
+
+[14:06:10.000] <lth>
+jandem: thx
+
+[14:07:04.000] <jandem>
+baseline has a stub for apply-array, i think it has a pretty low limit (16 or so?)
+
+[14:07:19.000] <lth>
+i'll take a look
+
+[14:21:42.000] <nbp>
+jandem: should we reduce this 4096 limit?
+
+[14:22:22.000] <jandem>
+nbp: not sure..
+
+[14:35:37.000] <nbp>
+bbouvier: I just discuss with Brian King, if we could open a few bugs for the FOSDEM, ideally mentored and described.
+
+[14:36:14.000] <bbouvier>
+nbp: why? will there be a bug squashing party at fosdem?
+
+[14:36:15.000] <nbp>
+bbouvier: I was thinking of "implementing SIMD operations" as good first bugs now that we have some infrastructure to run in Ion.
+
+[14:39:02.000] <bbouvier>
+nbp: yes, makes sense. Will there be a bug squashing party at the fosdem?
+
+[14:39:05.000] <nbp>
+bbouvier: the idea is to cach developers who are interested by giving them a few pointers.
+
+[14:39:22.000] <bbouvier>
+cach == catch or coach?
+
+[14:39:37.000] <nbp>
+bbouvier: not having any bug squashing party.
+
+[14:39:40.000] <nbp>
+catch
+
+[14:55:24.000] <nbp>
+bbouvier: did you started to look at the fuzzblocker?
+
+[14:57:59.000] <bbouvier>
+nbp: which one? i commented this morning on one, telling that i wouldn't be able to look at it soon
+
+[14:58:20.000] <bbouvier>
+(mainly still working on unaligned partial loads/stores; only x86 implementation is remaining)
+
+[14:59:26.000] <nbp>
+bbouvier: yes, this one
+
+[15:03:16.000] <nbp>
+bbouvier: hum … I will probably take it alter, as soon as I'm done with fun.apply
+
+[15:04:05.000] <nbp>
+bbouvier: but I doubt this is related to the JitStackAlignment, as Ion is not supposed to be spilling any SIMD on the stack for the moment.
+
+[15:05:00.000] <bbouvier>
+nbp: it is related to alignment somehow, as it's a mov-that-expects-16-bytes-alignment-of-operands that segfaults with sp % 16 != 0
+
+[15:05:38.000] <nbp>
+bbouvier: yes, but I don't know what can generate such mov.
+
+[15:07:06.000] <bbouvier>
+nbp: i'll give it a look quickly
+
+[16:36:17.000] <bbouvier>
+h4writer: ping
+
+[16:36:23.000] <h4writer>
+bbouvier, pong
+
+[16:36:54.000] <bbouvier>
+h4writer: nice slides for the fosdem! in destructuring, i think you can add a few examples, that *look* related to destructuring in my mind
+
+[16:37:25.000] <h4writer>
+bbouvier, what do you have in your mind?
+
+[16:37:44.000] <bbouvier>
+h4writer: var num = 42, var bool = true; var obj = {num, bool}; console.log(obj.num); // logs 42
+
+[16:38:33.000] <h4writer>
+bbouvier, oh, hmm. That looks like the opposite of destructuring :P 
+
+[16:38:51.000] <h4writer>
+(though also a nice addition ;))
+
+[16:38:54.000] <bbouvier>
+h4writer: var obj = {function something() { alert('HAY'); }}; obj.something(); // no need for {something: function() { ... }}
+
+[16:39:17.000] <bbouvier>
+h4writer: might be worth asking jorendorff if they're part of ES6 or later, though :)
+
+[16:39:41.000] <h4writer>
+bbouvier, the function thing has been added to support "class" actually
+
+[16:39:43.000] <bbouvier>
+owait, this last one doesn't work actualy
+
+[16:39:52.000] <h4writer>
+bbouvier, it is in the spec ;)
+
+[16:40:29.000] <h4writer>
+bbouvier, I'm gonna think how I can approach this best
+
+[16:40:49.000] <bbouvier>
+oh right, i found it
+
+[16:41:03.000] <bbouvier>
+h4writer: var obj = {something() { alert('hay'); }}; obj.something()
+
+[16:42:12.000] <h4writer>
+bbouvier, it is called "object literal extensions" these things
+
+[16:42:20.000] <bbouvier>
+h4writer: that were the only things i could offhand think of
+
+[16:42:40.000] <bbouvier>
+h4writer: good to know
+
+[16:42:54.000] <h4writer>
+bbouvier, there are actually a lot of things I don't talk about in ES6. Too much to cover ;)
+
+[16:43:30.000] <h4writer>
+e.g. spread operator, rest operator, let, const, WeakMap, Proxy ...
+
+[16:43:56.000] <bbouvier>
+ha, that's true
+
+[17:16:15.000] <jorendorff>
+/me wakes up
+
+[17:17:04.000] <jorendorff>
+h4writer, bbouvier: but I still think it's worth mentioning the object shorthand, as it "feels" destructuring-related
+
+[17:17:29.000] <jorendorff>
+{x, y} as lhs of assignment is meant to rhyme with {x, y} as an expression
+
+[17:17:40.000] <jorendorff>
+just like lvalues and rvalues generally in languages with a C lineage
+
+[17:18:33.000] <h4writer>
+/me plans to update his slides. (long live democracy :P)
+
+[17:19:14.000] <bbouvier>
+jorendorff: good morning!
+
+[17:19:48.000] <bbouvier>
+jorendorff: have you followed the evolution of the typed objects spec? (my part of the talk is about the future of JS, ES7+, so SIMD.js, typed objects, SAB, etc.)
+
+[17:19:59.000] <bbouvier>
+i actually am wondering about a few things related to typed objects
+
+[17:44:29.000] <jorendorff>
+bbouvier: I have not followed TypedObjects. I guess that was originally niko, and now... ?
+
+[17:44:45.000] <jorendorff>
+bhackett was working on the implementation. not sure who's minding the spec.
+
+[17:47:26.000] <nbp>
+h4writer: var o = { foo() { return 1; } };
+
+[17:47:34.000] <nbp>
+h4writer: there is no function keyword.
+
+[17:47:58.000] <nbp>
+h4writer: oh, sorry, I did not notice benjamin's reply :/
+
+[17:48:02.000] <h4writer>
+nbp, yeah ;)
+
+[18:36:33.000] <shu>
+oh good, the optimization tracking stuff didn't seem to cause awfy regressions
+
+[19:59:21.000] <bhackett>
+h4writer: ping
+
+[22:57:33.000] <sunfish>
+mjrosenb: ping
+
+[23:38:37.000] <mjrosenb>
+sunfish: pong?
+
+[23:43:47.000] <sunfish>
+mjrosenb: have a moment for a really easy review? :-)
+
+[23:44:52.000] <mjrosenb>
+sunfish: sure.
+
+[23:45:32.000] <sunfish>
+mjrosenb: https://bugzilla.mozilla.org/attachment.cgi?id=8553827&action=edit
+
+[23:47:26.000] <mjrosenb>
+sunfish: that looks like a big patch.
+
+[23:47:31.000] <mjrosenb>
+well, large set of patches.
+
+[23:48:12.000] <sunfish>
+yeah, but I distributed the reviews around
+
+[23:48:44.000] <sunfish>
+you're just r? on one of them :-)
+
+[23:49:32.000] <mjrosenb>
+sunfish: not anymore!
+
+[23:49:59.000] <sunfish>
+mjrosenb: sweet, thanks!
+
+
+2015-01-30
+[08:29:38.000] <lth>
+bbouvier: ping
+
+[08:52:47.000] <bbouvier>
+lth: good morning, sir
+
+[08:52:58.000] <lth>
+good morning :)
+
+[08:53:07.000] <lth>
+i may have asked before but i'll ask again:
+
+[08:53:17.000] <lth>
+there's supposedly a simd mandelbrot demo somewhere
+
+[08:53:18.000] <lth>
+url?
+
+[08:54:30.000] <bbouvier>
+yes, there is
+
+[08:54:47.000] <bbouvier>
+all demos are in one place, iirc, i'll find this in a sec
+
+[08:55:23.000] <lth>
+great
+
+[08:55:29.000] <bbouvier>
+http://peterjensen.github.io/idf2014-simd/idf2014-simd.html
+
+[08:56:23.000] <bbouvier>
+lth: ooc, why do you ask? are you helping jukka making the SAB'd version of the SIMD mandelbrot demo? :)
+
+[08:56:43.000] <lth>
+something like that :)
+
+[08:57:01.000] <lth>
+mostly i'm curious
+
+[08:57:29.000] <bbouvier>
+lth: are you attending fosdem this weekend?
+
+[08:57:46.000] <lth>
+bbouvier: no, i had forgotten about that
+
+[08:58:07.000] <lth>
+bbouvier: i am, on the other hand, seeing the 8-hour version of War and Peace on Sunday...
+
+[08:58:13.000] <lth>
+Soviet cinema at its grandest
+
+[08:58:29.000] <bbouvier>
+wow, 8 hours!
+
+[08:58:33.000] <bbouvier>
+is it a propaganda movie?
+
+[08:58:43.000] <lth>
+not to my knowledge
+
+[08:58:58.000] <lth>
+there's a 70mm festival on (annual thing) and this print was discovered a couple of years ago
+
+[08:59:07.000] <bbouvier>
+haha, i misread soviet as propaganda, my bad.
+
+[08:59:25.000] <lth>
+http://www.imdb.com/title/tt0063794/?ref_=nv_sr_4
+
+[09:04:19.000] <lth>
+bbouvier: what's the performance situation with simd outside asm.js?
+
+[09:05:19.000] <bbouvier>
+lth: we can inline a few ops (i think ctors and add, at the moment), but it's pretty bad because we have hacks to do (box/unbox SIMD registers) before the stack is aligned everywhere
+
+[09:05:41.000] <lth>
+ok
+
+[09:06:23.000] <lth>
+judging from the prose on the page you linked to it sounds like v8 is doing better?
+
+[09:07:32.000] <bbouvier>
+yes, but not chrome in general; it's a build made by an intel engineer
+
+[09:08:08.000] <bbouvier>
+fwiw, on the asm.js ones, we're beating the chromium build easily
+
+[09:08:57.000] <lth>
+that's not unexpected but good to hear anyway :)
+
+[09:09:11.000] <nbp>
+bbouvier: I wonder, did you try with our current optims if we were getting faster with all the unbox logic?
+
+[09:10:09.000] <bbouvier>
+nbp: i will try in a few -- last time i've tried without asm.js, slow script dialog opened...
+
+[09:10:21.000] <nbp>
+bbouvier: ok :)
+
+[09:13:13.000] <bbouvier>
+nbp: i get one image every 10 seconds, which is still better than no images at all
+
+[09:13:28.000] <nbp>
+bbouvier: good :)
+
+[09:13:38.000] <bbouvier>
+nbp: i'll benchmarkify the asm.js/simd-* demos today, so that we can add them to awfy and track perf 
+
+[09:13:53.000] <nbp>
+bbouvier: I was afraid that we might getter slower until we could remove the boxing logic.
+
+[09:14:26.000] <nbp>
+bbouvier: when do you arrive at the Novotel?
+
+[09:15:20.000] <bbouvier>
+nbp: around 9pm, i expect
+
+[09:15:26.000] <bbouvier>
+nbp: are you going to the beer event tonight?
+
+[09:15:57.000] <nbp>
+bbouvier: yes, but I was expecting to drive this morning, and work from the hotel
+
+[09:16:35.000] <nbp>
+bbouvier: and yes, I would be there, likely with some Mozilla / NixOS guys
+
+[09:17:17.000] <nbp>
+lth: are you coming as well?
+
+[09:17:40.000] <nbp>
+lth: / when ?
+
+[09:19:26.000] <lth>
+nbp: no
+
+[09:19:40.000] <lth>
+nbp: it actually fell off my radar :-/
+
+[10:01:20.000] <h4writer>
+jandem, ping
+
+[10:02:49.000] <jandem>
+h4writer: pong
+
+[10:05:04.000] <h4writer>
+jandem, about bug 1126716 comment 2. I thought it was the other way around? Wasn't the "hadElementsAccess" mostly for any elements access
+
+[10:05:43.000] <h4writer>
+jandem, or is it really for "named elements access" where we want to go to dictionary much sooner?
+
+[10:07:25.000] <jandem>
+h4writer: it was for named properties i think
+
+[10:08:07.000] <h4writer>
+jandem, ok, and why is it better for "named properties" to be in dictionary than the shapetable?
+
+[10:11:09.000] <jandem>
+h4writer: https://bugzilla.mozilla.org/show_bug.cgi?id=868042#c5
+
+[10:11:14.000] <jandem>
+h4writer: unfortunately i didn't post more info
+
+[10:12:15.000] <jandem>
+h4writer: i think for objects used as hash maps, you get a shape tree with many nodes
+
+[10:12:30.000] <h4writer>
+jandem, oh I see
+
+[10:12:54.000] <h4writer>
+jandem, thanks
+
+[10:47:34.000] <nbp>
+h4writer: FYI, the AWFY slave would respond again as soon as the git reposiroty mirror is repared
+
+[10:50:30.000] <h4writer>
+nbp, looking forward to have them back
+
+[11:33:06.000] <h4writer>
+bbouvier, hehe. I removed one item and instead of 30minutes it takes now 32 minutes :P
+
+[11:33:22.000] <h4writer>
+bbouvier, I think I will add 2 items. Then I will only take 25 minutes :P
+
+[15:10:58.000] <bhackett>
+jandem: ping
+
+[15:12:18.000] <jandem>
+bhackett: pong
+
+[15:12:43.000] <bhackett>
+jandem: hi, r? ping for bug 1116855
+
+[15:13:50.000] <jandem>
+bhackett: will review today
+
+[15:14:30.000] <bhackett>
+thanks
+
+[16:31:10.000] <bhackett>
+h4writer: ping
+
+[16:31:16.000] <h4writer>
+bhackett, pong
+
+[16:31:47.000] <bhackett>
+h4writer: hi, what would need to be done to see backtracking performance on the ARM / windows machines on AWFY?
+
+[16:32:03.000] <bhackett>
+h4writer: would a browser config option be enough?
+
+[16:33:06.000] <h4writer>
+bhackett, for the browser an environment variable is easiest, but I can run adjust about:config items. So that would also work
+
+[16:33:23.000] <h4writer>
+*run adjust -> adjust
+
+[16:33:23.000] <bhackett>
+h4writer: ok, I can add an environment variable
+
+[16:33:36.000] <bhackett>
+thanks
+
+[16:34:32.000] <h4writer>
+bhackett, that would work for the windows machine and for the android flame. For FFOS I have no idea.
+
+[16:34:36.000] <h4writer>
+nbp, ^^
+
+[16:35:33.000] <bhackett>
+h4writer: are there any ARM machines actively in use besides the FFOS ones?
+
+[16:35:39.000] <bhackett>
+the other ARM machines are greyed out on awfy.com
+
+[16:35:56.000] <h4writer>
+bhackett, yeah I think mjrosenb isn't maintaining them anymore
+
+[16:36:03.000] <h4writer>
+bhackett, the android flame is an ARM device
+
+[16:36:19.000] <nbp>
+bhackett: I can use a env-var on a custom b2g build if you want
+
+[16:36:29.000] <bhackett>
+h4writer: where are the android flame scores reported?
+
+[16:36:38.000] <bhackett>
+h4writer: “Android 4.3 (Flame, browser)” is greyed out on awfy.com
+
+[16:36:40.000] <nbp>
+bhackett: the trick is to change the b2g.sh file which is starting Firefox OS.
+
+[16:36:41.000] <bhackett>
+nbp: cool, thanks
+
+[16:36:41.000] <h4writer>
+bhackett, I see what you mean. It is currently down
+
+[16:36:54.000] <h4writer>
+bhackett, I'll try to get it online asap. But that one should be active ;)
+
+[16:36:57.000] <bhackett>
+ok, I’ll add an env var and then bug you guys again
+
+[16:37:06.000] <h4writer>
+bhackett, ok :D
+
+[16:37:11.000] <nbp>
+bhackett: unfortunately not today, as I am far from the phone, and I still don't know the status of the git mirror :/
+
+[17:32:43.000] <nbp>
+jandem: How was TV yesterday?
+
+[17:39:55.000] <jandem>
+nbp: heh was.. weird ;)
+
+[23:12:20.000] <sstangl>
+nbp: what is an LMop?
+

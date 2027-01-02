@@ -1,0 +1,425 @@
+2022-02-01
+[19:47:40.118] <TabAtkins>
+I'm applying all our resolutions right now, and I'm finally to the binding visibility one, and I have a question.
+
+[19:48:27.374] <TabAtkins>
+So `&`/`|` is simple, as is array patterns; bindings from earlier patterns are visible to later patterns. But what about object matchers?
+
+[19:49:05.595] <TabAtkins>
+Should `{a, b: ${console.log(a)}}` work? If so, I presume `{b: ${console.log(a)}, a}` wouldn't work? Or should neither work?
+
+[19:58:18.205] <mpcsh>
+is both working an option?
+
+[19:59:20.174] <TabAtkins>
+That seems impossible; `{a: ${console.log(b)||"a"}, b: ${console.log(a)||"b"}}` logs what, exactly?
+
+[19:59:31.646] <mpcsh>
+yeah you're right
+
+[20:00:18.327] <mpcsh>
+I'm gonna say we should match destructuring here:
+```js
+const x = {a: 1, b: 2};
+const {a, c = a} = x; // works
+const {d = b, b} = x; // doesn't work
+```
+
+[20:00:46.396] <TabAtkins>
+that's my preference too, i just hadn't checked what worked yet
+
+[20:00:47.203] <mpcsh>
+(I didn't know those semantics off the top of my head, just worked it out in the console)
+
+[20:02:33.015] <TabAtkins>
+Also I don't have a real opinion on this PR, someone else can merge it if they like: https://github.com/tc39/proposal-pattern-matching/pull/237
+
+[20:10:41.580] <rbuckton>
+Axel Rauschmayer posted an example of `Option` using classes on twitter a few months ago that looked something like this:
+```js
+class Option {
+  static Some = class extends Option {
+    constructor(value) {
+      this.value = value;
+    }
+  };
+
+  static None = class extends Option {
+  };
+}
+```
+
+This effectively encodes the "kind" into the [[Prototype]] and allows you to test whether something is a `Some` or a `None` _and_ whether something is an `Option`
+
+[20:11:14.968] <TabAtkins>
+oh woah, interesting
+
+[20:11:37.637] <TabAtkins>
+that is *exceedingly* clever, phew
+
+[20:11:40.081] <rbuckton>
+My hope is that an engine could optimize a native ADT to reduce polymorphic lookups against the "kind", which is something we don't get today.
+
+[21:45:13.322] <ljharb>
+i like axel's, it's simple. altho i'd do `this.#value = value;` and provide a getter to it rather than a public property.
+
+[21:47:49.189] <TabAtkins>
+Okay, all open issues resolved; we're down to just the new issue opened today (which is pretty weird and I think we'll almost certainly reject, but we're giving the OP time to respond)
+
+[21:48:45.354] <TabAtkins>
+ljharb: Well, if you're not trying to protect Nones from getting assigned, being able to assign to a Some is useful. Otherwise you're forced into using `.map()` to change the value.
+
+[21:49:23.325] <ljharb>
+that seems ideal; immutable instances > > > mutable instances
+
+[21:49:52.922] <TabAtkins>
+lol i'm not getting into that
+
+[21:49:55.246] <ljharb>
+just like a Promise for x is always for x, an Option for x would always be for x
+
+[21:50:03.881] <TabAtkins>
+it is certainly a decision that can be made, and not wrong
+
+[21:50:10.045] <ljharb>
+iow, Options to me are synchronous Promises :-) (a different flavor of burrito)
+
+
+2022-02-02
+[00:00:44.787] <rbuckton>
+> <@tabatkins:matrix.org> ljharb: Well, if you're not trying to protect Nones from getting assigned, being able to assign to a Some is useful. Otherwise you're forced into using `.map()` to change the value.
+
+A real ADT enum value would be shallowly immutable (at the very least), so the constructors would probably have an `Object.freeze(this)` at the end somewhere anyways.
+
+[00:01:11.774] <ljharb>
+fair, that's another alternative. but frozen objects are weird and unidiomatic, so i wouldn't expect a builtin to do that
+
+
+2022-02-04
+[19:24:18.657] <TabAtkins>
+Does the group feel good about going for Stage 2 at the March meeting? If so, I can start assembling slides. I think the only big thing that should be done before then is updated draft spec text.
+
+[19:24:36.252] <TabAtkins>
+ljharb: You've done the spec text so far - do you think you can update it?
+
+[19:34:32.944] <mpcsh>
++1 to going for stage 2 in march. I'd love to help w/ slides, presenting, & spec text 🙂
+
+[20:19:49.160] <ljharb>
+TabAtkins: lol i haven't done much; the spec text is largely an artifact from the previous incarnation of the proposal. i can try to bring it up to date tho.
+
+[20:20:05.128] <ljharb>
++1 on going for stage 2; we only need "initial spec text" for that
+
+[20:21:37.857] <TabAtkins>
+yeah, the spec text we have is just not remotely matching the proposal any more, and i think we need that ^_^
+
+[22:20:39.557] <TabAtkins>
+First draft of slides up at https://docs.google.com/presentation/d/1sJoXU1ysK6eZn04pjnQ-1z6EetsVf9VfHeU0Ht8hiFQ/edit?usp=sharing, I *think* I correctly invited all the champions to have edit rights, but if you can't edit just let me know.
+
+
+2022-02-05
+[11:23:27.012] <Jack Works>
+the underline does not match the code on my machine
+
+[11:24:09.325] <Jack Works>
+maybe it's my PC's problem
+
+[13:01:42.296] <Jack Works>
+rest of the slides looks good
+
+[13:44:09.711] <Jack Works>
+I have discussed the status quo proposal to a tech community (IM). They found the opt-in fall through is missing and we've suggest a new simple addon
+
+[13:46:44.344] <Jack Works>
+```
+when (pattern1) if (cond1) |
+when (pattern2) if (cond2): expr
+```
+
+[13:48:27.283] <Jack Works>
+This syntax (the `|` after the whole pattern) opt-in the fall through, and does not have the foot-gun like fall-through in switch. It allows write RHS once with different structures & guards.
+
+[13:49:14.831] <Jack Works>
+```
+when (pattern1) if (cond1) | expr // syntax error!!
+when (pattern2) if (cond2): expr
+```
+
+Fall through with code is not allowed.
+
+[13:50:26.102] <Jack Works>
+I have raised this opt-in fall through many times in the previous meetings but looks like not resolved. How do you guys think about this one?
+
+[22:32:04.970] <ljharb>
+Fall-through is explicitly disallowed, because fallthrough is hugely undesirable.
+
+[22:33:51.536] <ljharb>
+do you have a concrete non-contrived use case for what those two patterns and conditions would be?
+
+
+2022-02-06
+[01:47:51.164] <Jack Works>
+> <@ljharb:matrix.org> Fall-through is explicitly disallowed, because fallthrough is hugely undesirable.
+
+I think only implicitly fall-through (like it is in switch) is undesirable.
+The form I proposed is explicitly opt-in and does not allow intermediate expressions, it can be treated as "| with two different patterns"
+
+[01:51:39.630] <ljharb>
+Sure but you can do that already with an “or” in the pattern 
+
+[01:52:23.622] <ljharb>
+in theory if each condition is needed and also only applies to each pattern, it could be helpful, but I’d love to see an actual example that needs that
+
+[01:52:34.397] <ljharb>
+we shouldn’t be adding features merely for “in theory”
+
+[01:53:34.171] <Jack Works>
+I agree it's likely can be expressed in the current proposal. (I replied to my friends, `you can extract the RHS to a function then you don't need to repeat twice in this case`)
+
+[01:54:50.000] <Jack Works>
+maybe we can observe, if it becomes a common real world case, we can add it in the future.
+
+[01:55:01.931] <Jack Works>
+let me add that to the _Possible Future Enhancements_ section. is that ok?
+
+
+2022-02-07
+[18:08:02.284] <TabAtkins>
+Yeah, especially with the explicit separator now in place, we've got some freedom to explore syntax in the future as we determine it's needed.
+
+[18:13:56.072] <TabAtkins>
+> <@jackworks:matrix.org> the underline does not match the code on my machine
+
+Weird, they no longer match the code on mine, either. I don't understand what happened. Fixed.
+
+[18:39:17.249] <rkirsling>
+they were still busted when I looked just now (and version history indicated that they had never been modified); should be more or less fixed now
+
+[18:49:46.780] <TabAtkins>
+okay they're back to busted on my machine, so i have to assume that this is a platform font difference somehow, despite these being web fonts :/
+
+[18:51:35.343] <TabAtkins>
+yes, @ljharb changed them to the looks-busted-to-me version yesterday, more or less identical to what you just changed them to rkirsling , so I'm gonna switch them to drawn lines instead of text.
+
+[18:52:01.075] <ljharb>
+hm?
+
+[18:52:20.318] <ljharb>
+i added some missing spaces, and then i extended the brackets to match
+
+[18:52:42.813] <ljharb>
+what part looks busted right now?
+
+[18:52:57.068] <TabAtkins>
+Exactly, that broke them on my machine - the brackets look too long now ^_^
+
+[18:53:00.712] <ljharb>
+(i also made all the curly quotes in code into straight quotes, ellipses into three-dots, etc)
+
+[18:53:13.990] <ljharb>
+do you have a windows machine, or a linux one?
+
+[18:53:18.563] <TabAtkins>
+linux
+
+[18:53:32.537] <ljharb>
+ah, fonts are weird on linux. eg, here's what i see:
+
+[18:54:04.898] <TabAtkins>
+i basically see the opposite of what Jack Works posted - rather than too short, they're too long. I presume Jack is seeing the version that looked good on my machine.
+
+[18:54:36.467] <ljharb>
+right, which were too short for me also
+
+[18:54:50.342] <ljharb>
+drawn lines seem like a better choice then
+
+[18:54:56.255] <TabAtkins>
+anyway, apparently monospace with differnet font sizes aren't reliable, yeah
+
+[18:55:04.456] <TabAtkins>
+fixing now
+
+[18:55:17.591] <ljharb>
+other than my tiny edits tho, the only material comment i had was on &/| vs and/or
+
+[18:55:42.249] <TabAtkins>
+yup, already swapped those in the slides and the README
+
+[18:56:41.831] <TabAtkins>
+man what sort of rinkydink slides editor doesn't have brackets as a built-in shape
+
+[19:07:28.993] <TabAtkins>
+all right, does slide 2 look good to y'all now?
+
+[19:12:37.599] <rkirsling>
+yeppers
+
+[19:12:39.378] <rkirsling>
+that works
+
+[20:37:54.936] <ljharb>
+The default matcher one looks weird because it’s two lines, but the length is good
+
+[21:21:02.174] <mpcsh>
+I'd really like for us to standardize our terminology for the "anatomy" slide. we've used different names at different points for some of those things and I want to make sure we're really careful to present a unified vocabulary to the committee. I think whatever we decide now will be pretty sticky, so we should also be thinking about docs / teaching materials / tutorials that new devs will encounter in the wild
+
+[22:11:35.571] <ljharb>
+which terms aren't consistent/ideal in your opinion in the slides?
+
+[22:17:16.870] <mpcsh>
+"matcher" vs "pattern", "match clause" vs just "clause", "default matcher", that sort of thing
+
+[22:18:09.178] <mpcsh>
+"ident pattern"
+
+[22:18:14.764] <ljharb>
+ok
+
+[22:18:22.509] <mpcsh>
+"custom matcher"
+
+[22:18:25.035] <ljharb>
+so, a "pattern" is anything that's a literal pattern
+
+[22:18:31.520] <ljharb>
+a "custom matcher" is the Symbol matcher protocol
+
+[22:18:52.698] <ljharb>
+and a "matcher" is a pattern, or an expression (which may or may not have a custom matcher)
+
+[22:19:14.334] <ljharb>
+the "match clause" includes the when, the if, and the RHS. "clause" by itself only works when you're already clearly talking about matching
+
+[22:19:29.837] <ljharb>
+"default matcher" i usually call "the else", but obv that name won't work anymore :-p
+
+[22:20:13.912] <mpcsh>
+right so in the past, we've not been so precise with some of those distinctions
+
+[22:20:43.290] <mpcsh>
+e.g. our readme calls it an [ident_ifier_ _pattern_](https://github.com/tc39/proposal-pattern-matching/#identifier-pattern) vs an ident matcher
+
+[22:20:58.377] <ljharb>
+ah true
+
+[22:21:07.594] <ljharb>
+i think "ident matcher" is tab's idiom, probably from python
+
+[22:21:20.215] <ljharb>
+i think we should avoid the word "ident", because nobody really uses that abbreviation in JS
+
+[22:21:42.810] <ljharb>
+"identifier pattern" seems fine to me
+
+[22:22:03.986] <mpcsh>
+I actually tried to scrub the word "matcher" from the readme because I was concerned about ambiguity
+
+[22:22:12.410] <ljharb>
+that's reasonable too
+
+[22:22:26.928] <ljharb>
+"ident matcher" is too broad anyways, because it's a pattern, and patterns are subsets of matchers
+
+[22:22:39.245] <mpcsh>
+anyways idrc what the result is I just want to make sure we have a discussion about these terms so we can be internally and externally consistent
+
+[22:43:54.749] <mpcsh>
+alright left a few comments on the slides, looking great though. thanks for all your hard work TabAtkins 💜
+
+
+2022-02-08
+[00:07:20.991] <TabAtkins>
+Ident actually comes from my css experience 😅
+
+[00:08:08.749] <TabAtkins>
+I think "pattern" should refer to anything in the when(); I may not be consistent right now
+
+[00:08:58.141] <mpcsh>
+and then "matcher" refers to the whole of `when (pattern)`? do we _need_ that term? I'm worried about jargon overload for devs learning the feature
+
+[00:09:30.202] <TabAtkins>
+Just to distinguish it from the guard, maybe. But maybe not
+
+[00:12:25.589] <TabAtkins>
+But maybe that's just "the clause's pattern"
+
+[00:12:55.578] <mpcsh>
+yeah I feel like we should err on the side of fewer new words
+
+[00:14:15.047] <TabAtkins>
+Yeah I guess there's no need to distinguish the if() from the test inside of it, we can just say "the clause's guard" and it's clear from contract which chunk we mean
+
+[00:17:28.927] <mpcsh>
+right I agree
+
+[17:12:38.776] <ljharb>
+sgtm
+
+[17:49:13.038] <TabAtkins>
+Slightly more radical possibility: what if we called the entire LHS the clause's guard, and talked about the pattern guard, the boolean guard, and the default guard? The RHS could then become the clause's value.
+
+[17:56:37.843] <ljharb>
+that sounds confusing
+
+[17:57:02.901] <ljharb>
+there's precedent from elixir iirc about only the "if" being called the guard
+
+[17:57:32.051] <TabAtkins>
+Yeah, I know it's leaning slightly against precedent.
+
+[18:55:35.838] <rkirsling>
+yeah I even refer to `if (!isOkayToProceed) return;` as a guard sometimes
+
+[18:56:01.831] <rkirsling>
+so that'd be nonsensical to me
+
+[19:55:47.226] <mpcsh>
+yeah +1 to Jordan and Ross's thoughts
+
+
+2022-02-10
+[12:33:44.797] <Jack Works>
+> <@tabatkins:matrix.org> i basically see the opposite of what Jack Works posted - rather than too short, they're too long. I presume Jack is seeing the version that looked good on my machine.
+
+I suggest to make a screenshot and don't touch it 🤣
+
+[18:48:33.715] <TabAtkins>
+Okay so based on discussion in the slide, maybe "the when" and "the if", then the LHS can be "the matcher" and `default` can be a "default matcher".
+
+[18:48:39.210] <TabAtkins>
+the RHS would be the clause's value.
+
+[18:54:24.399] <TabAtkins>
+yeah let me put those in the slide and see how people like it when it's all together
+
+[18:55:03.077] <mpcsh>
+I've been pretty lukewarm about the term `matcher` but I think given the discussion in the slide it makes sense
+
+[18:57:06.838] <TabAtkins>
+using "matcher" to just refer to the 'when' part didn't quite pull its weight, i agree, but I think it's worthwhile as a replacement for "the LHS of a match clause"
+
+[19:00:03.513] <mpcsh>
+how long a timebox do we want for this presentation? 60 min?
+
+[19:02:58.007] <ljharb>
+60m seems fine
+
+[19:09:33.478] <TabAtkins>
+yup
+
+
+2022-02-11
+[02:56:00.575] <Jack Works>
+Or matcher-matchee? 
+
+[05:50:36.763] <ljharb>
+what would the “matchee” be, if not the thing we currently call the “matchable”?
+
+[05:59:30.443] <Jack Works>
+Nevermind 😆
+
+[17:45:57.348] <TabAtkins>
+Yup, "X-ee" means "the thing getting X done to it"
+

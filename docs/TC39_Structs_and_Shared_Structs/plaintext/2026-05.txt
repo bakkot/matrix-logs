@@ -1,0 +1,438 @@
+2026-05-20
+[14:48:23.431] <rbuckton>
+Source URL doesn't necessarily need to be the source of identity, but Source Text only has its own problems, especially if a site isn't properly secured and can load arbitrary javascript. they could theoretically import a module with identical source text but its imports point to different locations.
+
+[14:49:55.618] <rbuckton>
+If you have two files that both only contain `export const x = 1;`, would those compare identically?
+
+[14:50:33.141] <guybedford>
+right, so provided whitespace and comments match, under the current spec yes
+
+[14:50:50.360] <guybedford>
+so the equality survives serialization
+
+[14:51:14.741] <guybedford>
+it does also do an equivalence of the URL in addition
+
+[14:51:15.444] <rbuckton>
+Do imports not matter in that case?
+
+[14:51:30.560] <guybedford>
+import maps would not be part of that identity model
+
+[14:52:50.102] <rbuckton>
+I need to refresh my memory on the module source proposal
+
+[14:53:55.420] <guybedford>
+this was the longer March presentation - https://docs.google.com/presentation/d/1inTcnb4hugyAvKrjFX_XHTnxYaPW0rodWwn0VFmlq24/edit?usp=sharing
+
+[14:56:04.304] <rbuckton>
+I'm actually very surprised that the example in the explainer doesn't maintain source url. If you have
+
+```js
+// main.js
+import source myModule from "./foo/bar/my-module.js";
+const worker = new Worker(myModule);
+
+// foo/bar/my-module.js
+import { x } from "../shared.js";
+
+// foo/shared.js
+export const x = 1;
+```
+
+would the module loaded by the worker throw because the import can't be resolved?
+
+[14:58:16.545] <guybedford>
+No, the worker would separately import `/foo/shared.js`. Only `foo/bar/my-module.js` is serialized. Only with module declarations can the whole graph can be serialized. This avoids trying to serialize "instance state" / "linkage state".
+
+[14:58:30.129] <guybedford>
+Instead `new Worker(myModule)` sets up the worker with the same import map
+
+[14:58:39.694] <guybedford>
+one outstanding problem for WebAssembly is how to pass the shared memory here though
+
+[14:59:27.069] <guybedford>
+(likely requires something like Node.js's data argument)
+
+[14:59:28.014] <rbuckton>
+You're saying this resolution occurs during link time? What about dynamic import? It can't statically link `import(somestring)`
+
+[15:00:57.102] <rbuckton>
+I'm also not sure what you mean by "separately import `/foo/shared.js`" or "same import map". How are all of these things wired together?
+
+[15:02:38.578] <guybedford>
+`myModule` is serialized something like `{ sourceText, url }`
+
+[15:02:44.597] <guybedford>
+then it is loaded into the worker
+
+[15:02:54.688] <guybedford>
+and imported, and imports are then loaded on the other side
+
+[15:03:51.059] <guybedford>
+in addition `new Worker(myModule)` when setting up the worker itself provides the import map from the parent into the worker's initialization
+
+[15:04:29.383] <rbuckton>
+Doesn't that mean the `url` is tied to the module source?
+
+[15:04:46.388] <guybedford>
+Yes, the module source is associated with its URL
+
+[15:06:08.608] <rbuckton>
+Then I'm confused, as it seemed you were saying that the url isn't tied to the source. Or is it just that the url isn't used for comparison?
+
+[15:06:57.818] <guybedford>
+the URL is not a unique key - this was an early design decision to ensure that `import(source)` always gives the instance for that source, and not _another source_
+
+[15:07:12.937] <guybedford>
+the source has its own unique key
+
+[15:07:51.418] <rbuckton>
+If so, that seems potentially dangerous as comparing on source text alone but with a different source location could allow an attacker to forge a module that might compare identically with another module, but loads relative imports from its URL that contain their own code.
+
+[15:08:07.555] <guybedford>
+we compare on BOTH source and URL (host defined) currently
+
+[15:08:30.409] <guybedford>
+See https://tc39.es/proposal-esm-phase-imports/#sec-modulesourcesequal
+
+[15:09:27.440] <rbuckton>
+But then what was the normative change that was proposed? If the identity of a module is based both on source text and source url, I think that would be acceptable for shared structs as well, preferred even.
+
+[15:10:01.005] <guybedford>
+because we cannot define a source identity based on zero motivation
+
+[15:10:08.322] <guybedford>
+and there was zero motivation from shared structs for seeing this
+
+[15:10:29.386] <rbuckton>
+Is this not appropriate motivation?
+
+[15:10:51.281] <guybedford>
+the proposed identity change is module source _object identity_
+
+[15:11:03.866] <guybedford>
+which cannot be forged, as it is then an object capability model
+
+[15:12:04.371] <guybedford>
+The current spec status quo is URL + source text, which is unforgeable as source text URLs are internal and not possible to provide.
+
+[15:12:10.957] <guybedford>
+so I don't see the concern either way though
+
+[15:12:13.853] <rbuckton>
+
+```js
+import source m1 from "module.js";
+import source m2 from "module.js";
+m1 === m2; // ?
+```
+
+[15:12:30.805] <guybedford>
+correct, `[[ModuleSource]]` sits on `module.js`'s internal slots
+
+[15:13:26.261] <rbuckton>
+But importing `module.js` itself uses a registry to correlate the two imports, correct?
+
+[15:14:52.143] <guybedford>
+yes, there is a second weak map that maps source objects to instances
+
+[15:15:13.972] <rbuckton>
+Sorry, that's not what I'm geting at.
+
+[15:16:38.280] <rbuckton>
+`[[ModuleSource]]` sits on the module record for `"module.js"`? during resolution you must still be able to correlate two imports to the same url as the same module record for that to work
+
+[15:17:30.454] <guybedford>
+right, yes that is assumed
+
+[15:18:46.173] <rbuckton>
+I would also expect that this would work?
+```js
+// a.js
+import source m1 from "module.js";
+import m2 from "b.js";
+m1 == m2; // true
+
+// b.js
+import source m2 from "module.js";
+export default m2;
+```
+
+[15:19:53.774] <guybedford>
+yes exactly, that works, source is unique like namespaces
+
+[15:20:36.079] <rbuckton>
+In a way, the `[[ModuleSource]]` *is* the key. For shared struct correlation to work, it would need to correlate between the instances in `[[ModuleSource]]` objects between workers.
+
+[15:22:01.606] <guybedford>
+yes this was why we defined ModuleSourcesEqual so that import(serializedSource) could return an existing element for source if ModuleSourcesEqual(serializedSource, source)
+
+[15:22:44.439] <guybedford>
+but I think the equality can still be drawn even if import(source) !== import(structuredClone(source))
+
+[15:22:52.785] <guybedford>
+they're almost separate questions
+
+[15:23:22.671] <rbuckton>
+It's the `structuredClone(source)` that worries me
+
+[15:23:53.231] <rbuckton>
+Why would you need or want to clone the source as a new identity? 
+
+[15:24:45.366] <guybedford>
+I think the argument comes from the other direction - source text identity is the more complex identity model
+
+[15:24:50.009] <guybedford>
+that takes more work and care to define
+
+[15:25:25.306] <rbuckton>
+Apologies, I have to wrap up soon as I have to be somewhere shortly. My point to the above question is that if strucutredClone is only relevant for `postMessage` passing, then a module source object should just be shared and transferrable
+
+[15:25:58.029] <guybedford>
+structuredClone is just an example of postMessage behaviour without workers in play
+
+[15:26:23.365] <guybedford>
+may as well talk about postMessage round trips
+
+[15:26:33.193] <guybedford>
+when is a good time to resume?
+
+[15:27:31.876] <rbuckton>
+I'll follow up when I am back. I'm not sure, exactly. I have to leave in a few minutes and won't be back until at least 2:30pm ET, so about 3 hours from now.
+
+[15:28:18.061] <guybedford>
+Ok I'm on Pacific time to will be around, happy to answer further questions when suits
+
+[15:28:32.294] <rbuckton>
+Sounds good.
+
+[18:37:48.865] <rbuckton>
+I'm back. 
+
+[18:42:04.912] <guybedford>
+welcome back
+
+[18:42:37.013] <rbuckton>
+What was the expectation around `postMessage`?
+
+[18:43:53.797] <guybedford>
+I think the identity arguments come from a place of cross-agent identity of sources not being seen as a crucial requirement - that is, even though possible to specify, it is work
+
+[18:44:39.542] <guybedford>
+for example - module declarations require de broglie indexing to uniquify them, evaluated modules require a new separate indexing to identify them as distinct (e.g. `eval('module foo {}; foo')`)
+
+[18:44:55.148] <guybedford>
+this is all a lot of work that is hard to specify as it exists between specs
+
+[18:45:05.666] <guybedford>
+therefore if this work is to be fully undertaken it must be fully justified and motivated
+
+[18:45:07.801] <guybedford>
+not just assumed
+
+[18:47:19.347] <guybedford>
+the easiest round-trippable identity module remains an internal UUID as I mentioned, but the issue we have is the lack of existence in the spec today of any concept of a unique serializable generated ID being used for identity
+
+[18:47:35.814] <rbuckton>
+The design for shared structs mandates some way to correlate the same declaration in two threads. If it's not something built-in to module source now, its something we will have to solve to make progress
+
+[18:47:59.483] <guybedford>
+so this was the premise of the normative change - that structs was not interested in this identity model
+
+[18:48:17.992] <guybedford>
+if we have a genuine argument being made that structs is indeed wanting this identity model, then that does change the assumptions
+
+[18:52:58.718] <rbuckton>
+Yes. In some form, shared structs need a way to correlate a `shared struct` declaration in the same file loaded in two separate agents. Otherwise there exists the potential for a malicious third party to forge a declaration that exposes private state. The mechanism we've discussed for this has been to leverage the source url within the module resolution cache, though we would likely also need to verify that the sources are unchanged. This reduces the attack surface for a third party to maliciously intercept, and ensures there is no new registry with which one could introduce a side channel between two isolated scripts.
+
+[18:54:07.260] <rbuckton>
+By having this guarantee, we can ensure that a method defined on a shared struct in one thread is an equivalent method in another thread, and allow methods in either thread to interact with the private state of a shared struct.
+
+[18:55:38.520] <rbuckton>
+This allows us to have shared private state that can be guarded using thread coordination primitives at the public boundary, which was something that was necessary for Mark Miller's buy-in to the proposal.
+
+[18:58:35.427] <rbuckton>
+A shared struct instance has no behavior itself, as methods cannot be shared. It also doesn't precisely have a `[[Prototype]]` slot. Instead, a prototype walk of a shared struct looks up the associated prototype object within the current realm, similar to how we look up the prototype for a string or number. This allows each agent/realm to maintain an agent-local version of the prototype so that functions remain local and only the data is in shared memory.
+
+[18:59:47.820] <guybedford>
+Here's a question - would you consider the same shared struct in different compartments to fulfill shared struct identity?
+
+[19:00:15.782] <guybedford>
+so the same underlying module sources defining the `struct` declaration
+
+[19:00:21.905] <guybedford>
+but in different evaluation compartments
+
+[19:00:38.309] <rbuckton>
+We might need clearer terminology. Do you mean "same shared struct declaration" or "same shared struct instance"?
+
+[19:01:14.945] <guybedford>
+is declaration source equality not the same as shared struct instance equality? I guess that was my premise for source equality dependence?
+
+[19:04:34.615] <rbuckton>
+If you mean reevaluating the module source in two different compartments, then you would have two independent evaluations of the declaration that are correlated between agents/compartments based on their source location. If you create a new instance of the shared struct in the first compartment it will have an associated identity tied to the declaration/source location from whence it was born. If you hand that struct to another compartment and evaluate within the context of that compartment, then any prototype walk would look for the declaration tied to the struct's type identity within that compartment.
+
+[19:05:25.480] <rbuckton>
+At least, that's the case between agents and I believe we had discussions about the compartment model that aligned with this thinking.
+
+[19:07:04.176] <guybedford>
+I guess identity would need to be the combination of identities of the struct declaration and its parent declarations as well?
+
+[19:07:11.034] <guybedford>
+so that cross-module inheritance works out correctly
+
+[19:07:19.508] <rbuckton>
+Parent declarations?
+
+[19:07:28.097] <guybedford>
+for `struct Foo extends Bar`
+
+[19:07:32.903] <guybedford>
+where `Bar` is imported from another module
+
+[19:07:45.991] <rbuckton>
+Ah, that doesn't actually matter.
+
+[19:08:28.937] <rbuckton>
+If you have `shared struct Foo extends Bar` we only care about the declaration itself. the first step on the prototype walk will look up `Foo` and a regular prototype walk will find `Bar`.
+
+[19:09:58.598] <rbuckton>
+Since we only correlate declarations based on location (and content, I suppose), we can be reasonably certain the walk is the same since we have other requirements around subclassing.
+
+[19:10:02.699] <guybedford>
+right so it can in theory work just fine from a shared memory perspective due to prototypal inheritance even if the contract of `Bar` is broken
+
+[19:11:01.312] <guybedford>
+or rather `Bar`'s identity checks would fail explicitly?
+
+[19:12:23.643] <guybedford>
+have you considered plain structural identity on field count and field names? Has that been ruled out for optimization purposes?
+
+[19:12:31.023] <rbuckton>
+How would the contract for `Bar` be broken? IIRC, in `shared struct Foo extends Bar`, `Bar` must also be a shared struct declaration. Shared structs can only be declared at the top level of a module, so that severely limits how they could be broken. Perhaps not entirely, but reliably enough.
+
+[19:13:15.755] <rbuckton>
+Structural identity cannot be used with private state. 
+
+[19:13:27.628] <guybedford>
+if you have `import { Bar } from './bar.js'` and the server serves a different source for `Bar` to the worker versus the main thread
+
+[19:14:14.821] <rbuckton>
+I suppose that's a fair point. Since `Bar` must be a shared struct, we would likely need to verify at least that the superclasses are the same.
+
+[19:14:50.903] <guybedford>
+> Structural identity cannot be used with private state.
+
+Why not?
+
+[19:15:33.976] <guybedford>
+Right this was my point and I think that could work.
+
+[19:16:03.440] <rbuckton>
+By structural identity, do you mean two structs with the same field names and field count are the same?
+
+[19:16:11.598] <guybedford>
+Yes exactly. Just getting lunch, will be back shortly
+
+[19:16:41.962] <rbuckton>
+If so, then you wouldn't be able to have `shared struct A { x; method1() {} }` and `shared struct B { x; method2() {} }` in the same compartment. you wouldn't know how to look up the correct prototype.
+
+[19:16:52.573] <rbuckton>
+the methods aren't part of the instance. Only fields
+
+[19:19:06.033] <rbuckton>
+You also don't want to have a `shared struct Safe { #secret; doSomethingWithSecret() { ... } }` and an attacker could write `shared struct Unsafe { #secret; getSecret() { return this.#secret; } }` and break encapsulation
+
+[19:52:14.452] <guybedford>
+So for objects of the same compartment, could it be possible to allow nominal typing, while structurally typing foreign objects (objects that weren't executed in that compartment originally). This is effectively what WasmGC does.
+
+[19:54:21.273] <rbuckton>
+That's the opposite of the behavior we want. 
+
+[19:55:07.545] <rbuckton>
+If I create a `Point` or a `Mesh` struct in the main thread and hand it to a background thread, I want to be able to use it as a `Point` or a `Mesh` in the background thread as well.
+
+[19:56:39.572] <rbuckton>
+That was a specific request from a number of projects that experimented with the V8 dev trial, it's virtually unusable in existing projects without this capability as there's no easy way to port existing code.
+
+[19:58:43.744] <rbuckton>
+WasmGC is also essentially a compilation target, the limitations of Wasm are generally hidden by the compiler
+
+[20:10:18.512] <Richard Gibson>
+at the risk of rehashing [old arguments](https://matrixlogs.bakkot.com/TC39_Delegates/2024-04-11#L89), I am **highly** skeptical of that entire pattern, among other reasons because workers are created rather than springing into existence unbidden—it's like you want a way to keep secrets from yourself. But to bring something new to the table, I think I would now say that I am strongly opposed to any kind of automatic identity correlation that could possibly depend upon independent requests which cross an agent cluster boundary (_e.g., if the struct definitions to be correlated are in the contents of a file that is independently imported by the involved agents and could potentially be non-identical within them_). To get what you're describing here, I would consider it necessary for either the respective imports to be guaranteed to transitively resolve and link identically, or for one agent to directly communicate a reference to the other. The above link is an example of such communication used for explicit correlation, but I could also imagine extending APIs to support something like `new Worker(url, { type: "module", endowments: { Safe } })`
+
+[20:14:12.901] <rbuckton>
+That was an approach that we already considered (see https://gist.github.com/rbuckton/08d020fc80da308ad3a1991384d4ff62). I'll need time to page back in all the prior discussion on that, however as many of my notes were left behind when I left MS.
+
+[20:14:30.514] <guybedford>
+> If I create a Point or a Mesh struct in the main thread and hand it to a background thread, I want to be able to use it as a Point or a Mesh in the background thread as well.
+
+Right, I guess you need to know at the point of transfer the type, you don't want multiple `Point` types being made "equivalent"
+
+[20:14:48.035] <rbuckton>
+And that likely won't be soon as I need to get some sleep very soon.
+
+[20:15:24.462] <guybedford>
+what I'm hearing is that there may be genuine interest in using the module registry source equivalence relation we defined, as we were suggesting structs might want to use
+
+[20:15:55.431] <guybedford>
+and if that is the case, then we can defer the norminal change until this matter is resolved - but that does mean leaning a Stage 2.7 specification normative semantic on a lower stage one, which is always unfortunate
+
+[20:17:39.200] <rbuckton>
+IIRC, having identity be transparently correlated between agents provided better security guarantees and a better DX than any other design we'd considered. Having it "just work" made it far easier to avoid mistakes if you're leveraging a third party library with a lot of shared structs, such as a future version of Three.js. Manual handshake means having to pick over *and have access to* every shared declaration, even if the package in question prefers to keep its implementation details internal. 
+
+[20:19:00.425] <guybedford>
+are there structs meetings being held that I can attend to discuss this further in terms of follow-on here?
+
+[20:19:10.342] <guybedford>
+or is it worth moving to an issue?
+
+[20:19:50.292] <guybedford>
+it's just important we define clear next steps if we are going to make this dependence explicit at this point
+
+[20:21:40.904] <rbuckton>
+There need to be. Our meeting cadence fell apart when I was laid off from Microsoft and Shu left Google. I've been working on wrestling some time back for myself to return to this, which is why I'm trying to clear my plate of some of my other proposals.
+
+[20:29:16.967] <rbuckton>
+What is the impact if we take the nominal change now, but essentially revert it when it becomes relevant?
+
+[20:41:11.972] <guybedford>
+These are fairly fundamental semantics that apply across specifications.The identity model needs to be maintained on the HostDefined data on a module and expanded out in the HTML and WebAssembly specification aspects to ensure coherence of the host invariants. In particular this identity behaviour which applies across `eval('module foo {}; foo')`, `new WebAssembly.Module(bytes)` and `structuredClone(mod)` are all major aspects of the proposal (equality under `import()` of all input source objects there, invariant of their instancing). Since object identity is a "simpler model" than defining serializable source identity, if we do really want source identity defined, then I would rather keep source identity in-tact than change it now to change it back. But then it would be important to have the design discussions for structs to ensure this direction to avoid unnecessary churn in the proposal as well. If those discussions reached their conclusion away from source identity models then bringing back the object identity simplification is straightforward though. So I would rather go that direction of deferral, if we think it is justified.
+
+[20:55:26.812] <rbuckton>
+Is `eval("module foo {}; foo") === eval("module foo {}; foo")` equal to true? If so, I have concerns I'm a bit too tired to articulate at the moment. I'm also concerned about module sources lacking origin info and how that affects SOP if you ship them around and instantiate them cross-origin.
+
+[20:57:04.831] <guybedford>
+This is up to the HTML integration to decide - we previously talked about an "eval ID" being associated in the HTML spec to associate each unique evaluation with its own unique identity, as distinct from structuredClone
+
+[20:57:15.938] <rbuckton>
+In any event, I need to sleep at some point before day 3
+
+[20:57:17.694] <guybedford>
+or rather, the module declarations spec sorry
+
+[20:57:26.923] <guybedford>
+WebAssembly for the Wasm spec same case though
+
+[20:58:31.654] <guybedford>
+sure, I'm happy to defer the normative change for now on further discussion to revisit later, just let's make sure to do the follow-ups to avoid a stall
+
+[21:00:47.864] <rbuckton>
+We still need to discuss structuredClone and postMessage as well. With shared structs, I'd love for that to be shared so it's easier to ship across threads w/o needing postMessage
+
+[21:01:23.866] <guybedford>
+sure let's arrange to discuss further soon after the current meeting
+
+
+2026-05-21
+[13:18:44.214] <Justin Ridgewell>
+guybedford: We have you as a continuation now to discuss Phase Imports.
+
+[13:19:33.291] <Justin Ridgewell>
+rbuckton: Did you two come to an understanding?
+
+[13:19:41.534] <Justin Ridgewell>
+Or was this improperly scheduled?
+

@@ -1,0 +1,330 @@
+2025-08-05
+[13:39:31.495] <Justin Ridgewell>
+PHP got a pipeline operator: https://thephp.foundation/blog/2025/07/11/php-85-adds-pipe-operator/
+
+[13:40:05.513] <rbuckton>
+It looks like its using F# style, since the RHS must be callable
+
+[13:49:09.782] <Justin Ridgewell>
+Yah, but PHP doesn’t have first class functions for every fn value, so it’s a bunch of `foo(…)`
+
+[13:49:51.429] <Justin Ridgewell>
+Any arbitrary expressions are wrapped in a closure
+
+[13:50:28.366] <Justin Ridgewell>
+I think our F# supporters would still be unhappy with this syntax.
+
+[13:50:45.850] <rbuckton>
+In lieu of PFA, we would have had to do the same for F# style. And they did get first-class callables
+
+[13:50:52.817] <rbuckton>
+https://wiki.php.net/rfc/first_class_callable_syntax
+
+[13:51:41.233] <Justin Ridgewell>
+Yah, that’s the `(…)` to turn it into a first class callable function.
+
+[13:52:11.765] <Justin Ridgewell>
+Functions aren’t callable by pipe by default
+
+[13:52:40.524] <rbuckton>
+Ah. My PFA proposal did have `...` in addition to `?`
+
+[13:52:55.740] <Justin Ridgewell>
+You could assign the `var f = foo(…)` and pass that to pipe directly
+
+[13:54:09.499] <Nic>
+`x |> filter(isOnSale(...))`
+ 
+It this calling filter passing the closure to it, and then calling the result of filter with x?
+
+[13:56:24.074] <Justin Ridgewell>
+> <@rbuckton:matrix.org> Ah. My PFA proposal did have `...` in addition to `?`
+
+They mirrored your proposal: https://wiki.php.net/rfc/partial_function_application
+
+[13:56:28.432] <rbuckton>
+filter takes a closure and returns a closure
+
+[13:57:10.997] <rbuckton>
+It looks like they didn't move forward with it though, due to engine complexity, per the pipeline article.
+
+[13:57:55.490] <Justin Ridgewell>
+> <@nribaudo:igalia.com> `x |> filter(isOnSale(...))`
+>  
+> It this calling filter passing the closure to it, and then calling the result of filter with x?
+
+Yes
+
+[13:59:21.103] <Justin Ridgewell>
+> <@rbuckton:matrix.org> It looks like they didn't move forward with it though, due to engine complexity, per the pipeline article.
+
+At the end of the article, they mention trying again for 8.5 or 8.6
+
+[14:00:47.964] <Justin Ridgewell>
+They even call our performance of closure allocations when not using literal syntax directly in the RHS
+
+[14:01:14.975] <Justin Ridgewell>
+https://wiki.php.net/rfc/pipe-operator-v3#:~:text=Performance
+
+[14:06:10.504] <rbuckton>
+`x |> f(?)` could be statically optimized to `x |> (_) => f(_)`. 
+
+[14:11:19.806] <Justin Ridgewell>
+Yup
+
+[17:51:52.125] <TabAtkins>
+I'm not finding filter() or map() in the php manual. Are these meant to be assumed to be user-defined HOFs?
+
+[19:29:32.978] <rbuckton>
+Assumed from context.:
+> Or, consider that the right-side can also be a function call that returns a Closure. That means with a few functions that return functions: ...
+
+and the definition of `maybe` further down:
+
+```php
+function maybe(\Closure $c): \Closure
+{
+    return fn(mixed $arg) => $arg === null ? null : $c($arg);
+}
+```
+
+[20:28:31.033] <jschoi>
+This PHP first-class callable syntax is interesting because they call it out as an “alternative” to PFA syntax, insofar that “the vast majority of PFA uses” would be “to acquire a callable, without partially applying any arguments”. 
+
+The first-class callable proposal also notes, “A PFA-based optimization would entail significant overhead relative to simple function calls, unless special optimization for the pipe operator usage is introduced (which may not be possible, depending on precise semantics).” This is similar to the pushback we’ve gotten from the big JS engines. 
+
+And then this first-class callable syntax results in a pipe syntax that is *not tacit*—it requires using `(...)` on every unary function call.
+
+And then they require wrapping n-ary function calls in pipes with unary closures, like `fn($x) => array_map(strtoupper(...), $x)`.
+
+They punt this to a future PFA proposal. The pipe v3 proposal says, “Should the proposed follow-up RFC of Partial Function Application RFC (see below) be approved, it would be logical and recommended for a similar optimization to be made when a PFA appears on the right-side of pipe.” Which seems optimistic compared to the cautious statement in the first-class callable proposal?
+
+Lastly, like Justin mentioned, the pipe v3 proposal says that their pipe’s requiring that n-ary function calls be wrapped in unary closures “gives a little overhead over making all calls directly, but only in some cases, and not dramatically so”. This contrasts with the JS engines’ concerns about GC thrashing due to closure creation in hot paths. 
+
+[20:29:37.068] <jschoi>
+> <@rbuckton:matrix.org> `x |> f(?)` could be statically optimized to `x |> (_) => f(_)`. 
+
+I vaguely remember an engine implementor saying this kind of closure substitution not being possible to stack traces and other side effects of closure creation…I’d have to double check. 
+
+[20:30:26.823] <jschoi>
+> <@tabatkins:matrix.org> I'm not finding filter() or map() in the php manual. Are these meant to be assumed to be user-defined HOFs?
+
+They’re called array_map and array_filter. The pipe v3 proposal’s code samples link to their pages. 
+
+[20:30:49.312] <jschoi>
+https://www.php.net/array_map
+
+[20:31:03.185] <TabAtkins>
+No, `array_map`/etc take a closure *and* an array.
+
+[20:34:52.489] <jschoi>
+I think Ron was talking about Nicolò’s `x |> filter(isOnSale(...))` question, but Nicolò was probably just abbreviating it from the PHP pipe v3 proposal’s `|> fn(array $ws) => array_filter(isOnSale(...), $ws)` example. 
+
+[20:36:46.195] <rbuckton>
+This seems like inlining to me, plus an extra frame just to represent PFA here seems unnecessary.
+
+[20:37:16.490] <rbuckton>
+All of the examples in the article are fairly handwavy
+
+[20:40:40.656] <Justin Ridgewell>
+Filter is used in the blog post, it’s hand waved as a higher order closure returning function.
+
+[20:41:00.049] <Justin Ridgewell>
+To avoid the inline closure in pipeline.
+
+[20:42:10.335] <jschoi>
+> <@rbuckton:matrix.org> This seems like inlining to me, plus an extra frame just to represent PFA here seems unnecessary.
+
+Here’s the relevant part from my notes in https://github.com/tc39/proposal-pipeline-operator/issues/221. It’s more about named HOFs than PFA syntax per se?
+
+> The engine implementers have said that they would have much difficulty with optimizing these closures by inlining.
+> This is especially difficult when the closures were created by a named function and must appear in error stack traces.
+> For example, an engine might easily inline [1, 2, 3].map(x => x + 1).
+> But given a curried add function, [1, 2, 3].map(add(1)) may be difficult to inline—especially if add can throw an error.
+> Error stack traces are observable by the developer, and any function that may throw an error must be preserved for the error stack.
+
+[20:43:13.647] <jschoi>
+But in the end everything is possible, so it’s more about to what extent it “would be difficult and complex for them to optimize for relatively little gain from their perspective”.
+
+[20:45:00.557] <rbuckton>
+That seems to suppose `add` is something like `function add(x) { return _ => _ + x; }`? I'm talking about `[1, 2, 3].map(add(?, 1))`, where `add` is just `function add(x, y) { x + y }`. The inlining in question here is the transformation of `add(?, 1)` to `_ => add(_, 1)`, which would have the same inlining applied as regular `[1, 2, 3].map(_ => add(_, 1))`.
+
+[20:47:23.091] <jschoi>
+Yes. It is a good point that a PFA syntax would allow engines to statically determine that a closure cannot throw and does not need an error frame—and this is *unlike* curried functions or other named HoFs.
+
+[20:47:32.091] <rbuckton>
+Ignoring evaluation order (which can be preserved using temporary storage), in an F# pipe, `a |> B |> C` can be essentially rewritten to `C(B(a))`. In that case `a |> B(?, 1) |> C` would be rewritten to `C(B(a, 1))`, so a frame specific to PFA is unnecessary.
+
+[20:49:35.691] <jschoi>
+Do you recall many of the engine implementers’ specific objections to PFA syntax’s performance from back circa 2020? Other than general optimization complexity burden or concerns about encouraging developers to create more non-inlineable closures.
+
+[20:51:11.264] <rbuckton>
+IIRC, the main objection was that ad-hoc arrows in general are expensive, and a syntax to make it easier to write ad-hoc arrows wasn't preferred.
+
+[20:51:33.328] <TabAtkins>
+Yup, that's the general objection to FP-based pipeline
+
+[20:52:04.134] <rbuckton>
+IMO you're not likely to use PFA anywhere you wouldn't already be writing an ad-hoc arrow except for F#-style pipes, in which case they could be inlined so the cost wouldn't be observed.
+
+[20:52:35.146] <jschoi>
+Right, so it was that they were concerned about a general increase in closure creation.
+
+[20:52:35.455] <TabAtkins>
+No, the PHP article uses `filter()` and `map()` itself, as HOFs.
+
+[20:52:45.897] <jschoi>
+(Yeah, I missed those, sorry.)
+
+[20:52:51.437] <rbuckton>
+The fact we advanced Iterator helpers, which also depends on ad hoc arrows, weakens that argument, IMO.
+
+[20:56:30.246] <jschoi>
+The “F# pipes could easily inline PFA calls” argument only applies to the pipe operator (and Array.prototype.map, iterator helpers, etc.), and it would not obviate concerns about PFA syntax generally increasing non-inlinable calls outside those cases, e.g., whenever they’re assigned to variables within hot paths.
+
+I suppose, Ron, you could argue that developers could be encouraged to use PFA syntax only as arguments to Array.prototype.map, iterator helpers, etc. or as operands to F# pipes. But that might not be too persuasive to the engines…
+
+[20:58:12.793] <rbuckton>
+I'm not sure I agree with the concern that PFAs would result in more usage of ad-hoc function wrappers/arrows than already exists. There are already entire ecosystems in JS built around FP-style programming where arrows are commonplace.
+
+[21:00:18.871] <jschoi>
+Yes, it’s not my argument, haha. Though we’ve talked about Ramda, Fantasy Land, and the various other tacit FP ecosystems in TC39, and the engine implementors do not generally seem to enjoy their performance characteristics or be willing to really accommodate their styles in the core language.
+
+[21:01:16.710] <rbuckton>
+I don't think PFA itself would push more people to FP-style, though it could potentially speed up existing FP-style applications that already depend on function currying scaffolding (since that scaffolding would no longer be necessary).
+
+[21:03:26.855] <rbuckton>
+IMO, the argument against ad-hoc functions/wrappers should have been considered lost when we introduced `=>`. PFA would improve existing use cases with a clean syntax that slots well into `|>`. IMO it only really gets scary if we were to introduce a composition operator.
+
+[21:04:17.583] <jschoi>
+You heard it here, folks: “I draw the line at function composition” — Ron Buckton, 2025
+Just kidding.
+
+[21:04:54.307] <rbuckton>
+Hah, I don't, but I consider that to be a far bigger hurdle than PFA should have been.
+
+[21:06:15.948] <rbuckton>
+I was investigating composition as well as functional operators (i.e., `{+}` as shorthand for `(a, b) => a + b`) to improve composition and higher-order operations
+
+[21:06:55.309] <rbuckton>
+So you would end up with `[1, 2, 3].map(? {+} 1)` -> `[1, 2, 3].map({+}(?, 1))`
+
+[21:07:54.692] <jschoi>
+I remember that proposal.
+
+[21:07:56.680] <jschoi>
+With regards to currying, I do agree with Tab’s opinion stated ages ago that there’s a fundamental “impedance mismatch” between n-ary functional languages like JavaScript and unary-functional currying-based languages like Haskell. Attempts to add auto-currying to n-ary functions in JavaScript may be trying overmuch to retrofit a familiar approach onto a fundamentally different core language design, square things in round holes. The same may apply to a lesser extent to unary-function pipes, unary function composition, etc. N-ary function calls truly exist in JavaScript.
+
+[21:08:35.562] <jschoi>
+(This is also ignoring the fact that `await` and `yield` operators are function scoped…)
+
+[21:09:45.992] <rbuckton>
+That was one of the reasons I proposed PFA since it avoided the need to bake currying into functions themselves. The other was to avoid "picking a winner" between lodash-style `f(it, ...args)` and ramda-style `f(...args, it)` 
+
+[21:11:01.466] <jschoi>
+Yes, it is a good goal to not promote subject-first function signatures or subject-last function signatures in core JavaScript. Which is part of why we also rejected Elixir pipes…
+
+[21:11:16.670] <rbuckton>
+I did consider a syntactic currying syntax for functions, a. la. `function f(a)(b)(c) { }` which would curry when undersupplied.
+
+[21:12:21.647] <rbuckton>
+but I didn't like the overhead or complexity, plus it required libraries to be rewritten before they could be consumed in that fashion, while PFA worked on everything immediately.
+
+[21:13:06.223] <jschoi>
+Yes, the ecosystem schism would be wild if we added that as syntax.
+Someone should add “ecosystem schism” to the old TC39 bingo card…
+
+[21:17:32.312] <jschoi>
+Anyways, it amuses me greatly that PHP added a unary-function-based pipe operator…that is basically _non-tacit_. Its unary function calls require annotation with `(...)`.
+We’ve had some people lament about how ES Hack pipes require an explicit topic reference with its unary function calls. They count extra characters—three or four extra characters per pipe—and speak of terrible friction.
+But, over there, PHP adds a new pipe operator based on unary function calls, but it _still_ requires essentially the same argument annotation. With _five_ extra characters per pipe. Are people complaining about this too?
+
+[21:21:53.179] <TabAtkins>
+Yeah, the "unary functions but not tacit" restriction that PHP restricted itself into is kinda *hilarious*
+
+[21:24:06.032] <TabAtkins>
+Man what type of value do you even *get* if you, say, `$x = array_map;`? Is that just a reference error?
+
+[21:24:18.166] <TabAtkins>
+(I haven't used PHP since 4.x)
+
+[21:30:28.075] <jschoi>
+My understanding is that PHP’s functions and variables are in separate “scopes” or “namespaces”. 
+It’s like a Lisp-2, not a Lisp-1. 
+So you would get a reference error.
+
+[21:31:12.820] <jschoi>
+Hence that first-class callable proposal: you can’t use `array_map` as a value (reference error), but you can use `array_map(...)` as a value.
+
+[21:31:13.339] <jschoi>
+https://onecompiler.com/php/43su8xqsa
+
+[21:36:50.028] <jschoi>
+Hm, no, I’m wrong. There are “variable functions” aka “user-defined functions”, there are “anonymous functions” aka “closures”, and there are “language constructs” aka “built-in functions”. 
+https://www.php.net/manual/en/functions.variable-functions.php
+
+[21:37:08.318] <jschoi>
+But in the end the answer is still the same:
+`$x = array_map` throws a reference error.
+Because only variable functions (or a closure assigned to a variable), and not built-in functions, can be directly referred to by name. 
+
+[21:47:11.718] <TabAtkins>
+Omigod, right, pretend closures (that can't close over anything) via string passing, ugh.
+
+
+2025-08-06
+[02:57:22.006] <Ashley Claymore>
+> <@rbuckton:matrix.org> The fact we advanced Iterator helpers, which also depends on ad hoc arrows, weakens that argument, IMO.
+
+But iterator helpers work on the receiver. So there is only one closure.
+
+`i.filter(f)` vs `filter(f)(i)`
+
+[02:58:07.929] <Ashley Claymore>
+Engines aren't saying we can't have any APIs that take a callback
+
+[03:05:27.155] <rbuckton>
+If PFAs are inlined in the presence of a `|>`, then the only other place they would have utility are places where you're already using `=>`.
+
+[03:07:23.473] <rbuckton>
+In which case, `?` vs `=>` doesn't really change the math.
+
+[03:09:02.966] <rbuckton>
+If I am doing `[1, 2, 3].map(x => add(x, 1))` today, then `[1, 2, 3].map(add(?, 1))` saves a few characters but is functionally similar.
+
+[03:12:47.033] <rbuckton>
+There are more than a few interesting cases, but most boil down to something you could do with either `=>` or `.bind()` without some of the caveats. For example, you could do 
+```js
+const MyLogger = Logger("output.log", ...);
+...
+const logger = new MyLogger(Severity.Info);
+logger.log("hi");
+```
+You can't `new` an arrow, so its functionally similar to `.bind`, except that you can put placeholders anywhere in the argument list.
+
+[18:56:07.370] <Justin Ridgewell>
+I think having PFA would be neat, and I do like that it meshes nicely with pipeline. But I'm more aligned with Chrome's performance concerns, and I think it encourages functions-returning-closures style of programing that will be a huge bottleneck in applications.
+
+[18:56:30.966] <Justin Ridgewell>
+If people only did `foo |> bar(?, 1)` with the PFA as the literal RHS of the pipe, I think it wouldn't be a concern.
+
+[18:57:23.090] <Justin Ridgewell>
+But it's going to turn into `foo |> filter(bar)` in a lot of code, and that's not easy to statically elminate
+
+[18:59:51.928] <Justin Ridgewell>
+Hack style `foo | filter(bar)(%%)` isn't immune to it, but it feels so foreign to have `fn(a)(b)` that I think it'd discourage the bad patterns, or at least subtly push people to write `filter(bar, %%)`
+
+[19:09:45.107] <TabAtkins>
+Yup, exactly
+
+[20:36:02.651] <jschoi>
+> <@jridgewell:matrix.org> But it's going to turn into `foo |> filter(bar)` in a lot of code, and that's not easy to statically elminate
+
+I recall that this was the explicit intent of RxJS and why they had been excited for the pipe operator before Hack pipes. 
+
+RxJS’s design was to have named HoFs return one-off closures that then would be used with the pipe operator, just like `s |> filter(x)`. Backlash to Hack pipes came precisely because this precise approach was no longer tacit. Same went for Ramda, etc. 
+
+They wanted complete tacitness, and tacitness for n-ary functions necessarily means HoFs returning new closures. 
+
+For many of these people, even PFA syntax would not be tacit FP either. After all, it marks the argument(s) to fill…
+

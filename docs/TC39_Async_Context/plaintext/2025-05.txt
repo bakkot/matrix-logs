@@ -1,0 +1,166 @@
+2025-05-07
+[01:27:59.904] <Clark Pan>
+👋 Hey team!
+
+I'd like to introduce myself and andrew-cnv . We're working for Canva, a web based online design platform. We're currently looking to improve our telemetry in the product and have come across Async Context.
+
+We were wondering if we could attend the next meeting and get a lay of the land. The future topic on usable polyfills to test with is especially interesting. We were also wondering what are the blockers for this proposal reaching stage 2.7.
+
+    [thread: 1 message, see threads/2025-05-07-01.txt]
+
+[01:28:57.937] <Andreu Botella>
+Hi! The main blocker for stage 2.7 is figuring out exactly how the context should propagate across the many web APIs, especially events
+
+[01:30:30.634] <Andreu Botella>
+currently Mozilla is blocking the proposal because they think the complexity in implementation (if every single event that is caused asynchronously by some web API needs to have the context propagated) would not be worth it considering the use cases
+
+[01:34:01.374] <andrew-cnv>
+Does Mozilla have recommendations or a path forward? Is there any way we can help? (Also thanks for the background!)
+
+[01:35:14.309] <Andreu Botella>
+it'd be really helpful to know if the current web integration works for you, and in particular whether you need it to work for some specific async events
+
+[01:35:17.636] <Andreu Botella>
+https://github.com/tc39/proposal-async-context/blob/master/WEB-INTEGRATION.md
+
+[01:56:20.673] <Clark Pan>
+Regarding the current web integration, I think the one that jumps out at me is ResizeObserver. From what I read, it sounds like the callbacks themselves will be run under the empty context.
+
+This presents a problem as we're looking to figure out how much rendering work is the result of certain actions in the UI. These actions may be resizing some parent container, and have that change propagated down to child elements.
+
+I note that you mention certain observations may expose the causal snapshot related to that particular observation. The specific callout was PerformanceEntry, but I was wondering if ResizeObserverEntry is in that bucket?
+
+[01:58:11.359] <Andreu Botella>
+it wasn't so far
+
+[01:59:19.046] <Andreu Botella>
+I don't know how easy that would be to implement, I'll look into it
+
+[02:00:38.047] <Clark Pan>
+(That same problem applies to IntersectionObserver as well)
+
+[02:00:48.577] <Andreu Botella>
+in any case, exposing the causal snapshot in specific kinds of observers is something that can be added later without risking web compat concerns, which isn't the case for extending propagation of almost everything else in the proposal
+
+[02:02:14.285] <Clark Pan>
+For more context: We've been experimenting with using Zone.js to do this context propagation. We're not happy with the limitations that are imposed by using Zone.js and was looking to see how far away Async Context would realistically be.
+
+
+2025-05-08
+[02:05:40.737] <Clark Pan>
+Hey Andreu Botella 
+
+I've had a deeper read of the WEB-INTEGRATIONS document and especially at the Events section. I'm interested in the difference between the "Browser-originated dispatches" and "Asynchronous dispatches" and specifically what is meant by 'where the event originates from JS calling into some web API'.
+
+What constitutes a JS call into a web API here? Is it only explicit function calls, as given in the XHR examples? Or would it include events fired implicitly by the rendering of components.
+
+The example I have in my mind is the following:
+
+We have a component that renders something, and that component has an animation defined in css. Work is done after the transition is completed, via 'transitionend' event. That can obviously happen from a number of different paths.
+
+Would the context that scheduled the work be considered 'some web API'?
+
+
+2025-05-13
+[07:33:26.259] <Andreu Botella>
+Huh, good question. So you're thinking of, e.g. changing some class from JS, which triggers the animation? Tracking that would not be easy
+
+    [thread: 2 messages, see threads/2025-05-13-01.txt]
+
+
+2025-05-15
+    [2 new messages in thread from 2025-05-13, see threads/2025-05-13-01.txt]
+
+
+2025-05-19
+[16:41:11.448] <James M Snell>
+Looking over the slides for next weeks discussion around AsyncContext... in particular Mozilla's objections, and specifically the concerns over the niche use case. I wanted to ask if it would be helpful at all for me to discuss the way that the Workers runtime itself is making use of async context propagation for tracing and diagnostics independent of any frameworks and third-party libraries?
+
+[16:42:58.973] <nicolo-ribaudo>
+I think browsers need to hear about _browser_ use cases, and hopefully they were satisfied with the answer about use cases we gave last time (even though I'd like them to confirm at this meeting that that answer was satisfying). I think the main problem now is the implementation complexity 
+
+[16:43:37.411] <James M Snell>
+Fair, ok, that's what I was thinking but wanted to at least ask
+
+[16:47:43.399] <Chengzhong Wu>
+IIRC, CF Workers implement some browser web APIs (as what WinterTC covers). Maybe you'd have thoughts about how the web APIs listed in the slides are implemented with AsyncContext/AsyncLocalStorage on CF Workers? 
+
+[16:51:02.505] <James M Snell>
+yes we do. Currently we don't do anything special for some of the more complicated cases. On `setTimeout`, `setInterval`, and `queueMicrotask` we capture the current context and propagate it, as well as in any promise-based apis. But for the higher level apis like `EventTarget`, streams, etc we have been intentionally waiting on see how this conversation in the committee plays out
+
+[16:51:38.127] <James M Snell>
+fortunately for us we are not heavily dependent on `EventTarget` and we haven't hit many cases with other standard apis where it matters much
+
+[16:51:55.674] <James M Snell>
+oh... we also capture and restore the context for unhandled promise rejections
+
+[16:52:08.480] <Andreu Botella>
+For what is worth, I think although WinterTC includes events and EventTarget, the only specific events it includes are `error`/`unhandledrejection`/`rejectionhandled`
+
+[16:52:36.848] <Andreu Botella>
+well, and AbortSignal's abort event, which doesn't need propagation because it's fired synchronously
+
+[16:53:53.089] <James M Snell>
+for `UnderlyingSink` and `UnderlyingSource` in streams, it is possible to polyfill using `AsyncContext.snapshot` (I've done similar with `AsyncLocalStorage`).  It's not all that difficult to get close to exactly what you want there
+
+[16:55:17.524] <James M Snell>
+the most difficult cases -- in terms of ambiguity -- are the EventTarget cases where it is just not clear when an event is triggered whether you want to propagate the context active when the event is dispatched or the context active when the listener was registered, but even that is possible to work around
+
+[16:59:05.023] <Andreu Botella>
+No, for streams you also have an ambiguity between the context in which the stream is created and the context from which the stream is read which causes e.g. the `pull` method to be called
+
+[16:59:35.713] <Andreu Botella>
+and I think this should be clearer in the slides
+
+[17:02:27.554] <Andreu Botella>
+if you implement things exactly according to the spec, the context in which `pull` would be called wouldn't be the one in which the ReadableStream is constructed. I think if the previous pull has already resolved, it would be the context from which you read from the reader
+
+[17:03:17.897] <Andreu Botella>
+but now that I'm thinking through this, I realize that the interaction with fetch and anything else that consumes or produces a stream browser/runtime-internally might not be as easy to implement
+
+[17:03:17.944] <James M Snell>
+Yeah, true. I haven't encountered this being an issue in the wild *yet* but it certainly is a valid concern
+
+
+2025-05-28
+[11:23:32.021] <nicolo-ribaudo>
+Monkey-patching for postMessage the way it's used as a scheduler would be something like this:
+```js
+class MessageChannel extends globalThis.MessageChannel {
+  constructor(...args) {
+    super(...args);
+    this.port1.__channel = this;
+    this.port2.__channel = this;
+    patch(this.port1);
+    patch(this.port2);
+  }
+}
+```
+where `patch` wraps `onmessage`/`addEventListener` to get a registration-time snapshot, or as an alternative to store the `.postMessage`-time snapshot on this.__channel and run the event callback in it.
+
+    [thread: 1 message, see threads/2025-05-28-01.txt]
+
+[11:23:53.556] <nicolo-ribaudo>
+(I think that this is bad code, but it's _possible_)
+
+[11:24:30.075] <nicolo-ribaudo>
+And if the code patching is the same as the code needing the patch, it can just call `.wrap` instead (e.g. for React)
+
+[12:09:22.954] <Andreu Botella>
+for MessageChannel, yes, but there's postMessage on window as well
+
+[12:16:46.573] <Michal Mocny>
+Hey folks-- great presentation today.  Thanks for the invite.
+
+[12:17:26.165] <Andreu Botella>
+thank you for attending and providing your use cases!
+
+[12:17:51.595] <Michal Mocny>
+Well I didn't provide use cases today but I was prepared to :P Seems we didn't need more support in the room, though
+
+[12:18:43.024] <Andreu Botella>
+right 😅
+
+[12:18:56.035] <Andreu Botella>
+I'm not too cogent after these long discussions
+

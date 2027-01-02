@@ -1,0 +1,477 @@
+2019-12-18
+[14:27:44.000] <jandem>
+nbp: ping?
+
+[14:45:59.000] <nbp>
+jandem: pong
+
+[14:50:25.000] <jandem>
+nbp: hey have a minute to talk about https://phabricator.services.mozilla.com/D57450 ?
+
+[14:51:30.000] <nbp>
+sure
+
+[14:52:28.000] <jandem>
+nbp: ok so about the resumeAfter part.. my thinking there is that for non-resume-after the problem never applies, because you have the full stack available anyway. Right?
+
+[14:53:22.000] <nbp>
+even for resume-after cases, as resume-after is mostly used to say that one instruction cannot be resumed before this instruction.
+
+[14:53:58.000] <jandem>
+sorry, I don't follow
+
+[14:54:04.000] <nbp>
+resume-after should capture the stack after the instruction.
+
+[14:54:31.000] <nbp>
+otherwise we would be in trouble when taking the snapshot for instruction which are following.
+
+[14:54:52.000] <jandem>
+that's true, but the problem is that we're in a JSOP_CALL, then throw a debugger exception, and then the exception handler can't read the top stack value yet
+
+[14:55:33.000] <nbp>
+which I why I agree with the optimized-out magic for the defined values.
+
+[14:56:22.000] <nbp>
+^ whish is why …
+
+[14:56:47.000] <jandem>
+ok so about the non-resumeAfter case.. there _all_ values are defined because we're at the beginning of an op..
+
+[14:57:41.000] <nbp>
+we are anywhere in the op or after, and we can resume at the entry with all the values of the stack, yes.
+
+[14:59:35.000] <jandem>
+but in the entry case, I don't see why StackDefs would make sense. We're still before that
+
+[14:59:59.000] <jandem>
+(I know all this code is pretty terrible, to support debugger weirdness...)
+
+[15:00:19.000] <nbp>
+most of our resume points are resume-after or resume-outer, resume-At are rare, only at the entry, jsop_debugger and array initialization.
+
+[15:00:50.000] <nbp>
+I agree, stackDefs does not make sense for resumeAt.
+
+[15:03:12.000] <jandem>
+hm, I'm not sure what changes I should make. Is it faster if you write a patch for what you have in mind? :)
+
+[15:03:44.000] <nbp>
+I did not look at the issue, but the code sounded like it has some incoherencies.
+
+[15:04:05.000] <nbp>
+or that I failed to understand why it works :/
+
+[15:06:47.000] <nbp>
+jandem: do you know what `propagatingIonExceptionForDebugMode` means?
+
+[15:07:01.000] <jandem>
+nbp: the way I understand it: the debugger is throwing an exception at some pc. Then we trigger a bailout, restoring the stack, but we don't care about the stack values (optimized-out is fine) except for iterators because those will be closed later on
+
+[15:07:19.000] <jandem>
+looking..
+
+[15:08:52.000] <nbp>
+How do we trigger the bailout? Do we resume in Ion at the corresponding pc?
+
+[15:08:56.000] <jandem>
+nbp: when we have an onExceptionUnwind hook, and we throw, then Ion frames get bailed out at the 'throw' site instead of normal exception handling, so that we can then call onExceptionUnwind in baseline
+
+[15:09:52.000] <nbp>
+so in the test case, we raise an exception because "iter" is not defined?
+
+[15:10:07.000] <jandem>
+/me opens the test, but yes I think you're right
+
+[15:10:09.000] <nbp>
+but wrapNoThrow is not in Ion, right?
+
+[15:10:45.000] <jandem>
+no it's the global script I think
+
+[15:12:50.000] <nbp>
+ok, so during the wrapNoThrow generator call, we raised an exception which bubble up the stack. The trampoline or other called HandleException without returning to Ion, and we are in a debugge which has to report exceptions.
+
+[15:13:35.000] <jandem>
+correct
+
+[15:13:53.000] <nbp>
+So the pc corresponds to the function call that we are executing, and that has a resumeAfter because we cannot resume the function call.
+
+[15:14:44.000] <jandem>
+true
+
+[15:15:15.000] <jandem>
+the problem is also that the try-notes for for-of include the "next" slot
+
+[15:15:24.000] <jandem>
+but that slot can change during the loop, hence the assertion failure
+
+[15:15:41.000] <nbp>
+We have not taken OSI path + bailout, we just skipped everything, which is why we cannot use the StackDepth value from the failing opcode.
+
+[15:16:28.000] <jandem>
+yeah the 'next' value is determined by the call that threw, so it's not on the stack yet
+
+[15:16:49.000] <nbp>
+yes JSOP_MOREITER take 1 value and pushes 2 back.
+
+[15:17:03.000] <nbp>
+which includes the modified iterator.
+
+[15:18:34.000] <jandem>
+that's for for-in.. for-of desugars into bytecode that calls .next() and stuff
+
+[15:20:36.000] <nbp>
+ok for-of. I am not sure I understand, when next is called we give the iterator as argument, and this is the problem encountered here?
+
+[15:21:39.000] <nbp>
+https://searchfox.org/mozilla-central/source/js/src/frontend/ForOfEmitter.cpp
+
+[15:21:40.000] <jandem>
+the problem is that we're still determining the next value for the iterator, and then we push it after the JSOP_CALL, but the try note is saying "the loop's stack depth is N, where N includes that next slot"
+
+[15:22:06.000] <jandem>
+one option is to change the try note to only have the truly loop invariant slots
+
+[15:23:32.000] <nbp>
+[stack] NEXT ITER   seems to be always present on the stack when reading the ForOfEmitter :/
+
+[15:24:47.000] <nbp>
+we are in the top-level script, trying to initialize the iterator linked to the generator, so there is no iterator to be closed at this time.
+
+[15:25:25.000] <nbp>
+Thus the source note are incorrect to include the iterator construction call inside this section.
+
+[15:25:56.000] <jandem>
+nbp: I think it's the RESULT slot in the emitter code, here: https://searchfox.org/mozilla-central/rev/c61720a7d0c094d772059f9d6a7844eb7619f107/js/src/frontend/ForOfEmitter.cpp#124
+
+[15:26:26.000] <jandem>
+maybe that slot no longer has to be on the stack across the loop edge
+
+[15:26:32.000] <jandem>
+let's see..
+
+[15:26:52.000] <nbp>
+https://searchfox.org/mozilla-central/source/js/src/frontend/BytecodeEmitter.cpp#5023-5062
+
+[15:28:41.000] <jandem>
+nbp: (trying something, may take a while..)
+
+[15:29:35.000] <nbp>
+jandem: emitIteratorNext works with the last 2 slots, and does not touch any of the previous stack slots. Thus the loop depth should all be valid.
+
+[15:29:57.000] <nbp>
+JSOP_DUP2 should have copied the NEXT and ITER slot for the IteratorNext.
+
+[15:30:28.000] <jandem>
+nbp: the loop depth is 3.. emitIteratorNext is (re)pushing the third slot 
+
+[15:31:35.000] <jandem>
+I think it should be 2, but it's 3 because we push undefined before the loop. I want to see if we can stop doing that
+
+[15:32:59.000] <nbp>
+https://searchfox.org/mozilla-central/rev/c61720a7d0c094d772059f9d6a7844eb7619f107/js/src/frontend/ForOfEmitter.cpp#61 It should be 2 above what it was before entering the stack.
+
+[15:34:03.000] <jandem>
+nbp: https://searchfox.org/mozilla-central/source/js/src/frontend/BytecodeControlStructures.cpp#107-110
+
+[15:34:29.000] <jandem>
+that's using the actual depth, that does seem a bit confusing
+
+[15:41:48.000] <nbp>
+jandem: ok, so you are at https://searchfox.org/mozilla-central/source/js/src/frontend/BytecodeEmitter.cpp#2847 when receiving the exception, and you are facing the try_notes telling you that the iterator result is an invariant slot of the loop, and the result is what is being computed by the function call.
+
+[15:42:26.000] <jandem>
+nbp: that's correct
+
+[15:43:13.000] <nbp>
+the snapshot describe the stack with the NEXT ITER RESULT state, and you have to discard the RESULT despite what the try_notes mention, or fix the try_notes to exclude the RESULT.
+
+[15:43:38.000] <jandem>
+yeah I'm hoping the latter will work, because I don't think RESULT should be on the stack across the loop edge anyway
+
+[15:44:11.000] <nbp>
+That's actually what the emitBody function seems to be doing, pop + undefined to remove it from the stack.
+
+[15:44:28.000] <jandem>
+yeah
+
+[15:46:33.000] <jandem>
+nbp: it looks like we can remove a number of jsop-undefined/jsop_pop uses
+
+[15:46:40.000] <nbp>
+jandem: FYI, I going to be on PTO until the 2sd of January.
+
+[15:47:43.000] <nbp>
+jandem: if you want me to review the part which is ignoring the stackDepth, I would be ok with that ;)
+
+[15:49:47.000] <jandem>
+nbp: I'll try to fix the for-of BCE code today or tomorrow, hopefully that's sufficient.. else it can wait until January I think because it's debugger only
+
+[15:50:07.000] <jandem>
+nbp: thanks, this was useful :)
+
+[16:04:41.000] <nbp>
+jorendorff: ok, making an experiment, I am converting "StatementList[~Return]" into "PushUnsetReturn StatementList PopReturn", where PushUnsetReturn and PopReturn have a single empty production with a reduce rule. So far it seems to work with no reduce-reduce issues, but this adds even more cases of successive reduce cases that is already a known issue and increased the table computation. (waiting for 
+
+[16:04:47.000] <nbp>
+generate_js_parser_tables to end)
+
+[16:08:41.000] <arai>
+nbp: now I'm adding context stack to parser, and I think we can use that to reject return statement outside of function context
+
+[16:11:09.000] <arai>
+here's WIP patch https://github.com/arai-a/jsparagus/commit/2971f4f7ecc9cc46559f32682b9df8051542a815
+
+[16:26:45.000] <nbp>
+arai: hum … interesting, did you made it manually or editted the grammar extractor?
+
+[16:27:23.000] <nbp>
+arai: for what is worth I am trying to automate the fact of extracting Flags as empty grammar rules.
+
+[16:27:44.000] <nbp>
+which are then converted to function calls for modifying the parser state.
+
+[16:30:17.000] <nbp>
+arai: https://github.com/arai-a/jsparagus/commit/2971f4f7ecc9cc46559f32682b9df8051542a815#diff-afc15966be0b4be3de7054ae43ce0748R1022 Why do you do that for StartOfFunctionDeclaration ?
+
+[16:31:03.000] <amphibulus>
+Where can I find older versions of ionmonkey?
+
+[16:31:55.000] <nbp>
+amphibulus: https://archive.mozilla.org/pub/spidermonkey/releases/ ?
+
+[16:32:15.000] <amphibulus>
+Thank you
+
+[16:35:35.000] <nbp>
+arai: I think this would work for rejecting wrong return statement, but I am afraid of the quantity of functions added, and as such the number of reduced states.
+
+[16:41:07.000] <nbp>
+arai: The reason I prefer the version based on the flag is because the flags are defined by the grammar with a clear semantic whereas specific reduce function would be placeholder for manually adding code, and be error prone.
+
+[16:41:44.000] <nbp>
+arai: the clear semantic is being a boolean, as opposed to be a text interpretation, which I want to do as little as possible.
+
+[16:43:20.000] <nbp>
+arai: I think the intent is to follow the spec grammar as close as possible, and renaming all the braces to give them specific name does not seems to me like it would be a pleasing experience.
+
+[16:44:22.000] <nbp>
+arai: otherwise this is the same idea, and your implementation might be faster until we coalesce empty rules.
+
+[16:44:39.000] <nbp>
+^ faster to generate the parser table.
+
+[16:48:44.000] <nbp>
+arai: https://github.com/nbp/jsparagus/commit/09890089bd10703d7843ee53820d3cd7daf852d9
+
+[16:59:40.000] <jorendorff>
+I'm trying to merge from upstream
+
+[17:00:08.000] <jorendorff>
+ 0:03.98 error: failed to select a version for the requirement `quote = "^0.6"`
+
+[17:00:16.000] <jorendorff>
+ 0:03.98 required by package `cbindgen v0.9.0`
+
+[17:00:58.000] <jorendorff>
+looking into it, probably we need to upgrade. but i thought we were just using the already-vendored cbindgen...
+
+[17:46:18.000] <nbp>
+jorendorff: ok, I'll have to go through it a bit more to not have a number being associated with the {Push{Set,Unset},Pop} rules.
+
+[17:47:15.000] <nbp>
+jorendorff: and so far the grammar seems to work well, but generating the code fails because it counts these flags as elements for which a stack element should be pushed.
+
+[17:47:39.000] <jorendorff>
+that should be unbelievably easy to fix
+
+[17:49:04.000] <jorendorff>
+oh, unless you're hacking the grammar late in the process -- if you're hacking it in the source file, it's pretty easy to fix
+
+[17:49:23.000] <jorendorff>
+but either way, change the production, you have to change the reduce-expression that goes with it
+
+[17:49:34.000] <jorendorff>
+in the .esgrammar file that's on the next line, so, hard to miss
+
+[17:55:53.000] <nbp>
+oh, that's a good point, I could rewrite the call expression arguments …
+
+[17:56:09.000] <nbp>
+but it would be better to not generate any stack element for it.
+
+[17:57:10.000] <nbp>
+jorendorff: if you look at the links above arai is going the manual way, I am going to automatic way.
+
+[22:23:17.000] <arai>
+nbp: the reason for replacing StartOf/EndOf is to perform certain operations at that point, and the point isn't clearly defined in the syntax.  I could do the same thing by extending the grammar file's definition (like, defining "do this after 3rd terminal", or, hopefully, "do this before 4th nonterminal" that might need adding empty terminal), instead of modifying syntax itself tho
+
+[22:25:46.000] <arai>
+(actually, I want to modify the syntax to allow calling multiple functions, so that things like https://github.com/arai-a/jsparagus/commit/2971f4f7ecc9cc46559f32682b9df8051542a815#diff-7c523cf34ff1100020d722eea0c8324eR1666 can be moved to the grammar file
+
+[23:02:33.000] <nbp>
+arai: why do we need that many functions, that's the thing I do not understand.
+
+[23:04:25.000] <arai>
+to catch the start and end of certain context, like, inside parameter, inside function body, inside block.  that where we push and pop ParseContext::* in C++ parser
+
+[23:04:31.000] <nbp>
+arai: the question I wonder, is what do we gain at having code sooner. All operations can be expressed as bottom-up operations.
+
+[23:05:17.000] <arai>
+ah
+
+[23:05:56.000] <arai>
+so, the goal of my patch is to catch early error, without heavily depending on AST subtree
+
+[23:06:01.000] <nbp>
+For flag, I understand that there is a memory saving, because we can have a stack of boolean instead of a stack of locations.
+
+[23:06:31.000] <nbp>
+arai: but we do not need to depend on any AST to report an error.
+
+[23:06:32.000] <arai>
+and currently I'm checking each binding when it encounters binding_identifier
+
+[23:07:18.000] <arai>
+and at the point of encountering binding_identifier, the ast_builder doesn't know where it is, because the whole rule doesn't yet match
+
+[23:08:40.000] <arai>
+like, for `let a`, we have to tell ast_builder (or any class) that `a` is inside LexicalDeclaration
+
+[23:08:48.000] <nbp>
+ok, but that's only one thing which is how to interpret yield keywords, which should not be more involved than sotring a boolean stack?
+
+[23:09:03.000] <nbp>
+s/sotring/storing/
+
+[23:10:29.000] <arai>
+sorry, I don't understand
+
+[23:10:56.000] <nbp>
+why do you care about binding_identifiers?
+
+[23:11:12.000] <nbp>
+is that for the yield keyword?
+
+[23:11:33.000] <arai>
+to throw syntax error for "let a, a" or "let a; let a"
+
+[23:12:13.000] <nbp>
+arai: Does it matter for the user when the syntax error is triggered?
+
+[23:12:35.000] <arai>
+do you mean the timing?
+
+[23:12:47.000] <nbp>
+arai: should the syntax error be triggered precisely at the second "a", or only accepting the script content?
+
+[23:13:00.000] <nbp>
+s/only/only before/
+
+[23:13:23.000] <arai>
+iiuc, the timing about early error isn't defined
+
+[23:13:50.000] <nbp>
+and even if it were, this would not influence how you compute it.
+
+[23:14:18.000] <nbp>
+unless there is no better way of doing it.
+
+[23:15:36.000] <nbp>
+My point is that a binding_identifier can just return a collection of source location and length.
+
+[23:16:14.000] <arai>
+and I think handling that at the point of finding each BindingIdentifier (or enclosing things like LexicalBinding) should fit to Syntax-only parsing
+
+[23:16:23.000] <nbp>
+that when you close a scope, you check that you do not have duplicated names. This should exihibit the same behavior for the end-user.
+
+[23:16:27.000] <arai>
+yeah, it's not necessary to be BindingIdentifier
+
+[23:16:59.000] <arai>
+yes, the timing about checking duplicate doesn't matter
+
+[23:17:15.000] <arai>
+but we have to note the existence of BindingIdentifier to somewhere
+
+[23:17:30.000] <arai>
+and I want to avoid using AST subtree for it
+
+[23:18:01.000] <nbp>
+Yes, and you are not using an AST, you are using a vector of source position & length.
+
+[23:18:39.000] <nbp>
+which is easy to push elements into, and to trash when ending a scope.
+
+[23:19:06.000] <arai>
+we need "beginning of a scope"
+
+[23:19:19.000] <nbp>
+Yes, and you have it when closing the scope.
+
+[23:19:36.000] <arai>
+otherwise we don't know which vector to push the position/length
+
+[23:20:33.000] <nbp>
+instead of building an AST, you build source-ranges.
+
+[23:21:01.000] <arai>
+ah
+
+[23:21:15.000] <nbp>
+thus the LR stack contains source-ranges instead of AST nodes.
+
+[23:21:29.000] <nbp>
+which don't stack and do not consume memory.
+
+[23:21:56.000] <nbp>
+and are easy to compute.
+
+[23:22:13.000] <nbp>
+and avoid adding many specialized functions which are not yet part of LR parsers.
+
+[23:23:57.000] <arai>
+so, when we encounter binding_identifier, we push name/position to a vector, and we encounter LexicalDeclaration, pop items from the vector while the position is included in the entire LexicalDeclaration ?
+
+[23:24:13.000] <nbp>
+Exactly.
+
+[23:24:48.000] <arai>
+I see. thanks :)
+
+[23:26:31.000] <nbp>
+/me on PTO until the 2sd of January.
+
+[23:45:57.000] <arai>
+hm, we need some more info for the vector.  because, to handle `{ var a; let a; }`, we have to note both `var a` and `let a` to the enclosing block
+
+[23:49:20.000] <arai>
+so, when we encounter BindingIentifier `a` for `var a`, push name/position to vector, when we encounter VariableDeclaration `var a`, note that `a` is `var`, and same for `let a`, and when we encounter Block, pop items from the vector and handle var/let difference there
+
+[23:51:51.000] <arai>
+now I'm thinking about the timing again.  for `{ let a, a; @ }`, SpiderMonkey complains about redeclaration of `a`
+
+[23:52:19.000] <arai>
+not about illegal character `@`
+
+[23:53:58.000] <arai>
+err, that example wasn't appropriate.  should be `{ let a; let a; @ }`
+
+[23:57:34.000] <arai>
+that case should be caught by the Early Errors rule for Block, but the entire Block would fail to parse because of illegal character
+
+
+2019-12-19
+[00:00:10.000] <arai>
+Safari and Chrome also complains about redeclaration
+
+[00:04:40.000] <arai>
+I hope there's no JS code that depends on the timing of 2 SyntaxErrors
+
+[00:11:56.000] <arai>
+(could this be used for fingerprinting...??? :P
+

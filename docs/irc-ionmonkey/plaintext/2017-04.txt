@@ -1,0 +1,2022 @@
+2017-04-01
+[14:27:35.000] <bbouvier>
+decoder: :) just wanted to not block fuzzing for the weekend
+
+[14:28:10.000] <decoder>
+bbouvier: thx! :)
+
+[14:28:30.000] <decoder>
+bbouvier: the biggest fuzzblocker right now is (again) enableGeckoProfiling in combination with evalInCooperativeThread and evalInWorker
+
+[14:29:00.000] <decoder>
+im already trying to figure out if this function can be disabled. or i will make a patch to mark it fuzzing unsafe until the owner makes sure it doesnt break fuzzing all the time
+
+[14:29:12.000] <decoder>
+this function lacks the most basic testing imho
+
+
+2017-04-03
+[08:02:11.000] <h4writer>
+morning
+
+[14:21:10.000] <h4writer>
+tcampbell: that would be interesting. Where is ionCtrlFlow failing? It seems that "JSOP_OPTIMIZE_SPREADCALL" just pushed true/false?
+
+[14:23:12.000] <tcampbell>
+h4writer: I was surprised too. Firstly, we have IonControlFlow special cases OPTIMIZE_SPREADCALL as unsupported right now. So I remove that check, and it immediately crashes on IFNE, since every other use case of IFNE is a backedge.
+
+[14:24:09.000] <tcampbell>
+h4writer: So I changed bytecode emitter to use NOT; IFEQ, and that caused something else to blow up (didn't finish debugging) and OOM.
+
+[14:24:33.000] <tcampbell>
+h4writer: Problem seems to be that we don't emit source notes for the control flow that OPTIMIZE_SPREADCALL is emitted with.
+
+[14:25:49.000] <tcampbell>
+h4writer: I asked shu briefly about it, and the route I'm gonna explore is just refactor so bytecode emitter uses the same helpers as a normal If statement so we get proper source notes.
+
+[14:26:29.000] <h4writer>
+tcampbell: okay
+
+[14:27:16.000] <h4writer>
+tcampbell: having correct IFNE/IFEQ might be a must
+
+[14:28:38.000] <h4writer>
+tcampbell: and if needed we can support "JSOP_IFNE" in IonControlFlow instead of NOT; JSOP_IFEQ; Shouldn't be too hard to redirect to processIfStart and patch the places where we assume JSOP_IFEQ ;)
+
+[14:29:17.000] <tcampbell>
+h4writer: The concern was is there anywhere else in spidermonkey that makes assumptions about backedge construction.
+
+[14:29:56.000] <h4writer>
+tcampbell: but this isn't a backedge, right?
+
+[14:30:13.000] <tcampbell>
+nope, but all other users of IFNE are
+
+[14:30:28.000] <tcampbell>
+(except CATCH which is it's own mess)
+
+[14:30:59.000] <tcampbell>
+h4writer: I'd rather change the polarity of the bytecode definition
+
+[14:31:05.000] <h4writer>
+tcampbell: oh. for IonControlFlow we only assert that the jumping location is a IFNE. We don't use IFNE to know it is a backedge ;)
+
+[14:31:21.000] <h4writer>
+tcampbell: haven't looked at baseline/interpreter
+
+[14:31:27.000] <tcampbell>
+h4writer: It seemed risky to have an uncommon (and really arithmetic not ctrl flow) opcode require a special case in control flow
+
+[14:33:56.000] <h4writer>
+tcampbell: it is unusual, but not sure if it is risky. I mean the bytecode is there to let us do such things ;)
+
+[14:35:08.000] <tcampbell>
+h4writer: Oh, I mean risky in like only a dozen or so jittests are able to hit the code
+
+[14:38:22.000] <h4writer>
+tcampbell: hmmm. I'm thinking again about evilpie his comment? Do we actually need "OPTIMIZE_SPREADCALL" ? Can we test the conditions in JSOP_SPREADCALL itself
+
+[14:38:23.000] <tcampbell>
+h4writer: Either way. We need the missing source notes anyway. I'll mark you as reviewer on the patch.
+
+[14:38:32.000] <h4writer>
+right
+
+[14:38:51.000] <h4writer>
+tcampbell: one step at a time ;)
+
+[14:39:33.000] <tcampbell>
+h4writer: um, I was wondering that. Of course it is possible, but we do need to assert the global ArrayIterator and Iterator prototypes are intact
+
+[14:40:13.000] <tcampbell>
+h4writer: since Baseline uses a VMCall, we are not worse if we do too. Worth considering down the line though
+
+[14:40:23.000] <h4writer>
+tcampbell: indeed
+
+[14:42:12.000] <tcampbell>
+h4writer: oh wait, no. We can't easily merge.
+
+[14:42:50.000] <tcampbell>
+we emit a lot of bytecode right now to expand the array using normal array initializer rules (iterator protocol).
+
+[14:43:12.000] <tcampbell>
+so we would need to prune the whole tree
+
+[14:43:59.000] <tcampbell>
+which would be a nice optimization if we could add constraints for the iterator prototypes, but that isn't a problem for this week
+
+[14:44:07.000] <h4writer>
+hehe
+
+[14:44:10.000] <h4writer>
+why not?
+
+[14:44:11.000] <h4writer>
+:P
+
+[14:45:09.000] <h4writer>
+tcampbell: I agree that getting JSOP_OPTIMIZE_SPREADCALL actually work in Ion would be best
+
+[14:45:09.000] <tcampbell>
+have to cause more trouble by working on classes first ;)
+
+[14:45:21.000] <h4writer>
+:D
+
+[14:46:28.000] <tcampbell>
+tcampbell: Also, this way evilpie will stumble upon a whole pile of cases we are too slow at before I guess
+
+[14:48:50.000] <tcampbell>
+h4writer: Also, agreed on IonBuilder.cpp::IsCallOpcode. I've pushed an update
+
+[14:48:58.000] <h4writer>
+tcampbell: I saw it
+
+[14:49:23.000] <h4writer>
+tcampbell: was reviewing it. Seems like I forgot a JSOP_NOT :P
+
+[14:49:53.000] <tcampbell>
+?
+
+[14:52:12.000] <h4writer>
+tcampbell: see review ;)
+
+[14:52:58.000] <h4writer>
+/me doesn't like that reviewboard is calling a "good find" an issue :S
+
+[14:54:06.000] <tcampbell>
+h4writer: oh wow, my bad
+
+[14:55:05.000] <tcampbell>
+maybe it is coffee time
+
+[14:57:07.000] <tcampbell>
+are there in-tree tests for this, or was it just secbug
+
+[14:57:40.000] <tcampbell>
+h4writer: ^
+
+[14:58:38.000] <h4writer>
+tcampbell: I remember there was a test. But blame might be more accurate ;)
+
+[14:58:58.000] <tcampbell>
+bug is hidden
+
+[14:59:46.000] <tcampbell>
+1330363
+
+[15:01:55.000] <h4writer>
+tcampbell: I've cc'ed you on the bug. That should allow you to see it
+
+[15:02:44.000] <h4writer>
+tcampbell: feel free to land that testcase now ;)
+
+[15:02:49.000] <h4writer>
+tcampbell: in your patch
+
+[15:02:54.000] <tcampbell>
+perfect.
+
+[15:25:15.000] <jorendorff>
+How do i log into AWFY?
+
+[16:26:09.000] <h4writer>
+jorendorff: in schedule or overview you will see a login button in the top right
+
+[16:26:34.000] <h4writer>
+jorendorff: you need to be on https:// else google will cry ;)
+
+[16:31:07.000] <jorendorff>
+ah, got it, some privacy addon was blocking it
+
+[17:18:30.000] <evilpie>
+tcampbell: \o/
+
+[17:22:11.000] <tcampbell>
+evilpie: indeed. That took far longer than it should of with a lot of unexpected problems bubbling up
+
+[17:22:39.000] <evilpie>
+yeah, I guess our call path never actually changed before much
+
+[17:23:47.000] <evilpie>
+tcampbell: oh and I already have some ideas for optimizing classes ;)
+
+[17:24:25.000] <tcampbell>
+evilpie: excellent. Step 1: learn what a javascript class even is...
+
+[17:24:35.000] <evilpie>
+hehe
+
+[17:25:26.000] <evilpie>
+http://exploringjs.com/es6/ch_classes.html#sec_overview-classes
+
+[17:59:01.000] <evilpie>
+tcampbell: Ion compiling generators is going to be interesting
+
+[17:59:24.000] <evilpie>
+I think ARES-6 spends a lot of time running baseline because of generators
+
+
+2017-04-04
+[07:10:24.000] <jandem>
+lth: are you looking into that bug?
+
+[07:16:05.000] <lth>
+jandem: no, i was just looking at my open tabs and realizing that it would be easy to factor serialize/deserialize out of the equation
+
+[07:28:47.000] <jandem>
+lth: ok I'll take a look
+
+[07:31:26.000] <h4writer>
+jandem: did you ever run http://emberperf.eviltrout.com ?
+
+[07:31:32.000] <h4writer>
+jandem: seems it doesn't finish here
+
+[07:32:17.000] <jandem>
+h4writer: it's possible there are some broken tests. I noticed this a while ago when I tried to run all of them locally, but I thought that was because my "build" of the benchmark was broken
+
+[07:32:32.000] <h4writer>
+jandem: ah ok. Gonna single out the broken ones
+
+[07:32:43.000] <jandem>
+i remember i tried to run this benchmark a few years ago and also was frustrated by this
+
+[08:39:09.000] <h4writer>
+bbouvier: wb :D
+
+[08:41:29.000] <bbouvier>
+h4writer: aloha!
+
+[08:41:58.000] <h4writer>
+bbouvier: wasn't sure how long your pto would last ;)
+
+[08:42:09.000] <h4writer>
+bbouvier: seems like it was a day off enjoying the sun?
+
+[08:42:43.000] <bbouvier>
+h4writer: yes, relaxing after a very busy weekend too
+
+[08:43:24.000] <h4writer>
+bbouvier: except for allergies, it is nice to have spring :D
+
+[08:44:19.000] <bbouvier>
+h4writer: yes, definitely :)
+
+[08:47:16.000] <bbouvier>
+lth: ping; are atomics in asm.js enabled somewhere else than nightly?
+
+[09:12:43.000] <evilpie>
+jandem: I find it difficult to optimize ember, seems like the time in C++ is small but spread across a lot of functions. How do you profile jitted code? Gecko profiler?
+
+[09:15:05.000] <jandem>
+evilpie: i think a big problem for us now is that we allocate too many strings, then trigger too many major GCs (hence high error %) and discard jit code. I hope arai's external string patch will help
+
+[09:15:40.000] <jandem>
+evilpie: i haven't done a lot of jit profiling on ember, but i sometimes look at the scripts we inline or tracelogger data
+
+[09:15:40.000] <evilpie>
+Oh that would be cool.
+
+[09:16:23.000] <evilpie>
+I actually totally forgot about tracelogger..
+
+[09:16:54.000] <jandem>
+btw i'm now working on porting the TypeOfNoProperty stub and then the GetName IC
+
+[09:17:06.000] <evilpie>
+\o/
+
+[09:17:20.000] <jandem>
+and after that the InIC in Ion probably, because that's starting to show up and is just silly
+
+[09:17:45.000] <evilpie>
+I actually wanted to do the HasOwnProperty IC, but seems like djvj self assigned that
+
+[09:18:37.000] <evilpie>
+I hope this will improve speedometer, none of the DOM patches seem to make a significant impact
+
+[09:18:39.000] <jandem>
+evilpie: Jean assigned it so might want to check with djvj if he's actually working on it soon
+
+[09:19:27.000] <jandem>
+evilpie: maybe check how they use hasOwnProperty. I think react has a pattern where they use it inside a for-in loop
+
+[09:19:39.000] <jandem>
+evilpie: and i noticed a chakra commit to optimize that case, let me check
+
+[09:20:21.000] <evilpie>
+Yeah I saw that, also hasOwnProperty comes up as a megammorphic getprop IC :(
+
+[09:20:34.000] <jandem>
+evilpie: https://github.com/Microsoft/ChakraCore/commit/8163f696c74926b6882300cea095f2b2b77c0c63
+
+[09:21:48.000] <evilpie>
+Oh wow, 10%
+
+[09:22:35.000] <jandem>
+yeah not sure which react benchmark they're referring to though
+
+[09:22:36.000] <evilpie>
+Not sure how applicable that approach is for us. At some point we need to get our for..In behavior more in line with everyone else anyway
+
+[09:23:34.000] <jandem>
+evilpie: the megamorphic hasOwnProperty.. is that really necessary because there are just many different shapes, or something we could fix with better inlining?
+
+[09:24:30.000] <evilpie>
+I need to look at my log again, but it probably was pretty polymorphic
+
+[09:25:43.000] <jandem>
+in that case the question is also how much the HasOwnProperty IC would help, because it would also need a megamorphic stub at least
+
+[09:25:58.000] <jandem>
+might still be faster than a native call
+
+[09:27:07.000] <evilpie>
+hasOwnProperty is simple enough that we could also use a list of shapes that have that property and include that in the stubdata
+
+[09:29:31.000] <jandem>
+true
+
+[09:34:25.000] <jandem>
+evilpie: the good thing is that i don't think we have any big architectural problems yet (nursery allocated strings maybe, but that's not extremely difficult to fix) - we can still win a lot by optimizing things we notice like we've been doing the past months
+
+[09:35:04.000] <jandem>
+(oh and CCW)
+
+[09:35:10.000] <evilpie>
+;) 
+
+[09:35:31.000] <evilpie>
+We really implemented and optimized CacheIR quite timely
+
+[09:51:23.000] <evilpie>
+jandem: scalar replacement is working \o/ from 30ms to 10ms
+
+[09:51:43.000] <evilpie>
+now we only have to eliminate that object literal handling :)
+
+[09:52:12.000] <jandem>
+evilpie: wow and great improvements already on six-speed, I didn't expect inlining the allocation to help so much
+
+[09:52:29.000] <jandem>
+evilpie: object literal thing? the {value, done} object?
+
+[09:52:46.000] <evilpie>
+I think bz measured it and 99% of the time was just allocating the iterator
+
+[09:53:28.000] <evilpie>
+no we already optimized that away, https://github.com/kpdecker/six-speed/blob/master/tests/destructuring/destructuring.es6#L8 assigning c
+
+[09:53:41.000] <evilpie>
+and looking up the element in data.arr
+
+[09:54:12.000] <bbouvier>
+lth: unping, found my answer (it's explicitly set with setJitCompilerOption)
+
+[09:56:53.000] <jandem>
+evilpie: cool
+
+[09:58:29.000] <evilpie>
+I wonder if this work with for-of as well
+
+[10:06:17.000] <evilpie>
+doesn't work yet
+
+[10:10:03.000] <bbouvier>
+h4writer: ping, can you explain this comment: Only log scripts when enabled otherwise return the global Scripts textId,
+
+[10:10:10.000] <bbouvier>
+in bug 1345148
+
+[10:10:38.000] <bbouvier>
+h4writer: the `if` just thereafter doesn't involve the Scripts textId, implying a very confused bbouvier
+
+[10:16:37.000] <h4writer>
+bbouvier: it does, right. The "type" variable contains the textId
+
+[10:17:16.000] <bbouvier>
+h4writer: but the comment seems to say the contrary to what the code does: if !enabled, setTextId(type)
+
+[10:17:43.000] <bbouvier>
+while the comment seems to say, if it's not enabled, return the global Scripts textId
+
+[10:17:50.000] <h4writer>
+bbouvier: yes
+
+[10:18:05.000] <h4writer>
+bbouvier: type => global scripts textId
+
+[10:18:07.000] <bbouvier>
+h4writer: is it just that `type` can be many kinds of "Scripts" textId which confuses me?
+
+[10:18:19.000] <bbouvier>
+okay, that's it
+
+[10:18:28.000] <h4writer>
+bbouvier: else it will create a textual representation of the scriptname
+
+[10:18:48.000] <bbouvier>
+h4writer: okay, i'll just ask for a rephrasing of the comment then :), i get it now
+
+[10:19:01.000] <h4writer>
+bbouvier: okay
+
+[10:25:31.000] <bbouvier>
+h4writer: here we go, r+!
+
+[10:25:46.000] <h4writer>
+bbouvier: thanks!
+
+[12:00:16.000] <tcampbell>
+jandem: I was gonna look at Ion InIC in next day or two. If it doesn't look like I'll make progress then, I'll reassign it to you
+
+[12:00:25.000] <tcampbell>
+h4writer: ping?
+
+[12:01:25.000] <h4writer>
+tcampbell: pong
+
+[12:04:03.000] <jandem>
+tcampbell: sounds good
+
+[12:05:54.000] <h4writer>
+jandem: ping
+
+[12:12:10.000] <jandem>
+h4writer: pong
+
+[12:43:04.000] <jandem>
+tcampbell++, https://arewefastyet.com/#machine=29&view=single&suite=six-speed&subtest=spread-es6
+
+[12:44:40.000] <tcampbell>
+lol. wow
+
+[12:44:53.000] <tcampbell>
+I guess that is all the test is
+
+[12:45:55.000] <h4writer>
+not sure I understand the last improvement ?
+
+[12:46:14.000] <h4writer>
+or is the regression range broken?
+
+[12:46:59.000] <jandem>
+tcampbell: also https://arewefastyet.com/#machine=29&view=single&suite=six-speed&subtest=spread-generator-es6
+
+[12:47:09.000] <jandem>
+maybe it got merged from autoland?
+
+[12:47:35.000] <tcampbell>
+yeah, autoland merge went it late
+
+[12:48:53.000] <tcampbell>
+that is still missing the OPTIMIZE_SPREADCALL case (soon..)
+
+[12:49:22.000] <tcampbell>
+AWFY is on inbound, right?
+
+[12:49:56.000] <jandem>
+yep
+
+[12:52:45.000] <h4writer>
+tcampbell: jandem: Ah now I understand it
+
+[12:52:57.000] <h4writer>
+yes it is indeed hte autoland thing
+
+[12:53:20.000] <h4writer>
+nice work!
+
+[12:54:21.000] <h4writer>
+ah the other is evilpie his inline ArrayIterator
+
+[12:56:45.000] <evilpie>
+I don't understand the generator case though
+
+[12:57:20.000] <tcampbell>
+spread-generator?
+
+[12:57:39.000] <jandem>
+evilpie: https://github.com/h4writer/arewefastyet/blob/master/benchmarks/six-speed/tests/spread-generator.es6#L8 ?
+
+[12:58:06.000] <evilpie>
+Oh I see, what a weird thing to test
+
+[12:58:17.000] <evilpie>
+Good day
+
+[12:58:20.000] <tcampbell>
+oh wow, those tests are even sillier than I thought
+
+[12:58:26.000] <jandem>
+haha, microbenchmarks \o/
+
+[12:58:54.000] <tcampbell>
+areweionyet
+
+[13:09:12.000] <jandem>
+if we keep improving performance everywhere at this rate, things will be pretty awesome
+
+[14:05:20.000] <evilpie>
+jandem: for the TypeOfNoProperty case with global, don't you need to consider the prototype as well?
+
+[14:08:25.000] <jandem>
+evilpie: hm good point. I based it on NameIC::attachTypeOfNoProperty, it seems that also needs more shape guards?
+
+[14:08:49.000] <jandem>
+it only guards on the env shape
+
+[14:09:10.000] <evilpie>
+probably, as I said, the Ion code for this looked really strange to me
+
+[14:09:55.000] <jandem>
+this definitely needs more tests
+
+[14:14:03.000] <jandem>
+evilpie: hm that is unfortunate because in the browser we have the global scope polluter proxy on the proto chain
+
+[14:14:15.000] <evilpie>
+oh right
+
+[14:14:28.000] <evilpie>
+a wonder this ever worked actually
+
+[14:24:34.000] <jandem>
+evilpie: should we drop this stub? we don't have a great way to support this, we either have to call the proxy hook (which would destroy performance) or we have to know more about these proxies (like the DOM proxies we optimize)
+
+[14:26:37.000] <evilpie>
+jandem: so this is bug 470143
+
+[14:27:12.000] <evilpie>
+peacekeeper apparently, doesn't seem unreasonable to do something like typeof Audio or some such to test for DOM objects
+
+[14:28:07.000] <jandem>
+yes it's not an unreasonable thing to do
+
+[14:28:44.000] <evilpie>
+maybe just keep it for now? we should ask bz if there is something we could do about GSP
+
+[14:30:12.000] <jandem>
+ok but keeping it would make the bug a bit more likely now that we have it in baseline
+
+[14:31:47.000] <evilpie>
+disable the stub in baseline :/ I don't feel very good about landing this though
+
+[14:33:28.000] <jandem>
+i'll file a bug and needinfo bz
+
+[17:28:11.000] <evilpie>
+jandem: it's quite hard to test NewArrayIterator, especially because phis prevent scalar replacement, probably triggered by OSR?
+
+[17:28:22.000] <evilpie>
+but I have at least one working testcase
+
+[17:29:57.000] <evilpie>
+and sometimes I get this failure
+
+[17:30:01.000] <evilpie>
+https://www.irccloud.com/pastebin/CnHEaflD/
+
+[17:31:52.000] <jandem>
+evilpie: oh you're using the assert-recovered testing function?
+
+[17:32:09.000] <evilpie>
+yeah https://pastebin.mozilla.org/9017966
+
+[17:32:31.000] <evilpie>
+only the first thing is really possible to test directly, otherwise you don't get the iterator
+
+[17:33:35.000] <jandem>
+oh i see
+
+[17:34:45.000] <jandem>
+evilpie: btw i think we should remove that stub for now if there's no easy way to fix it. Not great but i also don't think we should use the broken code in more places or block the other patches
+
+[17:38:06.000] <evilpie>
+jandem: I agree
+
+[17:38:54.000] <jandem>
+evilpie: but it would be nice to support this because we can use the same mechanism for |if (window.foo)|
+
+[17:39:35.000] <evilpie>
+jandem: so about assertRecoveredOnBailout, maybe this is just brittle, because when we don't inline Symbol.iterator, we obviously can't do this
+
+[17:41:30.000] <jandem>
+evilpie: we should be able to inline Symbol.iterator right?
+
+[17:41:40.000] <jandem>
+or we don't always?
+
+[17:41:46.000] <evilpie>
+jandem: I mean it works if we do, but we don't always
+
+[17:41:53.000] <evilpie>
+i.e. this was with --disable-threads
+
+[17:42:00.000] <evilpie>
+it's just brittle
+
+[17:42:11.000] <jandem>
+it's brittle but i'd still like to understand why we don't
+
+[17:42:19.000] <jandem>
+because this is a very simple case
+
+[17:46:44.000] <jandem>
+evilpie: there's also a testing function to get a s-h intrinsic, not sure if that would help
+
+[17:47:08.000] <evilpie>
+jandem: we could still decide not to inline, maybe?
+
+[17:47:18.000] <evilpie>
+actually no that should work
+
+[17:48:27.000] <jandem>
+if you have a small testcase where we don't inline array[Symbol.iterator] I'm interested
+
+[17:48:52.000] <evilpie>
+jandem: I don't
+
+[17:48:57.000] <jandem>
+ok np
+
+[17:49:21.000] <evilpie>
+I mean probably this testcase with --no-threads, but nothing that is actually real
+
+[17:49:41.000] <evilpie>
+the scalar replacement of {done, value} failing however seems to be quite common
+
+[17:49:55.000] <evilpie>
+I think even on the six-speed for-of array test
+
+
+2017-04-05
+[11:22:04.000] <evilpie>
+jandem: we never fold |in| in IonBuilder when that property definitely exists
+
+[11:22:10.000] <evilpie>
+kind of surprising
+
+[11:24:02.000] <jandem>
+evilpie: doing that is a bit annoying because if TI has an ObjectGroup with the property, it doesn't mean all objects actually have that property. But we could definitely nop IN for singletons etc like we do for Math.abs et al
+
+[11:27:51.000] <jandem>
+we could also support the "definite slot" case probably
+
+[11:30:57.000] <evilpie>
+jandem: yes I was thinking of that
+
+[11:32:25.000] <jandem>
+we should definitely fix that
+
+[11:39:57.000] <jandem>
+evilpie: I was looking at the function.prototype AddSlot bug. It's unfortunate that .prototype is not resolved on all functions - this is observable when looking at the configurable/enumerable attributes
+
+[11:40:21.000] <jandem>
+evilpie: so we probably need to guard the function is scripted..
+
+[11:40:38.000] <jandem>
+but there are some other cases like that
+
+[11:41:47.000] <evilpie>
+jandem: I think it's similar to the functionlength case
+
+[11:43:28.000] <jandem>
+the case we need to prevent is: a stub that adds a .prototype property (with configurable = false) to *all* functions. If the function is a builtin for instance it should add a property with configurable = true
+
+[11:44:26.000] <evilpie>
+jandem: I think just handling interpreted functions is good enough, we mostly care about the class pattern here
+
+[11:45:42.000] <jandem>
+evilpie: yeah. We do need a new CacheIR instruction that guards "scripted function has builtin .prototype"
+
+[11:45:59.000] <jandem>
+because arrow functions and Function.prototype are scripted and don't get it
+
+[11:46:49.000] <evilpie>
+bound functions
+
+[11:48:11.000] <jandem>
+i think we can just check the CONSTRUCTOR flag and some others
+
+[18:18:55.000] <tcampbell>
+jandem: can I ask you a question about ion inlining vs resumepoints?
+
+[18:19:52.000] <tcampbell>
+I have the following MIR excerpt: 
+
+[18:20:09.000] <jandem>
+sure
+
+[18:20:09.000] <tcampbell>
+1 newlexicalenvenvironmentobject
+
+[18:20:09.000] <tcampbell>
+2 resumepoint
+
+[18:20:09.000] <tcampbell>
+3 newarraydynamiclength
+
+[18:20:31.000] <tcampbell>
+(3) uses a VMCall which throws a RangeError
+
+[18:20:52.000] <tcampbell>
+the PC determined by the snapshot iter now turns into that of (1)
+
+[18:21:54.000] <tcampbell>
+which throws off my environment unwind code since it doesn't know where the real PC is
+
+[18:23:24.000] <jandem>
+tcampbell: hm so this is a PUSHLEXICAL?
+
+[18:23:35.000] <tcampbell>
+yeah =\
+
+[18:23:50.000] <tcampbell>
+the problem is the call(Array, -1) gets inlined
+
+[18:24:24.000] <tcampbell>
+but when performing bailout, we get the SnapshotIter::pcOffset of the PUSHLEXICAL, not the CALL
+
+[18:24:45.000] <tcampbell>
+so debug assertions fire off
+
+[18:24:49.000] <jandem>
+yeah because MNewArrayDynamicLength doesn't have its own resume point and uses resumeAfter I guess
+
+[18:24:56.000] <jandem>
+*doesn't use
+
+[18:25:56.000] <tcampbell>
+should I expect the frame iter to track PCs or do I need an alternative mechanism to determine current scope
+
+[18:26:17.000] <tcampbell>
+FYI this is bug 1353648
+
+[18:27:40.000] <jandem>
+tcampbell: looking for a comment, sec
+
+[18:28:20.000] <jandem>
+tcampbell: http://searchfox.org/mozilla-central/rev/381a7b8f8a78b481336cfa384cb0a5536e217e4a/js/src/jit/IonBuilder.cpp#2992
+
+[18:28:49.000] <jandem>
+tcampbell: it suggests MNewArrayDynamicLength should use resumeAfter if it can throw
+
+[18:29:06.000] <jandem>
+it would be nice if we could assert this, not sure how
+
+[18:29:38.000] <tcampbell>
+jandem: thanks. will investigate that route
+
+[18:30:22.000] <tcampbell>
+wasn't sure if I was relying on undefined behaviour in my bailout handler
+
+[18:32:05.000] <jandem>
+yeah it's unfortunate to have a bogus pc in this case
+
+[18:59:06.000] <evilpie>
+jandem-away: ugh I don't understand what's up with that assert 1353170
+
+[18:59:13.000] <evilpie>
+https://treeherder.mozilla.org/logviewer.html#?job_id=88947490&repo=mozilla-inbound&lineNumber=6142
+
+[19:03:28.000] <tcampbell>
+evilpie: I see you've found yourself in the same hole I have
+
+[19:06:35.000] <evilpie>
+tcampbell: It's just some testing function, so I just disabled my test for that
+
+[21:03:42.000] <jandem-away>
+evilpie: hm i can try to repro that tomorrow, I'm just curious if there's a potential perf issue there
+
+[21:04:20.000] <evilpie>
+jandem-away: that would be good
+
+[21:05:02.000] <evilpie>
+similarly I just ran the for-of-array benchmark with the awfy settings and we never seem to actually remove the {done, value} allocation
+
+[21:05:33.000] <evilpie>
+okay maybe I should try a non-debug build, but the runtime is pretty long that it should work at some point
+
+[21:35:57.000] <evilpie>
+tcampbell: looking at a profile for ARES-6, most lexical env allocations actually seem to come from baseline, correct? Seems like we spend a lot of time there because of generators
+
+[21:37:51.000] <tcampbell>
+evilpie: I'm not sure about the first part
+
+[21:38:14.000] <tcampbell>
+*I have no data either way
+
+[21:38:14.000] <evilpie>
+okay I wanted to confirm that, because it seemed weird to me too
+
+[21:38:47.000] <tcampbell>
+/me looks at code
+
+[21:39:39.000] <tcampbell>
+evilpie: for both baseline and Ion we use a VMCall any time the parser thinks it's needed
+
+[21:40:33.000] <tcampbell>
+bug 1341937
+
+[21:40:47.000] <evilpie>
+https://usercontent.irccloud-cdn.com/file/0GFXteh9/image.png
+
+[21:41:04.000] <evilpie>
+afaik PushLexicalEnv is only called from baseline
+
+[21:41:29.000] <tcampbell>
+oh, correct
+
+[21:42:02.000] <tcampbell>
+we directly use LexicalEnvironmentObject::create in Ion
+
+[21:43:29.000] <evilpie>
+I just compared Nightly and Firefox 52 and wow, we made a lot of progress on this benchmark
+
+[21:43:38.000] <tcampbell>
+:D
+
+[21:44:46.000] <evilpie>
+I wonder if Apple is going to publicize this benchmark
+
+[21:47:21.000] <tcampbell>
+evilpie: looks like we probably should use an IC for this. Hopefully just reusing the new object IC
+
+[21:48:29.000] <evilpie>
+tcampbell: yeah good idea
+
+[21:49:04.000] <evilpie>
+I kind of understand scalar replacement now, so I actually wanted to try and implement that for lexical envs in ion
+
+[21:49:43.000] <tcampbell>
+nice. I do not understand it
+
+[21:50:20.000] <evilpie>
+at which level?
+
+[21:51:08.000] <tcampbell>
+at the haven't-needed-to-look-at-the-code-yet level
+
+[21:52:36.000] <evilpie>
+ok, ScalarReplacement.cpp is actually pretty simple, I am not sure how capturing the object state actually works so when you have to create the object when bailing out
+
+[21:52:47.000] <evilpie>
+that is what recover instructions seem to be used for
+
+[21:56:08.000] <tcampbell>
+I'm currently trying to figure what GVN does to resume points. It *looks* like, if we have two beside each other, we coalesce them (fine), but seem to keep the first one.
+
+[21:57:27.000] <tcampbell>
+Which I think is responsible for me getting the wrong PC during bailout. My thoughts are using the latest resumepoint (and pc) is what we want
+
+[21:57:55.000] <tcampbell>
+evilpie: Does any of this seem contrary to your understanding?
+
+[21:59:55.000] <evilpie>
+sorry, no idea. I just have some general knowledge about resume points
+
+[22:00:39.000] <tcampbell>
+no worries. I'll bug jandem or nbp in the morning if I don't figure out an answer
+
+[22:05:38.000] <tcampbell>
+evilpie: regarding scalar replacement of lexical envs. Maybe I'm misunderstanding, but as I understand it, we already handle the easy cases in the parser. I don't have a sense of how many cases elude the parser, but are not true lexical captures.
+
+[22:06:21.000] <evilpie>
+tcampbell: I was hoping that with inlining we could see through some of these cases
+
+[22:07:06.000] <evilpie>
+but this is a good point, I don't really know when need the lexical env
+
+[22:08:38.000] <tcampbell>
+ah, I see your point. Yeah, that would give us wins for things where we pass little predicate functions in to methods. Which I imagine isn't uncommon.
+
+[22:09:19.000] <tcampbell>
+|let x = 3; arr.map(y => x + y);|
+
+[22:09:31.000] <tcampbell>
+(pretend I know how to write javascript..)
+
+[22:10:44.000] <evilpie>
+valid syntax at least
+
+
+2017-04-06
+[09:22:26.000] <jandem>
+h4writer: fwiw the windows machines on awfy are no longer updating
+
+[09:23:12.000] <h4writer>
+jandem: not good. Gonna check
+
+[09:23:54.000] <jandem>
+thx
+
+[09:38:55.000] <bbouvier>
+h4writer: fwiw, i think the new attachment in bug 1345148 isn't in the right bug
+
+[09:39:12.000] <h4writer>
+it definitely isn't
+
+[09:40:12.000] <h4writer>
+bbouvier: thanks
+
+[10:38:55.000] <h4writer>
+bbouvier: ping
+
+[10:39:00.000] <bbouvier>
+h4writer: hi
+
+[10:39:20.000] <h4writer>
+bbouvier: just a headsup for bug 1353352. Firefox merges in 11 days
+
+[10:39:34.000] <h4writer>
+if you weren't aware of the calendar ;)
+
+[10:40:23.000] <bbouvier>
+h4writer: okay; it's not high priority though, because this bug happens only in more-deterministic builds
+
+[10:40:42.000] <h4writer>
+ah ok. Wasn't directly clear to me
+
+[10:40:50.000] <h4writer>
+in that case we can remove the tracking probably
+
+[15:02:23.000] <jandem>
+evilpie: how important is the DOM AddSlot bug? do you see many hits for this?
+
+[15:23:26.000] <evilpie>
+jandem: some, but it's not super important.
+
+[15:23:49.000] <evilpie>
+The bug about preliminary groups would be a better thing to fix
+
+[15:29:49.000] <jandem>
+evilpie: yeah will try to look at that tomorrow, after I land the function prototype patch
+
+[15:34:29.000] <evilpie>
+Nice
+
+[19:33:04.000] <tcampbell>
+jandem: good call on the jsop_throw comment. native inlining suffers the same miscompile
+
+[19:34:40.000] <jandem>
+tcampbell: makes sense 
+
+[19:37:08.000] <tcampbell>
+jandem: I'll open a bug for cleaning up handling of resumepoints and throws and try to go through the various edge cases
+
+[19:43:12.000] <evilpie>
+jandem: so I just reproduced the phi problem again, can you take a look? seems like in the loop entry block we get a phi for undefined and newobject
+
+[19:43:15.000] <evilpie>
+that seems silly
+
+[19:44:39.000] <jandem>
+tcampbell: ok :) 
+
+[19:45:14.000] <jandem>
+evilpie: can you NI me? I can look tomorrow 
+
+[19:45:21.000] <evilpie>
+ok
+
+
+2017-04-07
+[07:45:49.000] <jandem>
+h4writer: just curious, which ember version did you add to awfy?
+
+[07:49:49.000] <jandem>
+great to have this on awfy. The numbers confirm our numbers are less stable
+
+[07:50:25.000] <jandem>
+and speedometer is now at 60 points all the time so we improved it quite a bit this week https://arewefastyet.com/#machine=17&view=single&suite=speedometer
+
+[12:04:57.000] <jorendorff>
+h4writer, jandem: ping
+
+[12:05:05.000] <jandem>
+jorendorff: pong
+
+[12:05:22.000] <jorendorff>
+jandem: hi!
+
+[12:05:34.000] <jorendorff>
+jandem: It's been a while :)
+
+[12:05:35.000] <jandem>
+hey :)
+
+[12:05:47.000] <jandem>
+yes indeed
+
+[12:06:09.000] <jorendorff>
+jandem: It seems like several people are back working on JS recently: me, djvj, sstangl
+
+[12:06:26.000] <jandem>
+jorendorff: yes I noticed, excellent
+
+[12:06:49.000] <jorendorff>
+jandem: would it be ok to have a vidyo meeting and discuss what's going on?
+
+[12:06:56.000] <jorendorff>
+just a one-time meeting
+
+[12:07:28.000] <jorendorff>
+next Tuesday maybe
+
+[12:08:34.000] <jandem>
+did you see Shu's "Current JS Projects Newsletter" email?
+
+[12:09:23.000] <jandem>
+but yeah happy to vidyo, we can invite jonco, shu, h4writer too
+
+[12:12:38.000] <jorendorff>
+jandem: Yes, I saw -- it's good -- that email's audience is pretty broad though
+
+[12:14:10.000] <jandem>
+true
+
+[12:14:19.000] <jorendorff>
+ok, i'm going to invite the team
+
+[12:15:10.000] <jorendorff>
+we can cut it off at an hour.
+
+[12:15:39.000] <jorendorff>
+Quantum Flow work week was interesting
+
+[12:22:05.000] <jorendorff>
+jandem: 8AM in California is 6PM in Paris, right? how do we ever get anything done
+
+[12:22:31.000] <jandem>
+5PM in paris
+
+[12:22:35.000] <jandem>
+9h difference
+
+[12:23:09.000] <jorendorff>
+right, so 7AM/4PM would work ok
+
+[12:23:19.000] <jorendorff>
+/me can't count
+
+[12:24:43.000] <jandem>
+5 or 6 would work for me too, not sure about the other Europeans
+
+[12:41:12.000] <jandem>
+jorendorff: when will your book be available btw? 
+
+[12:41:38.000] <jorendorff>
+We don't have a date from O'Reilly yet. Jim is still writing the last chapter.
+
+[12:41:47.000] <jorendorff>
+I'm just addressing review comments as they come in, at this point
+
+[12:41:59.000] <jorendorff>
+It's at the "when will it ever end" stage
+
+[12:43:14.000] <jandem>
+ah makes sense
+
+[12:46:48.000] <jandem>
+h4writer: ping
+
+[14:08:24.000] <tcampbell>
+jandem: ping
+
+[14:09:45.000] <decoder>
+sunfish: ping =)
+
+[14:20:30.000] <jandem>
+tcampbell: pong
+
+[14:20:59.000] <tcampbell>
+jandem: wondering if you have any initial thoughts about fixing up throw/resumepoint behaviour
+
+[14:21:12.000] <tcampbell>
+jandem: It looks like we are sloppy about it in a lot of places
+
+[14:22:13.000] <tcampbell>
+jandem: native inlines are problematic, certain opcodes like JSOP_THROWSETCONST are too
+
+[14:22:29.000] <jandem>
+tcampbell: you mean many instructions that can throw don't have a resumepoint?
+
+[14:22:36.000] <tcampbell>
+yeah
+
+[14:23:21.000] <tcampbell>
+I'm going to try and refactor things a bit so we are consistent about it
+
+[14:23:53.000] <jandem>
+tcampbell: JSOP_THROWSETCONST uses resumeAfter tho
+
+[14:24:05.000] <tcampbell>
+we need a resume before though
+
+[14:24:13.000] <tcampbell>
+same problem as JSOP_THROW
+
+[14:24:30.000] <jandem>
+hm i thought that case worked ok
+
+[14:24:41.000] <jandem>
+and the problem with JSOP_THROW was that we couldn't use resumeAfter there
+
+[14:24:45.000] <jandem>
+but maybe i misunderstood
+
+[14:25:07.000] <jandem>
+with resumeAfter i think you get the correct pc
+
+[14:25:22.000] <jandem>
+it's only when we don't have a resume point at the current op that we have to look at a previous one
+
+[14:26:02.000] <tcampbell>
+ah, I'll double check. that would make sense
+
+[14:26:42.000] <tcampbell>
+didn't get a fully working test case for JSOP_THROWSETCONST yet, so that may make sense. In that case, it may be only inlining that remains a problem
+
+[14:27:52.000] <tcampbell>
+jandem:  https://bugzilla.mozilla.org/show_bug.cgi?id=1354275#c1 this is the inlining case
+
+[14:30:46.000] <jandem>
+tcampbell: yeah, that's NewArrayDynamicLength needing a resumeAfter?
+
+[14:31:48.000] <tcampbell>
+jandem: will try that. was having resumepoint troubles yesterday, but I think I was doing something wrong
+
+[14:33:29.000] <jandem>
+tcampbell: ok
+
+[14:34:36.000] <tcampbell>
+jandem: thanks for the input :)
+
+[14:34:44.000] <tcampbell>
+jandem: that makes a lot more sense
+
+[14:34:58.000] <tcampbell>
+jandem: I think I was reading MIR graphs wrong
+
+[14:35:11.000] <jandem>
+tcampbell: np, good luck
+
+[14:35:17.000] <jandem>
+yeah this can be pretty confusing
+
+[14:39:24.000] <tcampbell>
+jandem: yeah, when I put the resumeAfter in the right place, it works
+
+[14:40:13.000] <jandem>
+\o/
+
+[14:40:14.000] <tcampbell>
+jandem: probably should have assertions and some sort of 'maythrow' test on the MIR nodes
+
+[14:41:09.000] <tcampbell>
+will skim through the other native inlines and see which others are missing
+
+[14:41:27.000] <jandem>
+yeah asserting this would be nice. I wonder if the exception unwinding code could assert this is a resumeAfter resume point
+
+[14:45:51.000] <tcampbell>
+jandem: the unwinding code rolls back to last resume point so it already believes that, no?
+
+[14:48:30.000] <jandem>
+tcampbell: so let's say NewArrayDynamicLength, we want that to assert if we don't use resumeAfter and throw. The unwinder could assert the "current" resumepoint/snapshot is resume-after and then we would get assertion failures if we *don't* add our own resume point and use the one at the start of the block or something, because that's not a resume-after (but
+
+[14:48:30.000] <jandem>
+resume-at) resume point
+
+[14:49:20.000] <tcampbell>
+ah, yeah, that would be easy
+
+[14:49:33.000] <tcampbell>
+not sure it gains a lot though
+
+[14:49:43.000] <jandem>
+it will probably introduce false positives, like the JSOP_THROW one
+
+[14:49:50.000] <jandem>
+yeah
+
+[14:54:06.000] <tcampbell>
+will try to litter in some comments
+
+[15:21:21.000] <tcampbell>
+hmm.. I wonder if I can set a flag in the exit frame at CodeGeneratorShared::callVM to mark if a resume point exists, and then assert in the unwinder. At least as an experiment to flush out problems.
+
+[15:28:41.000] <evilpie>
+oh of course I got some fuzz bug about NewArrayIterator \o/ didn't know Ion was so failure prone
+
+[15:30:01.000] <tcampbell>
+woo
+
+[15:30:20.000] <tcampbell>
+I'm curious where it went wrong
+
+[15:33:48.000] <evilpie>
+tcampbell: I think you might like this
+
+[15:36:59.000] <tcampbell>
+fun
+
+[15:44:00.000] <tcampbell>
+evilpie: looks pretty adjacent to my current problem. I will see if my little experiment flushes out your case as well
+
+[16:07:43.000] <evilpie>
+tcampbell: the resume bug?
+
+[16:19:39.000] <tcampbell>
+yeah
+
+[20:44:27.000] <evilpie>
+tcampbell: are you working on the JSOP_IN for ion bug? I kind of wanted to copy your code for hasOwnProperty ;)
+
+[20:46:20.000] <tcampbell>
+evilpie: haven't gotten to it. Got distracted by this exception stuff and fuzzbugs
+
+[20:46:39.000] <evilpie>
+yeah that always sucks, no big deal
+
+[20:47:08.000] <tcampbell>
+Hopefully early next week
+
+
+2017-04-08
+[09:26:14.000] <h4writer>
+jandem: pong (else Monday pong ;))
+
+[09:27:32.000] <jandem>
+h4writer: hey wanted to ask about the ember benchmarks on AWFY. Some have a mean of 0.00 seconds, I wonder if we should instead report the runs per second number
+
+[09:27:59.000] <h4writer>
+jandem: It wouldn't be that hard to return runs per second
+
+[09:28:50.000] <h4writer>
+jandem: might be better indeed
+
+[09:29:14.000] <jandem>
+this number is reported too so hopefully it will be an easy change :)
+
+[09:29:36.000] <h4writer>
+indeed
+
+[09:31:27.000] <jandem>
+h4writer: also did something change about the windows builds this week?
+
+[09:31:31.000] <jandem>
+there were some drops on all benchmarks
+
+[09:31:41.000] <jandem>
+but i didn't see any changes that look related
+
+[09:31:45.000] <h4writer>
+jandem: I restarted them
+
+[09:32:03.000] <jandem>
+interesting
+
+[09:32:11.000] <h4writer>
+so it will probably just be noise
+
+[09:32:56.000] <h4writer>
+for some reason if they keep running too long they allocate all memory and start failing. That is why it stopped reporting the 5th
+
+[09:33:31.000] <h4writer>
+jandem: https://github.com/h4writer/arewefastyet/wiki/Benchmarks#emberperf version is Ember 2.11.1
+
+[09:34:17.000] <jandem>
+h4writer: cool 
+
+[09:36:30.000] <h4writer>
+jandem: was there some meeting yesterday?
+
+[09:36:48.000] <jandem>
+h4writer: no jason send an email to have one on Tuesday
+
+[09:36:51.000] <jandem>
+sent*
+
+[09:36:58.000] <h4writer>
+jandem: ah ok :D
+
+[09:37:55.000] <h4writer>
+found the mail
+
+[12:12:23.000] <evilpie>
+h4writer: did you change something just now? https://arewefastyet.com/#machine=29&view=breakdown&suite=six-speed
+
+[12:12:34.000] <evilpie>
+everyones score seems to have gotten worse
+
+[13:22:48.000] <h4writer>
+evilpie: looking
+
+[13:23:02.000] <h4writer>
+evilpie: I saw it happen and killed everything. Seems that didn't fix it
+
+[13:27:33.000] <h4writer>
+evilpie: second try
+
+[18:36:20.000] <jandem>
+evilpie: https://arewefastyet.com/#machine=28&view=single&suite=six-speed&subtest=super-es5 :)
+
+[18:51:26.000] <jandem>
+another one of these bugs that we should have caught a long time ago
+
+[18:51:48.000] <jandem>
+there were also some improvements on the regex tests, match can call std_Function_apply
+
+[18:52:05.000] <jandem>
+we should figure out why we're so slow on the sixspeed regex tests though
+
+[19:35:35.000] <evilpie>
+jandem: nice
+
+[19:36:10.000] <evilpie>
+I think there is some part of the regexp stuff that we don't allocate inline. There is some very old bug about that
+
+[19:36:36.000] <evilpie>
+Did you see arai's work on for-of?
+
+[19:43:45.000] <jandem>
+evilpie: yes, very nice! is it possible there's a similar problem with the destructuring bytecode, or do we already optimize that one?
+
+[19:44:57.000] <evilpie>
+I think that is already okay, because we don't have a loop. But I will check
+
+[19:45:28.000] <evilpie>
+I think optimizing for-of would be easier if we used locals instead of stack slots
+
+
+2017-04-10
+[13:08:26.000] <jandem>
+evilpie: ping
+
+[13:09:25.000] <evilpie>
+jandem: pong
+
+[13:10:16.000] <jandem>
+evilpie: hey not sure I understand the "unique group" part of https://bugzilla.mozilla.org/show_bug.cgi?id=1336579#c6
+
+[13:11:05.000] <jandem>
+evilpie: oh unique for a single function?
+
+[13:11:06.000] <evilpie>
+The group doesn't cover multiple functions, just one
+
+[13:11:12.000] <jandem>
+oh right
+
+[13:54:15.000] <tcampbell>
+h4writer: by any chance do you have time to move our meeting to today?
+
+[13:54:51.000] <h4writer>
+tcampbell: sure. At the hour?
+
+[13:54:55.000] <tcampbell>
+perfect
+
+
+2017-04-11
+[21:14:15.000] <evilpie>
+jandem-away: does it make sense to have a type barrier for a constant?
+
+[21:15:17.000] <jandem-away>
+evilpie: i can see how we may add one if the barrier will fail for the constant
+
+[21:15:25.000] <jandem-away>
+if it passes that's silly
+
+[21:15:53.000] <jandem-away>
+might be the result of optimization passes maybe? still something we can eliminate I guess
+
+[21:16:05.000] <evilpie>
+jandem-away: I think this happens because of scalar replacement maybe?
+
+[21:16:09.000] <evilpie>
+we get compare typebarrier132 constant22 stricteq
+
+[21:16:17.000] <evilpie>
+132 typebarrier constant22
+
+[21:17:03.000] <jandem-away>
+it would be interesting to know the types of the barrier and the constant
+
+[21:17:55.000] <evilpie>
+Int32
+
+[21:18:58.000] <jandem-away>
+both of them?
+
+[21:19:11.000] <jandem-away>
+it's possible lowering is a nop in that case
+
+[21:19:26.000] <jandem-away>
+still a bit weird though
+
+[21:31:06.000] <evilpie>
+jandem-away: this folds away one test branch that is never taken from for-of https://pastebin.mozilla.org/9018725
+
+[21:32:43.000] <evilpie>
+only three branches to go
+
+[21:51:02.000] <jandem-away>
+evilpie: nice
+
+[22:04:00.000] <evilpie>
+jandem-away: can we constant fold based on ranges?
+
+
+2017-04-12
+[10:19:21.000] <h4writer>
+interestingly Emberperf sometimes report 1/ms instead of 1000/ms for Hz, fun
+
+[12:14:17.000] <evilpie>
+jandem: I get this assert when using the GetProp like type policy https://www.irccloud.com/pastebin/MYVbiiCY/
+
+[12:15:26.000] <jandem>
+evilpie: ok so we're trying to restore a payload register to the input state
+
+[12:15:35.000] <jandem>
+evilpie: but the type doesn't match the input type, which is very weird
+
+[12:16:00.000] <evilpie>
+https://www.irccloud.com/pastebin/sNrIrmhu/
+
+[12:16:28.000] <jandem>
+does your lowering code match the getprop code?
+
+[12:16:37.000] <jandem>
+maybe we're switching the operands somewhere?
+
+[12:16:43.000] <jandem>
+it must be something like that
+
+[12:17:34.000] <evilpie>
+seems unlikely, because it works correctly with a box?
+
+[12:18:08.000] <jandem>
+what's the test that fails?
+
+[12:18:09.000] <jandem>
+can you pastebin the patch?
+
+[12:19:10.000] <evilpie>
+patch https://www.irccloud.com/pastebin/VzOi1X6r/
+
+[12:19:31.000] <evilpie>
+testcase https://www.irccloud.com/pastebin/K3fz3QvU/
+
+[12:21:05.000] <jandem>
+evilpie: the initInputLocation calls are wrong I think
+
+[12:21:16.000] <jandem>
+when you box it works but the stubs always fail
+
+[12:24:37.000] <evilpie>
+jandem: you are correct! maybe I should switch the order of obj|id in the MIR/LIR node? |in| has the same order though
+
+[12:25:14.000] <jandem>
+evilpie: i was wondering about it when i reviewed the patch, I don't know - matching IN and MGetProp* makes sense probably...
+
+[12:25:29.000] <jandem>
+but it is a bit confusing about JSOP_IN/JSOP_HASOWN
+
+[12:26:03.000] <evilpie>
+right, I we just have to be careful about it in this one place, the rest used the accessors anyway
+
+[12:30:18.000] <jandem>
+yes, one of these things you write once and then never touch again
+
+[12:30:51.000] <jandem>
+adding InIonIC should be pretty easy based on your patch
+
+[12:33:26.000] <evilpie>
+okay something is wrong, my testcase gets slower after adding Ion support ..
+
+[12:34:11.000] <evilpie>
+oh nvm actually faster, but somehow using IONFLAGS=logs changes the result
+
+
+2017-04-13
+[11:28:36.000] <evilpie>
+jandem: I think I have a plan for implementing the for .. in fused with hasOwnProperty optimization
+
+[11:28:55.000] <jandem>
+evilpie: nice
+
+[11:29:33.000] <jandem>
+we should also check if there are cases where that pattern is used and the object has a null proto
+
+[11:29:43.000] <jandem>
+because that's just trivial
+
+[11:30:23.000] <evilpie>
+right, but I think we can just save in the NativeIterator where the own-properties end, or maybe how many there are
+
+[11:30:49.000] <evilpie>
+shouldn't actually be too difficult
+
+[11:30:53.000] <jandem>
+true
+
+[11:31:22.000] <evilpie>
+because I think the null proto case is unlikely, first I need to actually figure out where this is used
+
+[11:32:18.000] <jandem>
+evilpie: i wonder if most of the time all enumerable properties will be own properties.. but maybe they have their own objects on the prototype
+
+[11:32:46.000] <jandem>
+i've seen this pattern also in non-react code (pdf.js/typescript and/or angular I think)
+
+[11:32:54.000] <evilpie>
+yeah I don't know, I need to investigate where this actually happens
+
+[11:33:12.000] <evilpie>
+does pdf.js also do that for .. in hasOwnProperty pattern?
+
+[11:33:43.000] <evilpie>
+huhu they do
+
+[11:34:35.000] <jandem>
+i don't know if we actually execute that part
+
+[11:34:39.000] <jandem>
+typescript-compiler.js has similar code
+
+[11:34:53.000] <jandem>
+(they use .call)
+
+[11:35:24.000] <evilpie>
+we would just match on JSOP_HASOWN so if we inline it shouldn't matter
+
+[11:35:43.000] <jandem>
+yup
+
+[11:36:31.000] <jandem>
+i noticed bindname is actually pretty hot in Baseline for setting global properties, will win a few ms on some sunspider tests
+
+[11:36:39.000] <jandem>
+because it's also used for bindgname
+
+[11:36:46.000] <evilpie>
+><
+
+[11:36:53.000] <jandem>
+and currently it doesn't have any stubs for this
+
+[11:37:20.000] <jandem>
+however the Ion global stub for that is broken, because we now have the global lexical so the check never succeeds
+
+[11:37:26.000] <jandem>
+so many things to fix :)
+
+[11:38:17.000] <evilpie>
+lol I wonder what the rate of bugs per line in the old Ion IC code was
+
+[11:51:35.000] <bbouvier>
+* here: after having to interact with it a lot, i'm confused with the naming "callWithABI" : this function just means calling into C++ native functions, using the C++ ABI. But other calls just use another ABI, so they're technically not "calls without ABI". How would people feel if i renamed callWithABI to callNative?
+
+[11:52:55.000] <bbouvier>
+jeez, wrappers have the notion of nativeCall too
+
+[11:53:26.000] <bbouvier>
+s/wrappers/proxies/
+
+[13:38:05.000] <bbouvier>
+jandem, h4writer, nbp, tcampbell ^ thoughts?
+
+[13:39:35.000] <jandem>
+I don't have a strong opinion
+
+[13:41:28.000] <h4writer>
+here neither. I think you complaint makes sense
+
+[13:41:36.000] <h4writer>
+*your
+
+[13:41:45.000] <h4writer>
+*suggestion
+
+[13:43:34.000] <evilpie>
+remind me, can we clobber output register in ion?
+
+[13:44:32.000] <bbouvier>
+yes, but make sure that no other input/temp registers are atStart, or make sure that output reg != temp/inputs
+
+[13:45:00.000] <evilpie>
+thanks
+
+
+2017-04-16
+[11:06:13.000] <nbp>
+bbouvier: "call" is is the ABI agnostic, them with have "callWithABI" and "callJit". "callNative" sounds fine to me, but maybe we should go with "callCDecl" or others in function of the ABI name?
+
+
+2017-04-18
+[12:01:29.000] <h4writer>
+jandem: ping
+
+[12:07:25.000] <jandem>
+h4writer: pong
+
+[14:33:04.000] <h4writer>
+tcampbell: ping
+
+[14:33:11.000] <tcampbell>
+h4writer: pong
+
+[15:31:37.000] <sstangl>
+h4writer: ping
+
+[15:48:08.000] <nbp>
+evilpie: Thanks for adding RNewArrayIterator, nice improvement on the deconstruction micro benchmark :)
+
+[15:52:43.000] <evilpie>
+nbp: indeed, I hadn't realized we had such an easy way of optimizing allocations with scalar replacement
+
+[15:55:34.000] <evilpie>
+nbp: I guess you saw my needinfo about implementing this for arrows
+
+[16:10:58.000] <nbp>
+evilpie: not yet
+
+[16:11:26.000] <nbp>
+evilpie: I am reading the pile of emails I got at the moment
+
+[16:11:39.000] <nbp>
+evilpie: Can we close Bug 1165569?
+
+[16:27:44.000] <evilpie>
+nbp: probably? there is only like 4x slowdown
+
+[16:38:03.000] <evilpie>
+h4writer: can you review bug 1356207?
+
+[16:38:11.000] <h4writer>
+evilpie: oh sure
+
+[16:38:18.000] <h4writer>
+evilpie: sorry I forgot it today
+
+[16:38:27.000] <evilpie>
+np, was a long weekend
+
+[16:53:32.000] <evilpie>
+h4writer: thanks
+
+[16:56:42.000] <h4writer>
+not sure if it ever happens, but we might want to do something similar based on "range" of the operands.
+
+[16:57:06.000] <h4writer>
+though possibly too late for gvn, maybe only not execute the operation?
+
+[16:57:12.000] <evilpie>
+h4writer: yes I was considering that, but it seems like folding runs before range analysis?
+
+[16:57:56.000] <h4writer>
+evilpie: indeed. I think there are some reasons why we don't fold anything after range analysis ...
+
+[16:58:31.000] <evilpie>
+we could potentially do this in the range analysis, we eliminate bounds checks there right?
+
+[17:01:03.000] <nbp>
+Did Ion heursitcis changed on March 8?
+
+[17:01:30.000] <h4writer>
+nbp: is that when we stopped compiling small functions eagerly?
+
+[17:01:53.000] <nbp>
+^ I guess this might be related to some train move, as I see that in socorro stats in multiple bugs.
+
+[17:09:19.000] <evilpie>
+nbp: It should be possible to replace code like f.apply(null, [1, 2]) to f.call(null, 1, 2) with scalar replacement, right?
+
+[17:09:48.000] <evilpie>
+would be better to inline this properly, but we would have to do this in IonBuilder in that case
+
+[17:11:11.000] <nbp>
+evilpie: I don't think this is "scalar replacement" goal, as ".apply(…, <escapes>)" escape the array, but with recover instruction, yes.
+
+[17:11:44.000] <nbp>
+evilpie: we could if we were able to convert the .apply to a .call before scalar replacement.
+
+[17:12:11.000] <nbp>
+evilpie: in which case the resume point would be the only thing to keep the array alive, yes.
+
+[17:12:49.000] <evilpie>
+ok cool. Maybe fixing this so we could actually inline would be more useful
+
+[17:13:14.000] <nbp>
+evilpie: converting  .apply(…, arr)  to   .call(… arr[0], arr[1])  should be enough for scalar replacement.
+
+[17:14:17.000] <nbp>
+evilpie: I am glad that you like playing with scalar replacement :)
+
+[17:14:36.000] <nbp>
+I am currently looking at the arrow-lambda patch.
+
+[17:14:45.000] <evilpie>
+yeah! I got the urge to implement it for everything so we never allocate anything ;)
+
+[17:51:09.000] <nbp>
+evilpie: removing lambda allocation is a bit more tricky than ordinary objects, and AFAIK no other engine does that :)
+
+[17:51:37.000] <evilpie>
+but don't we do this for JSOP_LAMBDA?
+
+[17:52:04.000] <evilpie>
+JSC must be doing something https://arewefastyet.com/#machine=29&view=single&suite=six-speed&subtest=arrow-declare-es6
+
+[17:54:53.000] <evilpie>
+nbp: ah just saw your reference to the bug about lambda, that looks like a lot of work
+
+[17:55:35.000] <nbp>
+evilpie: don't worry, most of the work should work for both lambda and arrow-lambda.
+
+[17:58:26.000] <evilpie>
+nbp: so possibly just changing that code in CodeGenerator-shared.cpp would be enough?
+
+[17:58:33.000] <nbp>
+evilpie: I think so.
+
+[17:58:38.000] <evilpie>
+cool
+
+[18:01:57.000] <evilpie>
+nbp: so we don't have to do anything about the newTarget operand?
+
+[18:02:29.000] <nbp>
+evilpie: hum … let me check.
+
+[18:04:26.000] <nbp>
+evilpie: can it be looked for in some cases?
+
+[18:05:01.000] <nbp>
+evilpie: while inspecting the stack in a way which would not request the JSFunction, thus bail ahead-of-time?
+
+[18:05:09.000] <evilpie>
+yeah, you can do  var x = new.target in JS
+
+[18:05:38.000] <evilpie>
+so IIRC the new.target can only be used inside the function
+
+[18:05:49.000] <evilpie>
+or other functions defined inside it
+
+[18:06:35.000] <nbp>
+evilpie: is there a MIR node for that?
+
+[18:07:16.000] <evilpie>
+MArrowNewTarget I think
+
+[18:08:18.000] <nbp>
+is the callee argument the MLambdaArrow?
+
+[18:08:37.000] <evilpie>
+yeah, see IonBuilder.cpp:94112
+
+[18:08:45.000] <evilpie>
+*9412
+
+[18:10:09.000] <nbp>
+evilpie: so if there is a MArrowNewTarget, then MLambdaArrow would be ""escaped"" by MArrowNewTarget, unless you add it in Scalar Replacement filter, and provide a replacement for MArrowNewTarget.
+
+[18:14:05.000] <evilpie>
+nbp: good. I was mostly thinking of some case where we load it directly from the frame
+
+[18:17:19.000] <nbp>
+evilpie: Otherwise MNewTarget seems to look for either the calleeToken, or the arguments of the function to find the value to return for `new.target`, in which case the function/lambda already escaped.
+
+[18:17:48.000] <evilpie>
+nbp: ok, thanks for checking
+
+[22:00:57.000] <evilpie>
+tcampbell: hasDensEelement, doesn't work in ion yet, see bug 1357468
+
+[22:03:30.000] <tcampbell>
+evilpie: thanks. Will check it out
+
+
+2017-04-19
+[07:01:04.000] <jandem>
+nbp: do you have an ETA for the bytecode cache?
+
+[09:34:44.000] <nbp>
+jandem: I had some, but they are all in the past.  So now I am taking more margins, and I hope to get it landed by the end of May (I will check the review feedback in a few minutes)
+
+[09:35:08.000] <nbp>
+jandem: then I will have to tune it, and that I hope to get it tuned for 57.
+
+[09:35:22.000] <nbp>
+^ in the worst case scenario
+
+[09:50:22.000] <jandem>
+nbp: ok :)
+
+[09:58:42.000] <nbp>
+jandem: apparently the end of May is sooner than I had expected (/me reading Bug 900784 comments)
+
+[10:29:35.000] <evilpie>
+jandem: jonco: so where is the store?
+
+[10:30:54.000] <jonco>
+evilpie: it's the next storePtr under the comment 'Mark iterator as active'
+
+[10:31:30.000] <evilpie>
+d'uh, I thought it would be before the post write barrier ;)
+
+[10:31:38.000] <evilpie>
+Thanks for fixing this
+
+[10:31:46.000] <jonco>
+np, hopefully this improves things :)
+
+[10:34:25.000] <evilpie>
+This code is actually broken for unboxed objects, going to attach a patch for this
+
+[10:42:49.000] <bbouvier>
+i'm dubious with the assert range code: it xors an input register, then tests to confirm it's zero -_-
+
+[10:43:18.000] <evilpie>
+\o/
+
+[10:48:56.000] <jandem>
+jonco: ping
+
+[10:51:34.000] <jonco>
+jandem: hey
+
+[10:58:01.000] <jandem>
+jonco: hey i was wondering about nursery-allocated strings. Now with CGC it doesn't seem too difficult once we add/fix all the post barriers... Can you think of any showstoppers? There's the octane-splay pretenuring issue but i hope we can add an heuristic for that..
+
+[10:59:14.000] <jonco>
+jandem: I expect there are a bunch of places where we assume strings don't need barriers
+
+[10:59:26.000] <jonco>
+jandem: but other than that it should be ok
+
+[10:59:37.000] <jonco>
+jandem: I'm sure there will be something that comes up though… :)
+
+[10:59:56.000] <jandem>
+jonco: yeah :) 
+
+[11:00:06.000] <jonco>
+jandem: didn't you try this before?
+
+[11:03:48.000] <jandem>
+jonco: yeah i did a hackish prototype and the biggest issue was the barriers on octane-splay. But things improved a lot since then and websites allocate so many strings that i think it's worth doing soon
+
+[11:08:38.000] <jandem>
+jonco: is it possible to see which GC things we allocate in the browser? If strings show up a lot on facebook/gmail I should probably spend a few weeks on this
+
+[11:09:25.000] <jandem>
+(i can also hack in some logging in Allocate<> of course)
+
+[11:21:17.000] <jandem>
+ugh i found a pretty bad performance bug in a gmail profile
+
+[11:21:29.000] <jandem>
+/me patches
+
+[11:23:53.000] <jandem>
+evilpie: it's possible gmail has GetName's we're not optimizing - i noticed some time under DoGetNameFallback
+
+[11:24:13.000] <evilpie>
+interesting
+
+[11:24:13.000] <jandem>
+adding spew for GetName / BindName is on my list for this week
+
+[11:24:27.000] <evilpie>
+yeah that would be useful
+
+[11:24:32.000] <jandem>
+maybe it's bogus but it was more time than for GetProp so i think there's something going on
+
+[11:47:31.000] <jonco>
+jandem: you can get some idea from about:memory I guess
+
+[12:02:48.000] <jandem>
+jonco: yeah
+
+[15:30:35.000] <tcampbell>
+evilpie: ping
+
+[15:33:57.000] <evilpie>
+tcampbell: pong
+
+[15:34:29.000] <tcampbell>
+evilpie: Was wondering if you wanted to steal the JSOP_IN IC bug
+
+[15:34:57.000] <tcampbell>
+evilpie: I have my patches with the mechanical work done, but you seem to be exploring the proxy, etc cases
+
+[15:35:21.000] <tcampbell>
+evilpie: Otherwise, I'll go back to it in a few days and follow up to what you did
+
+[15:35:41.000] <tcampbell>
+(trying to upload the patch to the bug regardless)
+
+[15:35:44.000] <evilpie>
+No rush, I am looking into some other stuff right now
+
+[15:36:16.000] <tcampbell>
+evilpie: Sounds good. Thanks for figuring out the type issues
+
+[15:36:25.000] <evilpie>
+I think we still have two months?
+
+[15:36:58.000] <tcampbell>
+something like that
+
+[15:37:22.000] <tcampbell>
+will finally fix the spreadcall stuff now!
+
+[15:38:27.000] <evilpie>
+:)
+
+[15:50:22.000] <tcampbell>
+evilpie: I should have really read those comments in detail before I did my debugging yesterday. I hit all the same problems with temp registers and BoxPolicy
+
+
+2017-04-20
+[06:33:36.000] <jandem>
+h4writer: hey the mac slaves aren't updating, is that a known issue?
+
+[15:47:22.000] <h4writer>
+jandem: my fault. Should be updating again
+
+[15:54:27.000] <jandem>
+h4writer: thanks!
+
+[16:28:55.000] <h4writer>
+jandem: note that it is normal that v8 won't be running currently
+
+[16:41:09.000] <jandem>
+h4writer: just curious, why?
+
+
+2017-04-21
+[18:23:09.000] <nbp>
+naveed: h4writer: The JS start-up cache has landed (pref'd off for now).
+
+[18:23:21.000] <nbp>
+(finally …)
+
+[18:23:40.000] <naveed>
+\o/
+
+[18:27:03.000] <nbp>
+After re-reading it, it sounds like a metaphor with a Lunar landing.
+
+[20:40:02.000] <h4writer_>
+nbp: :D, nice!
+
+[20:40:12.000] <h4writer_>
+nbp: good work
+
+
+2017-04-27
+[13:03:10.000] <bbouvier>
+jandem: ping
+
+[13:03:30.000] <bbouvier>
+jandem: re: bug 1352506, having overrecursion checks for instructions that can trigger a call seems to make sense to me
+
+[13:03:42.000] <bbouvier>
+since a call may consume stack space
+
+[13:21:42.000] <jandem>
+bbouvier: well we don't need it for simple functions like floor
+
+[13:22:06.000] <jandem>
+we also don't check for over recursion in every c++ function for instance :) 
+
+[13:22:21.000] <bbouvier>
+that's right
+
+[13:22:47.000] <bbouvier>
+i think we have a recursion check for every single wasm function, though
+
+[13:25:12.000] <bbouvier>
+jandem: i'll make a patch that splits the two meanings: how about needsOverrecursedCheck() and needsStaticStackAlignment() for names?
+
+[13:25:18.000] <bbouvier>
+a bit long, but explicit enough
+
+[13:26:17.000] <jandem>
+sounds good, thanks! combining them isn't that bad but if we can easily split them it probably makes sense 
+
+[13:50:06.000] <bbouvier>
+jandem: uploaded a small patch that makes this change, it really is trivial
+
+[20:56:00.000] <geeknik>
+i built the spidermonkey js shell from the latest source with afl-clang-fast, compiled with no errors, however when I run ./js, it segfaults in calloc (gecko-dev/memory/mozjemalloc/jemalloc.c:6245). when run valgrind -q ./js, it drops me into the shell. am i even in the right place to ask how to get the js shell to not segfault? (already asked in #js but was met with silence)
+

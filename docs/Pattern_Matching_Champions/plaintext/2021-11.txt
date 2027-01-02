@@ -1,0 +1,673 @@
+2021-11-16
+[21:01:55.865] <rbuckton>
+I've been looking at Rust and C# pattern matching today while revisiting my enum proposal in light of the new proposal by Jack Works. One thing that struck me about C# was that destructuring (nee. deconstruction) is user-controllable via a `Deconstruct`-named method. It got me to thinking whether we might be able to propose something similar:
+```js
+Symbol.destructure // symbol
+
+enum Option of ADT {
+  Some(value),
+  None
+}
+ 
+const x = Option.Some(1);
+const Option.Some(y) = x;
+y; // 1
+ 
+match (x) {
+  when Option.Some(y) { ... }
+  when Option.None { ... }
+}
+```
+
+Where an `Option.Some` instance has a `@@destructure` method:
+```js
+// return the actual value to destructure
+Option.Some.prototype[Symbol.destructure] = function () { return [this.value]; }
+```
+
+And _BindingPattern_ could evolve to allow `QualifiedName(BindingElementList)` and `QualifiedName{BindingPropertyList}` (where _QualifiedName_ is something like `a.b.c`, etc.)
+
+[21:05:01.800] <rbuckton>
+`match (x) { .. }` would recognize the `QualifiedName(BindingElementList)`/`QualifiedName{BindingPropertyList}` syntax and do the following: 
+1. Throw if _QualifiedName_ does not have a `@@destructure` method.
+2. Match if `x` is an instance of _QualifiedName_ and the result of the destructure method matches the rest of the pattern specified by _BindingElementList_/_BindingPropertyList_.
+
+[21:05:52.528] <rbuckton>
+`let`/`const`/`var` would do the same except it would throw if (2) isn't a match.
+
+[21:07:47.703] <rbuckton>
+That would make for a nice parallel syntax for ADT-style enums for construction and deconstruction (i.e., `x = Option.Some(y)` -> `Option.Some(y) = x`)
+
+[23:03:45.562] <Jack Works>
+Yeah, if we have that expressiveness it will be very powerful. Currently I had to use @@matcher + deconstruction to design that. 
+
+[23:47:33.196] <Jack Works>
+One of the reason I split ADT Enum to have its own constructor object (introduce two binding for ADT Enum, the first one is normal Enum, the second one is the ADT constructor object) is that I'm worrying about combining them will make it impossible to match structures across the ShadowRealm
+
+[23:49:39.677] <Jack Works>
+For example, @@matcher is not wrapped when the ADT constructor send across the ShadowRealm, but it's still possible to match the ADT via the original plain Enum and treat it as a "old style" tagged union. If we combine them (like rbuckton version) it will be not possible to match across ShadowRealm
+
+[23:54:27.849] <rbuckton>
+Here's a sketch of a proposal for @@destructure: https://gist.github.com/rbuckton/ae46b33f383ba69880c7138c49b5e799
+
+
+2021-11-17
+[00:16:16.196] <Jack Works>
+This is amazing. Is it possible to also cover if let (like rust)?
+
+[00:16:45.449] <Jack Works>
+And why you require a instanceof check? That's unreliable
+
+[01:45:03.974] <Jack Works>
+Oops, syntax collision
+
+[01:45:26.929] <Jack Works>
+(possibility?)
+
+[02:25:23.371] <rbuckton>
+Its legal syntax, but always an error.
+
+[02:25:34.827] <rbuckton>
+(a runtime error, but an error)
+
+[02:25:52.080] <rbuckton>
+There was some discussion about this in TDZ last meeting I think
+
+[02:36:57.859] <rbuckton>
+The `QualifiedName{BindingPropertyList}` syntax collides with the proposed `match` syntax though, which would mean we'd need to disambiguate somehow:
+```js
+// option 1 - add => to 'when' clause:
+match (x) {
+  when Message.Write(message) => { ... }
+  when Message.Move{x, y} => { ... }
+}
+const Message.Move{x, y} = z;
+const Message.Write(message) = z;
+ 
+// option 2 - add disambiguator to InstanceBindingPattern:
+match (x) {
+  when Message.Write.(message) { ... }
+  when Message.Move.{x, y} { ... }
+}
+const Message.Move.{x, y} = z;
+const Message.Write.(message) = z;
+ 
+// option 3 - drop InstanceObjectPattern
+match (x) {
+  when Message.Write(message) { ... }
+  when Message.Move({x, y}) { ... }
+}
+const Message.Move({x, y}) = z;
+const Message.Write(message) = z;
+```
+
+Option 3 maybe isn't so bad?
+
+[02:39:25.584] <rbuckton>
+Option 3 could work because of how I define ADT enum for a record/object here: https://gist.github.com/rbuckton/192c2922650e05a1ca9cd7c01be7fc6c
+A record/object ADT enum could have a @@destructure method that returns `[{ x, y }]`, so it would work with the nested destructuring pattern.
+
+[02:51:50.315] <rbuckton>
+> <@jackworks:matrix.org> And why you require a instanceof check? That's unreliable
+
+True, but you can hook `instanceof` using `Symbol.hasInstance` if your enum mapper wants to generate something more portable.
+
+[02:54:26.910] <ljharb>
+Making that a protocol sounds like a non starter
+
+[02:54:47.429] <ljharb>
+The entire and only value of destructuring is that it’s sugar for normal property access but without the duplicate naming; a protocol would shred that
+
+[02:57:29.943] <rbuckton>
+There's plenty of prior art though. C#'s `Deconstruct`, Scala's `unapply`. You can already hook array destructuring using `[Symbol.iterator]`.
+
+[02:58:04.056] <rbuckton>
+And I disagree that that's the only value. Pattern matching makes it even more valuable.
+
+[03:53:04.656] <ljharb>
+The only current value :-) pattern matching’s value is predicated on it exactly matching the simplicity that is destructuring.
+
+[03:53:29.273] <ljharb>
+Prior art is useful to inspire how we might do something; it’s irrelevant tho when its unidiomatic for the language.
+
+[03:53:52.662] <ljharb>
+there’s tons of things tons of languages do that would be horrifically bad in JS; “prior art” isn’t a justification to add anything.
+
+[17:14:32.325] <rbuckton>
+I've amended the proposal to align more with scala extractor objects (i.e., no built-in instanceof check, renamed `@@destructure` to `@@unapply` and moved it off the instance and onto the _QualifiedName_, dropped `QualifiedName{x,y}` and only have `QualifiedName(x)`). There's plenty of places I could see this being useful as it allows you to apply custom logic during destructuring:
+```js
+const MapExtractor = {
+  [Symbol.unapply](value) { 
+    const obj = {};
+    for (const [key, value] of map) {
+      obj[typeof key === "symbol" ? key : `${key}`] = value;
+    }
+    return [obj];
+  }
+}
+
+const obj = {
+  map: new Map().set("a", 1).set("b", 2)
+};
+
+const { map: MapExtractor({ a, b }) } = obj;
+```
+
+The ability to evaluate custom logic in the middle of a destructuring is something I've often wanted.
+
+[17:18:51.701] <rbuckton>
+> <@ljharb:matrix.org> Prior art is useful to inspire how we might do something; it’s irrelevant tho when its unidiomatic for the language.
+
+Destructuring itself was unidiomatic for JavaScript when it was added. I don't think this approach is unidiomatic, as it thematically aligns with other patterns we're considering for JavaScript such as pipeline, decorators, and pattern matching. It also would make it easier to work with ADT enums.
+
+[17:22:40.179] <ljharb>
+no it wasn't
+
+[17:22:59.134] <ljharb>
+`var x = o.x` was quite idiomatic. destructuring was just syntax sugar for that idiomatic pattern.
+
+[17:24:13.659] <ljharb>
+The criteria for adding something can't solely be that there's places it "could" be useful; it also needs to fit with the expectations language users have. The expectation language users have is that destructuring is  exactly the same as not destructuring - just more concise. That's not an expectation worth breaking.
+
+[17:33:11.387] <rbuckton>
+I don't think this breaks that expectation. You argue that destructuring is a concise form of this idiom:
+```js
+var x = o.x;
+var { x } = o;
+```
+
+I'm arguing that extractors are just as applicable if you extend your example to this:
+
+```js
+var x = f(o.x);
+```
+
+[17:34:21.555] <rbuckton>
+The difference being that `f(o.x)` is the application of `o.x` to `f`, but inverting that in destructuring would be the "un-application".
+
+[17:40:39.733] <rbuckton>
+Here's a slightly less contrived example:
+```js
+const InstantExtractor = {
+    * [Symbol.unapply](value) {
+        if (value instanceof Temporal.Instant) yield value;
+        else if (value instanceof Date) yield Temporal.Instant.fromEpochMilliseconds(value.getTime());
+        else if (typeof value === "string") yield Temporal.Instant.from(value);
+    }
+};
+
+class Book {
+    constructor({
+        isbn,
+        title,
+        InstantExtractor(createdAt) = Temporal.Now.instant(),
+        InstantExtractor(modifiedAt) = createdAt
+    }) {
+        this.isbn = isbn;
+        this.title = title;
+        this.createdAt = createdAt;
+        this.modifiedAt = modifiedAt;
+    }
+}
+new Book({ isbn: "...", title: "...", createdAt: Temporal.from("...") });
+new Book({ isbn: "...", title: "...", createdAt: "..." });
+new Book({ isbn: "...", title: "...", createdAt: new Date() });
+```
+
+[18:03:47.380] <rbuckton>
+> <@jackworks:matrix.org> And why you require a instanceof check? That's unreliable
+
+I removed the `instanceof` check from the runtime semantics along with my other recent changes. It could still be used in userland inside the `@@unapply` (née `@@destructure`) method, but built-ins could leverage private slots for brand checks.
+
+[18:07:56.987] <TabAtkins>
+The current proposal does address this use-case, just with a slightly longer syntax: `when ^Option.Some() with val` instead of `when ^Option.some(val)`
+
+[18:08:06.874] <rbuckton>
+Also, `@@unapply` isn't too different from `@@matcher`. An `@@unapply` method could just return null/undefined in place of a `matched` property, and instead of `^Expr as { x, y }` you would use `Expr({ x, y})`
+
+[18:08:22.366] <rbuckton>
+Yes, but only in pattern matching.
+
+[18:08:26.151] <TabAtkins>
+That way we allow arbitrary expressions (rather than just predefined named things) and don't have to invent a brand new destructuring variant
+
+[18:08:43.885] <TabAtkins>
+Oh, I see, you are talking about destructuring
+
+[18:09:10.309] <rbuckton>
+Yes, but it also applies to pattern matching since pattern matching partly relies on destructuring.
+
+[18:10:02.062] <TabAtkins>
+Yes, tho technically we do so by explicitly using the same syntax as destructuring, rather than implicitly by importing destructuring.
+
+[18:10:11.882] <rbuckton>
+Rust considers this to be part of pattern matching.
+
+[18:12:34.475] <rbuckton>
+I think these two concepts are convergent:
+```js
+match (x) {
+  when Option.Some({ status: 200 }) { ... }
+  when Option.Some({ status: 404 }) { ... }
+  when Option.None { ... }
+}
+```
+
+[18:17:37.365] <TabAtkins>
+Yeah, Rust doesn't have support for arbitrary matchers, just the structural matching of their struct types.
+
+[18:19:00.064] <TabAtkins>
+Similar for Python - rather than supporting a matching protocol, they have a syntax that looks similar to this, where you can destructure into a list or dict that looks like a constructor invocation
+
+[18:39:21.705] <rbuckton>
+C#'s approach is similar:
+```cs
+var result = x switch {
+  Option.Some(Response { status: 200 }) => ...,
+  Option.None => ...
+};
+```
+
+[18:39:43.355] <rbuckton>
+Except C# has a `Deconstruct` method that it uses for extraction (so syntax+protocol)
+
+
+2021-11-18
+[01:40:23.443] <Jack Works>
+> <@rbuckton:matrix.org> I've amended the proposal to align more with scala extractor objects (i.e., no built-in instanceof check, renamed `@@destructure` to `@@unapply` and moved it off the instance and onto the _QualifiedName_, dropped `QualifiedName{x,y}` and only have `QualifiedName(x)`). There's plenty of places I could see this being useful as it allows you to apply custom logic during destructuring:
+> ```js
+> const MapExtractor = {
+>   [Symbol.unapply](value) { 
+>     const obj = {};
+>     for (const [key, value] of map) {
+>       obj[typeof key === "symbol" ? key : `${key}`] = value;
+>     }
+>     return [obj];
+>   }
+> }
+> 
+> const obj = {
+>   map: new Map().set("a", 1).set("b", 2)
+> };
+> 
+> const { map: MapExtractor({ a, b }) } = obj;
+> ```
+> 
+> The ability to evaluate custom logic in the middle of a destructuring is something I've often wanted.
+
+If you dropped the {} form, how it works with ADT objects? Match on the 1st argument? That creates a syntax irsymmetry
+
+[01:42:44.125] <Jack Works>
+> <@rbuckton:matrix.org> Also, `@@unapply` isn't too different from `@@matcher`. An `@@unapply` method could just return null/undefined in place of a `matched` property, and instead of `^Expr as { x, y }` you would use `Expr({ x, y})`
+
+So why not merging them? 
+
+[01:42:48.070] <rbuckton>
+There's no syntax asymmetry for usage/extraction:
+
+```js
+enum Message of ADT {
+   Move{x, y},
+}
+
+const msg = Message.Move({ x: 1, y: 1 });
+const Message.Move({ x, y }) = msg;
+```
+
+[01:44:03.541] <rbuckton>
+It might even make sense to drop `PropertyName{x, y}` from ADT enums in favor of `PropertyName({x, y})` for declaration symmetry
+
+[01:44:32.293] <rbuckton>
+```js
+enum Message of ADT {
+  Write(message),
+  Move({ x, y })
+}
+```
+
+[01:44:33.450] <Jack Works>
+> <@rbuckton:matrix.org> There's no syntax asymmetry for usage/extraction:
+> 
+> ```js
+> enum Message of ADT {
+>    Move{x, y},
+> }
+> 
+> const msg = Message.Move({ x: 1, y: 1 });
+> const Message.Move({ x, y }) = msg;
+> ```
+
+Hmm this is interesting. I was thinking of the definition body in the Enum and deconstruction syntax is asymmerty
+
+[01:45:14.383] <rbuckton>
+In your proposal, ADT enum value construction uses `Foo.Bar({ x, y })` as well
+
+[01:45:39.877] <Jack Works>
+> <@rbuckton:matrix.org> It might even make sense to drop `PropertyName{x, y}` from ADT enums in favor of `PropertyName({x, y})` for declaration symmetry
+
+But if that's the case, will you allow Prop({ a: { b }})?
+
+[01:47:09.865] <rbuckton>
+That might be a bridge too far, to be honest. 
+
+[03:40:10.585] <Jack Works>
+I don't think that would be allowed either but developers might think it can
+
+[17:48:15.983] <rbuckton>
+It wouldn't be allowed for the declaration, but would be allowed for construction and deconstruction. I don't think its so bad to disallow it at declaration, since enums would be a new feature and thus require learning the syntax to be able to use it.
+
+[19:50:02.917] <ljharb>
+… what is an "ADT enum" and why is this concept important for enums and/or pattern matching?
+
+[19:52:48.873] <ljharb>
+to me an enum is just a closed set of explicitly named values (any distinct values) that conceptually enumerates some domain
+
+[21:02:54.432] <jschoi>
+> <@ljharb:matrix.org> … what is an "ADT enum" and why is this concept important for enums and/or pattern matching?
+
+ADT = https://en.wikipedia.org/wiki/Generalized_algebraic_data_type in this case, I believe. 
+
+[21:02:58.716] <jschoi>
+See also https://github.com/rbuckton/proposal-enum/issues/6
+
+[21:03:51.153] <jschoi>
+They’re essentially structs with predefined categories. Or enums with additional payloads. Haskell, Rust, and Swift have them. They can use pattern matching on them. 
+
+[21:08:35.135] <jschoi>
+Like a Result type being made of the union of a Failure() singleton and a Success(value) type, after which Result values could be pattern matched between Failure() and Success(value) values, with value automatically being extracted in the Success branch. That’s probably what they’re talking about.  
+
+[21:14:10.575] <ljharb>
+ok, but you can already do that with pattern matching wiht objects
+
+[21:14:30.837] <ljharb>
+so sure, that should work, but that just means enums would need a very obvious and intuitive matcher protocol, right?
+
+[21:15:32.845] <jschoi>
+Yes, as far as I can tell, but perhaps I’m missing something. 
+
+[23:25:13.751] <rbuckton>
+> <@ljharb:matrix.org> so sure, that should work, but that just means enums would need a very obvious and intuitive matcher protocol, right?
+
+ADT enums would, yes. That's what `@@unapply` or (`@@matcher`) would give you.
+
+[23:27:56.475] <rbuckton>
+From what I've seen, languages that have ADT enums make heavy use of them alongside pattern matching as almost the majority use case.
+
+[23:54:36.231] <ljharb>
+oh hm - we'd have to special-case enums in pattern matching tho somehow, because you'd want `when (enum.FOO)` to match, but the matcher protocol couldn't exist on, say, `1`
+
+[23:55:03.215] <ljharb>
+or actually `enum.FOO` would just be the runtime value, so there's not even a matcher protocol needed?
+
+[23:55:11.455] <ljharb>
+so yeah i'm still confused about the unapply stuff.
+
+[23:56:05.218] <ljharb>
+```
+match (x) {
+  when (enum.foo) { … }
+  when (enum.bar) { … }
+  when (enum.baz) { … }
+  else { … }
+}
+```
+this would work just fine as-is, since each enum property is just a value, with no special affordance
+
+
+2021-11-19
+[00:02:24.219] <rbuckton>
+In Scala, an object with an `apply` method is essentially a function, and can behave similar to a constructor. So you can do something like `Book.apply(isbn, name)` (or just `Book(isbn, name)`) and get a `Book` object back. You give it arguments and it gives you the result.
+
+The `unapply` method is something like the inverse of a constructor. You give it the result and it gives you back the arguments.
+
+[00:04:28.243] <rbuckton>
+This is especially useful in pattern matching. In JS, (without extra syntax) it might look something like this:
+```js
+const x = new Book(isbn, name);
+const [isbn, name] = Book[Symbol.unapply](x);
+```
+
+[00:06:17.297] <rbuckton>
+With syntax it would instead look like this:
+```js
+const x = new Book(isbn, name);
+const Book(isbn, name) = x;
+```
+
+[00:08:48.079] <rbuckton>
+This becomes even more powerful when used in a binding pattern, allowing you to evaluate extractor logic in the middle of the pattern:
+```js
+const books = [new Book("...isbn...", "...name...", { publisher: "O'Reilly" })]
+const [Book(isbn, name, { publisher })] = books;
+```
+
+[00:11:49.490] <rbuckton>
+The `const Book(isbn, name) = x;` syntax is also an example of pattern matching. Book's "unapply" might look like this:
+```js
+class Book {
+  isbn;
+  name;
+  constructor(isbn, name) {
+    this.isbn = isbn;
+    this.name = name;
+  }
+  static [Symbol.unapply](book) {
+    // return an iterable for a valid match.
+    // return 'undefined' or 'null' to indicate unapply was unsuccessful.
+    if (book instanceof Book) return [book.isbn, book.name];
+    return null;
+  }
+}
+ 
+const Book(isbn, name) = null; // throws an error because the match failed.
+```
+
+[00:15:30.957] <rbuckton>
+As a result, `@@unapply` is very similar to the proposed `@@matcher` with the following distinctions:
+- In `@@matcher` you return an object with `matched: true ` to indicate success. In `@@unapply` you return an iterable.
+- In `@@matcher` you return an object with `matched: false` to indicate failure. In `@@unapply` you return null/undefined.
+- In `@@matcher` you return an object with a `value` property that is destructured. In `@@unapply` you just return an iterable.
+- In `@@matcher`, the destructured value can be an object or an iterable. In `@@unapply` it can only be an iterable (but that iterable could contain an object).
+
+[00:16:42.918] <rbuckton>
+(its possible `@@unapply` could return a non-iterable, though that wouldn't work with `const Foo(bar) = x` destructuring)
+
+[00:20:26.288] <rbuckton>
+`match` syntax could be extended to support extractors in a way that is consistent with extractor binding patterns and other match clauses.
+
+[00:22:06.076] <rbuckton>
+```js
+match (msg) {
+  when (Message.Move({ x, y })) { ... }
+  when (Message.KeyPress({ alt: true, key })) { ... }
+  else { ... }
+}
+```
+
+[06:56:37.736] <ljharb>
+i think if to explain the usefulness of a concept you have to describe another language, that maybe it's not that useful?
+
+[06:56:54.581] <ljharb>
+my recollection of unapply in scala is that it's powerful but very confusing
+
+[18:21:04.408] <rbuckton>
+> <@ljharb:matrix.org> i think if to explain the usefulness of a concept you have to describe another language, that maybe it's not that useful?
+
+The only thing I described in another language was how Scala uses "unapply" as the inverse of "apply". The rest of what I posted was related to JS. 
+
+[18:51:37.773] <ljharb>
+Yeah maybe I’m just hung up on the naming
+
+[18:53:00.251] <ljharb>
+Either way I think if we want an inverse constructor protocol that works on destructuring and pattern matching it needs to be its own proposal. I’m skeptical that would advance tho for reasons described previously; i also doubt implementers would relish the prospect of making object destructuring as slow as iterable destructuring
+
+[19:04:46.959] <rbuckton>
+It shouldn't affect object destructuring at all, since its a separate syntax.
+
+[19:05:19.966] <rbuckton>
+(the initial version did, but I've since changed the explainer since I initially posted it here)
+
+
+2021-11-20
+[02:12:49.569] <ljharb>
+Why does an iterable make sense? A match should only be comparing to one pattern/value
+
+[02:57:39.445] <rbuckton>
+For unapply, it's because it's essentially extracting arguments. I was considering `const Foo{x,y} = z` in addition to `const Foo(x, y) = z`, but there's no parallel construction syntax and I was concerned (incorrectly) that there was a syntax conflict in `match`. 
+
+[02:58:33.957] <rbuckton>
+(I thought a `when` clause was paren-less)
+
+[05:45:18.718] <ljharb>
+atm it's only parenless with the pin operator's parenless form, but all that's still up in the air
+
+[07:50:20.029] <mpcsh>
+Very late to this conversation, but here's my $0.02:
+- I _love_ ADT enums in Rust, but JS isn't Rust. JS has easy / quick objects, Rust doesn't. Rust has a robust type system, JS doesn't. I think ADT enums are the right solution for Rust given those differences; I don't really see what they offer us in JS beyond what already exists.
+- I'm also a bit confused about `@@unapply` returning an iterable. It seems to me that there are two use-cases for `@@unapply`: one is tuple-like and one is record-like. I'm a bit skeptical of to solve both of those by returning an iterable, but maybe I'm missing something? Why not just have it return an array for the tuple-like case or an object for the record-like case?
+- Speaking of the differences between JS and Rust, I think we should also keep in mind the relative complexity of both languages. Rust has a much higher bar to entry than JS; both languages have their place, to be sure, but I worry that introducing full-fat ADT enums would increase JS's bar to entry.
+
+
+2021-11-23
+[18:53:01.769] <rbuckton>
+I do find it interesting that every conversation I've had with folks in the JS community about standardizing enums ends up with requests to consider ADT enums. 
+
+[18:59:21.807] <rbuckton>
+I've been asking folks on V8 to consider heuristics to improve ICs based on ADT-like discriminants for years, because code like TS's `Node` is essentially an ADT, but so much of our codebase is megamorphic despite the majority of megamorphic access being against a discriminant field (`kind`). My hope is that if ADT enums become a thing, that they could be optimized around the discriminant in ways that regular objects can't.
+
+[19:06:00.400] <rbuckton>
+The reason I am proposing that `@@unapply` return an iterable is that it is essentially the inverse of function application. I'd use `Reflect.apply`/`Function.prototype.apply` as examples, but they take "Array-likes" rather than iterables, but non-iterable "array-likes" can't be destructured using array destructuring. Instead, its more like `f(...args)` or `new C(...args)`.
+
+[19:06:42.928] <rbuckton>
+I'm not opposed to allowing `@@unapply` to return something else, as that was actually in an earlier draft.
+
+[19:44:11.980] <rbuckton>
+I've amended https://gist.github.com/rbuckton/ae46b33f383ba69880c7138c49b5e799 to reintroduce `Foo{x}` extractors (which allows `@@unapply` to return non-iterables) as well as to add some additional examples.
+
+[19:48:01.766] <rbuckton>
+That means that `@@unapply` covers the same capabilities as `@@matcher`, with the following differences (amended from the list above):
+- In `@@matcher` you return an object with `matched: true ` to indicate success. In `@@unapply` you return the object to be destructured.
+- In `@@matcher` you return an object with `matched: false` to indicate failure. In `@@unapply` you return null/undefined.
+- In `@@matcher` you return an object with a `value` property that is destructured. In `@@unapply` you just return the value.
+
+[19:54:07.394] <rbuckton>
+The question I have is this: if Extractor Objects has merit and is worth considering as a language feature (either as part of pattern matching, or as a separate proposal), should it use `@@matcher` (and its semantics), or should `match` use `@@unapply` (and its semantics)? 
+
+
+
+2021-11-24
+[03:51:32.384] <ljharb>
+`undefined` and `null` are both completely reasonable and valid values for a custom matcher to return, which is why a sentinel value doesn't work, and a container object (like IteratorResult or a Promise settlement object) was chosen.
+
+[06:45:46.638] <Jack Works>
+> <@ljharb:matrix.org> `undefined` and `null` are both completely reasonable and valid values for a custom matcher to return, which is why a sentinel value doesn't work, and a container object (like IteratorResult or a Promise settlement object) was chosen.
+
+Support. I think LHS unapply can use @@matcher as it's underlying semantics.
+
+
+2021-11-25
+[02:19:26.904] <mpcsh>
++1 to Jordan's point. I feel like that would be the case with `@@unapply` semantics too: what if the `x` in `Foo{x}` is `string | null`? how do you distinguish between "failure" and "success but the value is `null`"?
+
+[03:34:43.954] <rbuckton>
+For `Foo{x}` where `x` can be null, the return value would be `{ x: string | null }` if successful, or `null` if not. 
+
+[03:38:18.882] <rbuckton>
+The result for extractors is always something to be further destructured. Having `null | undefined` be the error case falls out of the fact you can't destructure `null` or `undefined` anyways. 
+
+[03:40:51.813] <rbuckton>
+The extractor syntax can only be used as an array or object destructuring (at least, based on what I've currently written in that explainer) 
+
+[04:05:16.774] <mpcsh>
+I see, and then for `Foo(x)` the result would be `[string | null]` if successful or `null` if not?
+
+[04:07:38.988] <rbuckton>
+Yes
+
+[04:10:44.848] <mpcsh>
+gotcha. in that case, is there any particular reason that we should align these two proposals? your semantics make sense to me for extractor objects, but I think custom matchers definitely need to use a container object.
+
+[06:38:39.199] <rbuckton>
+I'll try to follow up on this after the holiday. 
+
+
+2021-11-27
+[19:30:10.887] <ljharb>
+“always something to be further destructured” i don’t think is a concept that really makes sense in js; we have mostly non-destructurable types of values.
+
+
+2021-11-29
+[18:38:43.476] <rbuckton>
+I'm stating that the syntax for an extractor is always destructuring, just like `const {} = ...` and `const [] = ...` is always destructuring, and throws if the RHS is `null`, so its very much a concept in JS.
+
+
+2021-11-30
+[08:08:30.426] <ljharb>
+yes but the thing you extract isn’t always further destructured 
+
+[08:20:54.080] <rbuckton>
+> <@ljharb:matrix.org> yes but the thing you extract isn’t always further destructured
+
+With the `const Foo(x) = ...` and `const Foo{x} = ...` syntax, it is. `const Foo(x) = ...` is analogous to `const [x] = ...`, and `const Foo{x} = ...` is analogous to `const {x} = ...`. Extractors are only for those two cases, and certainly don't cover the whole of pattern matching.
+
+[08:21:34.038] <rbuckton>
+With an extractor there is no analogue to `const x = ...`.
+
+[08:23:25.928] <rbuckton>
+(or at least, none that I've found a compelling syntax for, so far)
+
+[08:27:07.101] <rbuckton>
+Aside from the object destructuring pattern, the general principle behind an extractor is that it is the inverse of construction, i.e. `const x = Foo(a, b, c)` (multiple values in to one value out) vs `const Foo(a, b, c) = x` (one value in to multiple values out).
+
+[16:12:01.495] <mpcsh>
+TabAtkins (c.f. [this post](https://github.com/tc39/Reflector/issues/412#issuecomment-982785776)) mind if I take the doodle for the next incubator call off your hands? I'll post the agenda by EOD today
+
+[16:12:36.063] <TabAtkins>
+Oh sure, have fun
+
+[17:33:32.062] <mpcsh>
+alright y'all, [here's my roundup](https://hackmd.io/@mpcsh/HJ9bJk4tK) of all our current open questions. let's use this as an agenda for an incubator call. there's a lot here - I think we'll need at least 2 hours. do folks have a preference for one long session with an intermission vs two (or more) calendar invites? cc ljharb TabAtkins yulia danielrosenwasser Jack Works rkirsling
+
+[17:43:30.486] <yulia>
+when is the incubator call?
+
+[19:09:18.437] <TabAtkins>
+mpcsh: will send out the doodle for it today
+
+[19:09:48.868] <TabAtkins>
+I prefer a single long session, personally, but I'm fine with either if others have a strong pref for multiple meetings.
+
+[19:10:11.645] <TabAtkins>
+Also, hoo boy mpcsh , great job with that agenda. I've gone thru and made all my notes, thanks so much for gathering all the issues like this.
+
+[20:21:51.019] <TabAtkins>
+rbuckton: I'm open to re-evaluating the custom-matcher space. How would you handle the use-case of just "tell if the value is of this type"? `Foo()` would seem to match only if the match value was an empty array, right? Or is there implicit `...` semantics?
+
+[20:29:21.391] <rbuckton>
+I'm not sure what you mean by "implicit `...` semantics", but one option is this:
+```js
+Foo[Symbol.unapply] = function (value) {
+  if (value instanceof Foo) return [value];
+  return null;
+};
+
+match (x) {
+  when (Foo(y)) { /*...*/ } // if you want 'y'
+  when (Foo()) { /*...*/ } // if you don't want 'y'
+}
+```
+But that depends on whether pattern matching checks whether the `when` clause is exhaustive (i.e., would `when ([])` match for `[1, 2, 3]`). If it is exhaustive, you could do something like:
+```js
+match (x) {
+  when (Foo(..._)) { /*don't care about the results*/ }
+}
+```
+
+[20:33:56.249] <TabAtkins>
+Okay, yeah, that's exactly what I meant. Patterns *are* exhaustive, unlike destructuring (`when ([])` does *not* match `[1,2,3]`), so you'd indeed have to manually declare you don't care about the results.
+
+[20:44:01.420] <mpcsh>
+> <@yulia:mozilla.org> when is the incubator call?
+
+TBD! I'm going to send out a doodle today - wanted to gather folks' preferences for one long session vs multiple shorter blocks
+

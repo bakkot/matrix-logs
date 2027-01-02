@@ -1,0 +1,205 @@
+2025-09-05
+[15:02:46.714] <Aapo Alasuutari>
+Regarding https://tc39.es/ecma262/#sec-hostgrowsharedarraybuffer and equality definition of Data Blocks:
+
+>  Two data blocks are equal only if the sets of the locations they contain are equal; otherwise, they are not equal and the intersection of the sets of locations they contain is empty.
+
+What is the intention vis a vis empty DataBlocks? Their sets of locations are equal (no locations), and likewise the intersection of their sets of locations is empty. The first sentence quite clearly states that they should be equal to one another, while the second sentence kind of implies that maybe they should not be.
+
+[15:04:59.229] <Andreu Botella>
+I suspect this means that two data blocks can either refer to the exact memory locations, or they must be disjoint
+
+[15:05:15.819] <Andreu Botella>
+they shouldn't partially overlap
+
+[15:25:42.314] <Richard Gibson>
+I agree. Note also that the immutable ArrayBuffer is already restricting that check to Shared Data Blocks: https://tc39.es/proposal-immutable-arraybuffer/
+
+An empty Shared Data Block should not be equal to any other Shared Data Block, and given the basis for equality testing, would not even be equal to itself (which awkwardly breaks reflexivity but is not actually problematic AFAICT). I guess the text could be something like
+> Two Shared Data Blocks that both contain any one location must contain exactly the same set of locations and are equal to each other. All other pairs of Shared Data Blocks must contain respectively disjoint locations and are not equal to each other. Note that an empty Shared Data Block is thus not even equal to itself.
+
+
+2025-09-16
+[09:57:13.442] <Aapo Alasuutari>
+In terms of the C++/Rust memory model, SharedArrayBuffer's UNORDERED ordering is just an ordinary read or write, right? (Assuming the platform doesn't need locks to write a value of that size in a single operation.) And not Relaxed.
+
+[09:58:11.684] <Andreu Botella>
+my understanding is that in the C++/Rust memory model, "ordinary" reads and writes to a shared buffer, even if fine by the platform, can lead to compiler optimizations that might still mess things up
+
+[09:58:33.885] <Andreu Botella>
+I think relaxed will do the right thing
+
+[10:01:54.706] <Andreu Botella>
+or in other words, "ordinary" reads and writes to the same memory across threads without any other kind of synchronization, are a data race, with is UB in C++ and Rust
+
+[10:04:09.689] <Andreu Botella>
+relaxed is a stronger constraint than the spec requires
+
+[10:05:17.445] <Aapo Alasuutari>
+Yeah, the spec just kindly asks devs to refrain from writing data races, so Relaxed seems to be the "right but wrong" thing.
+
+[10:05:42.570] <Aapo Alasuutari>
+It's right by C++/Rust standards, but it's wrong by spec standards.
+
+[10:06:33.868] <Andreu Botella>
+I'm pretty sure that the spec only defines minimum constraints, and relaxed is stronger than that minimum constraint, so it's fine
+
+[10:06:43.750] <Aapo Alasuutari>
+But the P word!
+
+[10:06:46.473] <Andreu Botella>
+but it's been a long time since I've looked at this
+
+[10:09:40.002] <Aapo Alasuutari>
+https://rust-lang.zulipchat.com/#narrow/channel/213817-t-lang/topic/Writing.20a.20WebAssembly.20interpreter.20in.20Rust.20for.20wasm.20threads/with/488916330 for actually the exact same discussion (albeit from Wasm point of view, but it's the same point of view in the end)
+
+[16:51:20.648] <Michael Ficarra>
+probably best to avoid installing any npm packages for a little while: https://www.reversinglabs.com/blog/shai-hulud-worm-npm
+
+[17:56:05.286] <kriskowal>
+The best time to plug the postinstall scripts hole was yesterday, but today will do. There’s a tool for limiting postinstall script execution to a list configured by the project and by default denied. https://www.npmjs.com/package/@lavamoat/allow-scripts And I see that it might not be protecting people using some versions of yarn https://github.com/LavaMoat/LavaMoat/pull/1218 Please let me know if you have information we can post to provide guidance on how to use our package managers safely going forward. This would be a good use of the #tc39-tg3-security:matrix.org channel if folks would meet me there.
+
+[18:03:18.720] <Michael Ficarra>
+nothing has changed in the last decade: https://blog.npmjs.org/post/141702881055/package-install-scripts-vulnerability
+
+[18:11:47.319] <Michael Ficarra>
+hopefully enough people with publishing rights for major packages have MFA enabled on publish that it'll slow the spread
+
+[19:15:21.062] <bakkot>
+npm enforces 2FA for people with publish right to popular packages
+
+[20:36:54.849] <Aapo Alasuutari>
+Thinking on this a bit more, I don't think there's a way to implement ECMAScript SharedArrayBuffer related operations without inline assembly in Rust and C++: not only can you race (UB but could be fixed by using bytewise Relaxed operations), you can also do mixed-size atomic operations like CompareAndExchange: that's forbidden by C++ atomics as far as I can gleam but now we absolutely cannot fix this by using bytewise Relaxed operations as it would destroy the atomicity of the operation.
+
+So, it's ... problematic. At least until Rust decides to allow mixed-size atomics which it well might.
+
+[20:45:32.967] <Andreu Botella>
+IIRC such atomic operations are always within an aligned 8-byte chunk
+
+[20:47:13.465] <Andreu Botella>
+I think it's possible to implement the backing store as an `[AtomicU64]`
+
+[20:49:02.309] <Aapo Alasuutari>
+Atomics can be used on any TypedArray backed by a SAB, so not limited to 8 bytes.
+
+[20:50:07.115] <Andreu Botella>
+64 bits = 8 bytes
+
+[20:50:43.908] <Andreu Botella>
+I don't think there's been proposals for a `Decimal128TypedArray` yet
+
+[20:51:01.735] <kriskowal>
+There has not, but the possibility has been invoked.
+
+[20:51:58.228] <Aapo Alasuutari>
+Ah sorry, I misunderstood your meaning. I thought you implied that the ECMAScript spec says that all atomic operations are secretly done in 8-byte chunks.
+
+[20:53:10.650] <Aapo Alasuutari>
+But anyway, that leads to a possibly worse problem where all atomic operations less than 8 bytes, and all unordered operations, became CAS loops.
+
+[20:55:06.430] <Andreu Botella>
+my understanding is that Rust's atomics do use CAS loops on a larger size sometimes
+
+[20:55:18.812] <Aapo Alasuutari>
+Yes, but this would mean CAS loops on smaller types :) (EDIT: oop, I misunderstood this; we're talking of the same thing)
+
+[20:55:50.446] <Aapo Alasuutari>
+1 byte atomic write would need to CAS-loop on the whole 8 byte replacement to make sure it doesn't mangle the other 7 bytes.
+
+[20:58:32.492] <Aapo Alasuutari>
+But I realise I'm actually talking silly things: there is a way to fix the problem of tearing appearing with atomic operations if the backing store is `[AtomicU8]`, and that is to just use a lock. Of course, ECMAScript spec says that at least 4 byte atomics should be lock free, so that's a little awkward.
+
+
+2025-09-17
+[02:20:54.573] <Sacha Greif>
+hi all! just wanted to let you know I've started working on this year's State of JS survey questions. 
+
+If you'd like to preview them/leave feedback you can do so here: https://github.com/Devographics/surveys/issues/307
+
+
+2025-09-25
+[01:16:15.020] <Sacha Greif>
+just a heads up that this year's State of JS survey is now open: https://survey.devographics.com/en-US/survey/state-of-js/2025
+
+as usual any help spreading the word will be much appreciated!
+
+[01:46:58.636] <Domenic>
+Cross-posting from WHATWG, because I suspect people here also have thoughts:
+
+Can anyone think of "entry points" for script execution in a Document (not worker) apart from <script> elements and inline event handlers?
+
+That is, if we cut off those two sources of script, is that enough to prevent any script from executing? Or is there some other way the browser might call into scripts?
+
+[02:10:47.923] <bakkot>
+JavaScript urls
+
+[02:26:04.538] <Domenic>
+Via user clicks, I guess... maybe even `<meta name="refresh">`, not sure. Nice one.
+
+[02:28:14.777] <bakkot>
+Via lots of stuff, there's a huge number of url attributes and IIRC they all work
+
+[02:31:00.477] <Domenic>
+How do you navigate to URLs without another entry point though
+
+[02:31:22.346] <Domenic>
+(It's only navigation, subresources don't execute javascript: URLs.)
+
+[02:46:00.470] <bakkot>
+Oh, for some reason I thought like `<body background='javascript:'>` worked, nice that it doesn't
+
+[02:46:09.695] <bakkot>
+there's still `<iframe src='javascript:console.log(1)'></iframe>` which I know works
+
+[02:47:09.387] <Justin Ridgewell>
+^`srcdoc`?
+
+[03:17:38.169] <Domenic>
+Ah yep, srcdoc works!
+
+[03:35:07.813] <Domenic>
+meta refresh to javascript: is allowed per spec but thankfully browsers disallow it: https://github.com/whatwg/html/issues/11699
+
+[03:40:42.049] <bakkot>
+`<form action="javascript:console.log(1)">` works but I think does require user action, same as `<a href="javascript:">`
+
+
+2025-09-26
+[14:49:19.605] <nicolo-ribaudo>
+How do the preview links in 262 PRs work? I'm getting 404 from a link posted in a comment by the action: https://tc39.es/ecma262/pr/3637
+
+[14:53:22.223] <nicolo-ribaudo>
+🚨🚨🚨
+
+[14:53:36.019] <nicolo-ribaudo>
+PR previews are being published at https://tc39.es/ecma262/
+
+[14:53:58.086] <nicolo-ribaudo>
+ljharb bakkot Michael Ficarra shu 
+
+[14:54:34.471] <ljharb>
+oof, thanks, I’ll disable the pr previews and redeploy the real spec 
+
+[16:07:58.821] <bakkot>
+uhhhh I do not understand how that happened at all
+
+[16:08:04.357] <bakkot>
+they were working earlier I could swear
+
+[16:16:17.758] <bakkot>
+oh, it's using the script from your branch
+
+[16:24:44.650] <bakkot>
+force-pushed up the gh-pages branch so that's fixed at least
+
+[16:39:45.448] <ljharb>
+ah ok, i just looked at the gh-pages branch and couldn't find anything wrong :-)
+
+
+2025-09-27
+[09:25:15.993] <Jack Works>
+https://marketplace.visualstudio.com/items?itemName=magicworks.ecmarkup
+
+[09:26:22.650] <Jack Works>
+plz have a try if you don't know it yet!
+

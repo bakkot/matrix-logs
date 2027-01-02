@@ -1,0 +1,3867 @@
+2018-05-02
+[10:17:48.000] <sewardj>
+bbouvier: quick q?
+
+[10:18:25.000] <bbouvier>
+sewardj, yup
+
+[10:18:58.000] <sewardj>
+bbouvier: is there an IONFLAGS= value that will show the MIR that WasmIonCompiler.cpp creates?
+
+[10:19:11.000] <sewardj>
+In other words, I want to see what we're putting into the Ion pipeline
+
+[10:21:59.000] <bbouvier>
+sewardj, IONFLAGS=logs will create a temporary JSON file in /tmp/ that can be subsequently analyzed with iongraph https://github.com/sstangl/iongraph
+
+[10:22:26.000] <bbouvier>
+once you've cloned iongraph, you can just cd there and use one of the Makefile rules
+
+[10:22:53.000] <bbouvier>
+it creates nice graphs with basic blocks and instructions, after every single optimization pass (so you also get what you injected at start)
+
+[10:23:37.000] <sewardj>
+bbouvier: thanks!  will try
+
+[10:23:51.000] <bbouvier>
+sewardj, yw
+
+[11:23:00.000] <lth>
+/me is actually working today...
+
+[11:30:20.000] <sewardj>
+lth: if it happens that you started to review my mem fill/copy patch, can you stop?  I discovered a bug in it
+
+[11:30:31.000] <lth>
+sewardj: ok :)
+
+[11:30:49.000] <lth>
+sewardj: was hoping to do it today but the backlog was longer than i thought, so no wasted work yet...
+
+[11:31:01.000] <sewardj>
+lth: only a buglet (in the Ion stuff).  I'll respin
+
+[11:31:03.000] <sewardj>
+lth: good
+
+[12:01:08.000] <sewardj>
+lth: question about bounds check removal in the Ion path ?
+
+[12:01:13.000] <sewardj>
+got a mo?
+
+[12:01:26.000] <lth>
+sure
+
+[12:02:15.000] <sewardj>
+lth: for this  (memory.fill (i32.const 0xFF00) (i32.const 0x55) (i32.const 16))  operating in a 1-page memory
+
+[12:02:50.000] <sewardj>
+.. it seems that even for i686 code, Ion removed all the bounds checks for the 4 stores I generated
+
+[12:03:01.000] <sewardj>
+lth: they are not in the final code
+
+[12:03:11.000] <lth>
+right
+
+[12:03:24.000] <sewardj>
+lth: and using iongraph, I can see they disappeared in the DCE pass
+
+[12:03:36.000] <sewardj>
+so I'm trying to figure out why it removed them.
+
+[12:03:46.000] <lth>
+on 32-bit there's an additional page at the end of the memory that is access-protected
+
+[12:04:23.000] <lth>
+WasmTypes.h has some gory details
+
+[12:04:30.000] <sewardj>
+lth: I can see this is somehow related to what is in |checkOffsetAndAlignmentAndBounds'
+
+[12:04:49.000] <lth>
+OffsetGuardLimit is what you want here
+
+[12:04:56.000] <sewardj>
+yes
+
+[12:05:19.000] <sewardj>
+lth: so I think I am happy .. in the sense that I didn't need to do anything else to actually generate bounds checks in the first place.
+
+[12:05:28.000] <sewardj>
+I just created 4 calls to f.store(..)
+
+[12:05:56.000] <lth>
+from high to low?
+
+[12:06:28.000] <sewardj>
+yes
+
+[12:07:27.000] <lth>
+right, that should be ok, and i think in this case even the baseline compiler might optimize away the bounds checks
+
+[12:07:35.000] <sewardj>
+lth: although after all that Ion back-end sophistication, I still get this: https://pastebin.mozilla.org/9084447 
+
+[12:08:01.000] <sewardj>
+lth: no chance of CSEing the  movl $0x55555555, %ecx  copies?
+
+[12:08:26.000] <sewardj>
+lth: hmm, for my baseline hackery there is still one bound check on i686 (at the highest address)
+
+[12:08:30.000] <lth>
+sewardj: probably ask nbp about that but i'm guessing you'd have to allocate the register yourself
+
+[12:08:56.000] <lth>
+sewardj: yes, baseline probably can't get rid of the first bounds check, though it might be instructive to figure out why
+
+[12:09:36.000] <lth>
+/me wonders why, actually
+
+[12:10:05.000] <lth>
+s/instructive/a public service/
+
+[12:10:27.000] <sewardj>
+lth: actually it only manages to get rid of any of the bounds checks due me telling it to skip them for the second and subsequent stores
+
+[12:10:40.000] <lth>
+hmph
+
+[12:11:18.000] <lth>
+for constant addresses it should be able to do better
+
+[12:11:19.000] <sewardj>
+lth: I thought baseline BC removal only applied to local variable accesses?  (/me very unclear how it works)
+
+[12:11:29.000] <lth>
+well, and raw pointers
+
+[12:11:41.000] <lth>
+so it depends on how the pointer is expressed, as a constant or as a computation or as a local
+
+[12:12:00.000] <lth>
+but i may be forgetting some side conditions
+
+[12:15:45.000] <sewardj>
+lth: another thing ..
+
+[12:15:45.000] <sewardj>
+lth: for the baseline compiler, BaselineCompiler::store()
+
+[12:15:45.000] <sewardj>
+there's a comment that says "// This may destroy ptr and src."
+
+[12:15:45.000] <sewardj>
+(around line 4586)
+
+[12:15:45.000] <sewardj>
+lth: I can see it may trash |ptr|, but it's not obvious that it trashes |src|.
+
+[12:15:45.000] <sewardj>
+so .. is the comment still correct?
+
+[12:16:07.000] <lth>
+/me looking
+
+[12:20:49.000] <lth>
+sewardj: i think that's obsolete
+
+[12:21:08.000] <lth>
+sewardj: it might predate the cleanup of the wasmStore functionality in MacroAssembler.h
+
+[12:21:17.000] <lth>
+sewardj: it may also have pertained to unaligned stores
+
+[12:21:19.000] <lth>
+(on ARM)
+
+[12:22:03.000] <sewardj>
+lth: ok, that's cool (thx for looking).  
+
+[12:23:23.000] <sewardj>
+lth: are there any realistic(ish) benchmark suites for wasm applications?  I'd be interested to measure the register use counts in generated code, especially on i686
+
+[12:23:28.000] <lth>
+sewardj: i have a forthcoming patch that distinguishes between registers that can be updated and those that can't, which will help code generation primarily but which would have told us things here
+
+[12:23:49.000] <sewardj>
+uh, ok, that sounds good
+
+[12:24:10.000] <lth>
+sewardj: for these things i use the larger benchmarks in embenchen, along with tanks, zen garden, whatever else i can find
+
+[12:24:53.000] <lth>
+sewardj: if you're interested in computing stack depths, we should talk some more in detail, because i want those numbers too
+
+[12:25:11.000] <lth>
+(i mean evaluation stack depths)
+
+[12:25:25.000] <sewardj>
+/me is secretly wondering (mostly in ignorance) if ebx can be liberated from a scratch temp, and used to point at the tls instead (or some such hack)
+
+[12:25:47.000] <lth>
+sewardj: if you're trying to do register allocation, don't.
+
+[12:26:03.000] <lth>
+sewardj: i have a larger amount of code coming for that, that will handle reuse + pinning
+
+[12:26:11.000] <sewardj>
+ok
+
+[12:26:23.000] <lth>
+/me looks for the relevant bug
+
+[12:26:47.000] <lth>
+https://bugzilla.mozilla.org/show_bug.cgi?id=1316808
+
+[12:26:49.000] <firebot>
+Bug 1316808 — NEW, nobody⊙mo — Wasm baseline: Allocate some locals to registers (investigation)
+
+[12:26:55.000] <sewardj>
+lth: stack depths .. you mean on the processor's stack, or .. which stack?
+
+[12:27:49.000] <lth>
+i mean the Stk thing internal to the baseline compiler, which largely determines register pressure
+
+[12:28:45.000] <sewardj>
+/me looks at said bug
+
+[12:31:33.000] <sewardj>
+lth: so w.r.t. stack depths, do I understand right that you want to run actual (baseline) code and sample the internal stack depth at some points
+
+[12:31:46.000] <sewardj>
+?  like, at each branch or some such?
+
+[12:32:18.000] <lth>
+sewardj: i just wanted to compute the max for the function, so it's probably about instrumenting the compiler to collect that info and then just compile all the bits, the output should not have to change
+
+[12:32:55.000] <lth>
+and i'm not sure exactly which data i most want, whether it's something about actual register pressure (instrument the regalloc) or the stack height (instrument the pushers)
+
+[12:33:43.000] <lth>
+basically i'm largely interested in x64 and arm64, and i just want to make sure i don't blow register budgets when i pin registers for locals and params and/or tls
+
+[12:34:36.000] <lth>
+sewardj: it's not even urgent because what i have (once finished) can land for arm64-only, say, without anyone worrying about anything
+
+[12:34:58.000] <lth>
+more quality assurance needed for x64 and arm
+
+[12:36:41.000] <sewardj>
+lth: ok, interesting.  Sounds like you've got quite a lot of things in progress re baseline register usage.
+
+[12:37:04.000] <lth>
+/me despairs at the number of things in flight at the moment
+
+[12:38:31.000] <sewardj>
+lth: re the original question ("is |src| really trashed like the comment claims"), shall I make a separate bug to remove that comment?  (it has relevance to inlined mem.fill for baseline)
+
+[12:39:13.000] <lth>
+sewardj: if you want you can just commit a quick fix to remove it, rs=me
+
+[12:39:44.000] <lth>
+(i guess you may need to create a bug for that but maybe there's an out with NO BUG or somesuch)
+
+[12:40:31.000] <sewardj>
+/me parse fail
+
+[12:40:38.000] <sewardj>
+"out with NO BUG" ?
+
+[12:41:15.000] <lth>
+no, "there's an out", ie an escape hatch
+
+[12:41:17.000] <sewardj>
+but anyway, rs, ok, thx
+
+[12:41:50.000] <lth>
+/me curses his propensity for slangy english
+
+[12:44:54.000] <sewardj>
+lth: one thing that would be useful in perhaps the near future, is in baseline, the ability to separate the business of creating a bounds check from that of creating a memory access
+
+[12:45:09.000] <sewardj>
+at least in baseline they are somewhat glued together atm (it seems)
+
+[12:45:35.000] <sewardj>
+so that I can generate a single bounds check for fill/copy areas, independently of the actual accesses
+
+[12:45:44.000] <sewardj>
+(but that's for another day).
+
+[12:45:56.000] <lth>
+sewardj: yes, makes sense
+
+[13:25:50.000] <bbouvier>
+lth, ping about bug 1455610, was there anything wrong in this newer approach, or just didn't get time to it? (which is fine, it's low priority)
+
+[13:25:51.000] <firebot>
+https://bugzil.la/1455610 — ASSIGNED, bbouvier⊙mc — Crash [@ js::jit::Simulator::instructionDecode] with wasm GC
+
+[13:26:11.000] <lth>
+bbouvier: sorry, a bit swamped today after the long weekend, will get to it tomorrow for sure
+
+[13:26:20.000] <lth>
+bbouvier: congratulations, btw
+
+[13:26:23.000] <bbouvier>
+lth, no worries
+
+[13:26:26.000] <bbouvier>
+thanks
+
+
+2018-05-03
+[08:00:56.000] <bbouvier>
+lth, ping
+
+[08:01:03.000] <lth>
+bbouvier: hi
+
+[08:01:11.000] <bbouvier>
+lth, good morning!
+
+[08:01:15.000] <bbouvier>
+lth, do you understand what luke means by "property names are an invariant that must be preserved transitively by all set_field operations."?
+
+[08:01:42.000] <lth>
+bbouvier: not yet, i'm doing reviews at the moment and haven't gotten to that mail yet...
+
+[08:01:57.000] <lth>
+ask me this afternoon
+
+[08:02:01.000] <lth>
+:-/
+
+[08:02:18.000] <bbouvier>
+ok, will do
+
+[08:02:25.000] <bbouvier>
+lth, thank you for the review, by the way
+
+[08:02:55.000] <lth>
+bbouvier: in fact i think we probably ought to meet (you,me,luke,till) to increase bandwidth and agree on some ground rules, i don't think we agree what the goal of the exercise is
+
+[08:02:59.000] <lth>
+/me goes back to his reviews
+
+[08:06:55.000] <lth>
+sewardj: yt?
+
+[08:08:01.000] <lth>
+sewardj: the patch looks fine, but i forget what we decided about the memory addresses, whether they can designate memories in addition to offsets, say
+
+[08:12:16.000] <sewardj>
+lth: yeah, around
+
+[08:12:19.000] <sewardj>
+lth: thx!
+
+[08:12:35.000] <sewardj>
+lth: uh, that discussion seemed to have run into the ground.  let me find it
+
+[08:14:15.000] <sewardj>
+lth: see last comment in https://github.com/WebAssembly/bulk-memory-operations/issues/8
+
+[08:14:48.000] <sewardj>
+hmm actually that is the offset-vs-no-offset discussion
+
+[08:16:26.000] <sewardj>
+lth: also see binji's last comment on 22 mar there
+
+[08:16:42.000] <lth>
+sewardj: yes, reading now
+
+[08:19:24.000] <sewardj>
+lth: it seems like nothing is decided, neither for the offset-vs-no-offset question, nor for the multi-memory issue (although the latter is at least regarded as desirable)
+
+[08:20:08.000] <sewardj>
+and I'm unclear what the next steps are, towards getting a binding decision
+
+[08:20:10.000] <lth>
+yeah, what a mess
+
+[08:23:13.000] <sewardj>
+lth: I'm also about to put up an optimised mem.fill patch, for your opinion, before putting more effort into it
+
+[08:23:50.000] <lth>
+ok
+
+[08:24:38.000] <lth>
+sewardj: so a "linear memory index" is a varuint32, it is currently only used with the data segment stuff
+
+[08:25:06.000] <sewardj>
+/me reaches for the spec
+
+[08:25:21.000] <sewardj>
+A 32-bit variable len integer, yes?  a la uleb128?
+
+[08:25:33.000] <lth>
+sewardj: yes
+
+[08:25:58.000] <lth>
+sewardj: http://webassembly.org/docs/binary-encoding/#data-section
+
+[08:27:04.000] <lth>
+sewardj: imo, since there is relatively broad consensus that we will need memory indices, we should go ahead and add one to fill and two to copy; these are (iiuc) baked into the instruction, not popped off the stack, and we should require them to be zero during verification
+
+[08:27:20.000] <lth>
+sewardj: we should also put a stake in the ground and post something on the tracker to this effect
+
+[08:27:49.000] <lth>
+sewardj: however
+
+[08:28:14.000] <lth>
+sewardj: there's the issue about whether we should also have a flags field to say something about the form of the instruction, to allow for future extensions
+
+[08:28:23.000] <lth>
+sewardj: as when somebody decides they want offsets after all
+
+[08:29:05.000] <sewardj>
+lth: ok, that sounds good (I can try to do that).
+
+[08:29:21.000] <lth>
+sewardj: so perhaps what we should do is add a flags byte after the opcode that we require to be zero, it allows us to postpone some of these things
+
+[08:29:27.000] <sewardj>
+flags field, versioning, urk, ok
+
+[08:29:30.000] <lth>
+well
+
+[08:29:38.000] <lth>
+not really versioning, "future growth"
+
+[08:29:43.000] <lth>
+this is built in several places
+
+[08:30:01.000] <sewardj>
+oh ok, so there is precedent then
+
+[08:30:18.000] <lth>
+yeah, the linear memory address we already have has available flag bits
+
+[08:30:44.000] <lth>
+and the spec says "for future use, eg synchronization"
+
+[08:30:51.000] <lth>
+speaking of synchronization:
+
+[08:31:15.000] <sewardj>
+lth: are there existing insns that deal with multiple memories, that I can cargo-cult for specification stuff?
+
+[08:31:19.000] <lth>
+if the memory is shared, do we need a barrier after the fill/copy?
+
+[08:31:36.000] <lth>
+sewardj: no, currently only one memory; the places where we talk about multiple memories the index is required to be zero
+
+[08:32:19.000] <sewardj>
+Well, if we regard fill/copy as transcriptions of C memset/memcpy, then no (it's just normal loads/stores)
+
+[08:32:32.000] <lth>
+sewardj: suggest we think about this until after lunch, before changing any bits anywhere, because, if things are unsettled, does it matter what we do now?  we'll have to change it anyway.  so why not just land what you have?
+
+[08:32:52.000] <lth>
+sewardj: the flags/memory indices that is
+
+[08:33:03.000] <jandem>
+lth: ping to talk about arm64 crashes we see in fuzzing whenever you're free :)
+
+[08:33:27.000] <lth>
+jandem: i need to head out for an appointment in 15 minutes but i have time until then
+
+[08:33:30.000] <sewardj>
+lth: am happy to land it now.
+
+[08:33:45.000] <lth>
+sewardj: ok i'll finish up the review this afternoon
+
+[08:33:59.000] <lth>
+sewardj: some minor nits i think
+
+[08:34:13.000] <sewardj>
+lth: thx.  re nits, no doubt
+
+[08:35:04.000] <lth>
+jandem: or, back around 1400 and then around all afternoon/early evening
+
+[08:35:10.000] <jandem>
+lth: fuzzing seems to indicate it's related to compacting GC's UpdatePointersTask - if we enable that the crashes come back. There X threads are in a loop getting a number of arenas (while a lock is held) then release the lock and update their arenas
+
+[08:35:23.000] <lth>
+right
+
+[08:35:26.000] <jandem>
+lth: i was curious if you can see any arm64 specific reasons for crashes
+
+[08:35:49.000] <jandem>
+the crashes look like bad cpu cache synchronization
+
+[08:36:13.000] <lth>
+what's the hardware?  decoder's cloud thing?
+
+[08:36:20.000] <jandem>
+yeah decoder's machines
+
+[08:36:59.000] <lth>
+what happens when the updates are done, is there a sync?
+
+[08:37:02.000] <jandem>
+for some crashes if i look at a coredump in gdb the memory is actually valid, yet we segfaulted 
+
+[08:37:33.000] <lth>
+that smells like caches yes
+
+[08:37:58.000] <jandem>
+there's no explicit sync, i think we rely on the lock being taken/released to synchronize?
+
+[08:38:01.000] <sewardj>
+jandem: we actually managed to hack around valgrind a bit to find missing icache flushes
+
+[08:38:08.000] <sewardj>
+(to debug other jits)
+
+[08:38:28.000] <sewardj>
+ah, is not icache
+
+[08:39:06.000] <jandem>
+yeah gc related it seems
+
+[08:39:45.000] <lth>
+jandem: yes, if there's a sync path via a lock/condition from the writers to whoever looks at the arenas next that should be ok
+
+[08:40:10.000] <lth>
+and the worker threads going back into the scheduler should basically flush their writes
+
+[08:40:50.000] <lth>
+but if the communication about update being done is via a relaxed atomic flag, say, this is less obvious
+
+[08:42:10.000] <jandem>
+lth: and that's also transitive right? it should work when there are 3 or more threads
+
+[08:43:37.000] <jandem>
+it's weird, it should work fine but we do crash somehow, very intermittently
+
+[08:46:23.000] <lth>
+yes curious
+
+[08:46:26.000] <jandem>
+jonco: it looks like decoder's arm64 crashes come back if we enable UpdatePointersTask off-thread... i don't know what to try next
+
+[08:47:11.000] <sewardj>
+jandem: can you strengthen the ordering (above "relaxed atomic") on said flag, and see if that helps?
+
+[08:47:16.000] <lth>
+/me back later
+
+[08:47:56.000] <jandem>
+sewardj: there is no relaxed atomic involved afaik, just (pthreads) locks when we fetch data to process etc
+
+[08:48:39.000] <sewardj>
+jandem: so both sides of the communication (both threads) use pthread primitives, yes?
+
+[08:50:44.000] <jandem>
+sewardj: afaik yes 
+
+[08:50:58.000] <jonco>
+sewardj: yes
+
+[08:51:09.000] <jonco>
+so shouldn't be any racy memory accesses
+
+[08:51:28.000] <jonco>
+I'm confused as to how this is possible
+
+[08:51:42.000] <jonco>
+thanks jandem, I'll take another look
+
+[08:52:29.000] <sewardj>
+jandem: if everything is synchronised only using pthread_*, you might be able to use helgrind on arm64
+
+[08:52:31.000] <sewardj>
+fwiw
+
+[08:54:53.000] <jandem>
+sewardj: is it comparable to tsan or stronger?
+
+[08:56:31.000] <sewardj>
+jandem: it's weaker than tsan in that it only "sees" synchonisation events caused by pthread_* calls (in particular not via atomics), but OTOH it runs programs at the machine code level so it will also check memory accesses made by jit generated code
+
+[08:56:57.000] <jandem>
+ah that makes sense
+
+[11:07:45.000] <decoder>
+im running a command in helgrind now
+
+[11:07:50.000] <decoder>
+unfortunately it seems to take forever
+
+[11:08:06.000] <sewardj>
+yes it's very slow
+
+[11:08:28.000] <sewardj>
+decoder: you can expect a slowdown of (50 - 100 x) * #of-threads
+
+[11:08:29.000] <decoder>
+ill let it sit there for a few hours
+
+[11:08:40.000] <sewardj>
+decoder: how long does it take to run normally?
+
+[11:08:59.000] <decoder>
+3 seconds
+
+[11:09:10.000] <decoder>
+first output after a second
+
+[11:09:21.000] <decoder>
+but not seeing any output even after 5 minutes with helgrind
+
+[11:13:03.000] <sewardj>
+decoder: does 'top' show helgrind-arm64-linux running at 100% ?
+
+[11:13:17.000] <decoder>
+yes
+
+[11:13:28.000] <sewardj>
+decoder: are there many threads?
+
+[11:14:24.000] <decoder>
+i dont see any
+
+[11:15:29.000] <sewardj>
+decoder: how did you check?  (I meant, from your knowledge of the tests, do you expect many threads? [sorry-was unclear])
+
+[11:15:39.000] <decoder>
+sewardj: htop
+
+[11:15:54.000] <decoder>
+jsshell normally has some threads but jandem disabled most, so i dont know what to expect
+
+[11:16:15.000] <sewardj>
+decoder: for safety .. if it doesn't produce something soon, nuke it and re-run with --fair-sched=yes
+
+[12:01:45.000] <decoder>
+sewardj: ok trying that
+
+[12:10:36.000] <decoder>
+been running for about 10 minutes now, no output so far
+
+[12:10:41.000] <decoder>
+ill leave it running for longer
+
+[13:35:51.000] <sewardj>
+lth: thanks for the review!  On the subject of fences, I would be inclined to say:
+
+[13:36:55.000] <sewardj>
+If we are prepared to regard mem.fill/copy as semantically identical (apart from exceptions) to the effect of a suitable sequence of vanilla stores/loads
+
+[13:37:27.000] <sewardj>
+(which seems to me reasonable) then we would need the same fencing as for vanilla stores and loads (viz none)
+
+[13:37:39.000] <sewardj>
+... except that doesn't take into account cross-memory .copies
+
+[13:38:33.000] <lth>
+sewardj: it also does not take into account programmatic memory initialization as envisioned for the threads proposal
+
+[13:38:41.000] <lth>
+sewardj: but i think that at the moment we should omit barriers
+
+[13:39:04.000] <lth>
+sewardj: copy and fill are also small-granularity operations
+
+[13:39:16.000] <lth>
+sewardj: it would be onerous to execute a barrier even for small copies
+
+[13:39:46.000] <lth>
+sewardj: since the threads proposal is stalled i think we should move forward with this and wait for the need to arise so that a focussed discussion can take place
+
+[13:42:59.000] <sewardj>
+lth: ok, that's fine.
+
+[13:43:29.000] <sewardj>
+lth: also, regarding the test cases, I entirely agree they are unsuitable for testing the inline optimisations
+
+[13:43:41.000] <sewardj>
+I'll make a new set of test cases for those
+
+[13:43:58.000] <lth>
+sewardj: ok, i'm adding some notes  on the other bug about that
+
+[13:57:43.000] <sewardj>
+decoder: did it make any progress, in the end?
+
+[14:00:53.000] <sewardj>
+lth: k, thx
+
+[14:40:42.000] <sewardj>
+lth: do you know of any guidance about how to compile C programs into WA, which can subsequently be run in a js shell?
+
+[14:41:04.000] <sewardj>
+lth: there's lots of stuff about how to do it so that the result can be run in a browser, but that will be a nightmare to profile
+
+[14:41:34.000] <lth>
+sewardj: i never run in a browser, so i must know this...
+
+[14:41:51.000] <sewardj>
+sounds good to me ... !
+
+[14:42:39.000] <lth>
+sewardj: in the embenchen repo, look in src/raybench, Makefile has information
+
+[14:43:06.000] <lth>
+https://github.com/lars-t-hansen/embenchen
+
+[14:43:32.000] <lth>
+to obtain compilers etc, http://webassembly.org/getting-started/developers-guide/
+
+[14:44:06.000] <sewardj>
+lth: k, thx
+
+[14:44:09.000] <lth>
+/me is a little concerned that this lives in jukka's repo but oh well
+
+[15:02:41.000] <decoder>
+sewardj: negative
+
+[15:15:16.000] <sewardj>
+decoder: ok.  Do you want to continue (I can help), or abandon?
+
+[15:18:52.000] <decoder>
+since there is no other tool I can try, ill be happy to try some more things
+
+[15:19:05.000] <decoder>
+im only partly available today but i can try running things whenever I drop in
+
+[15:19:51.000] <sewardj>
+decoder: let me ask: what hardware do the failures occur on?  IIUC, it's a many-processor arm64 box, right?  Any other machines involved?
+
+[15:20:43.000] <decoder>
+https://irccloud.mozilla.com/pastebin/c5XntgUy/
+
+[15:20:55.000] <decoder>
+I have 4 machines of this kind and they all show it
+
+[15:21:00.000] <decoder>
+no hardware failure plausible
+
+[15:21:16.000] <decoder>
+(except of course cpu bugs)
+
+[15:23:09.000] <lth>
+decoder: are these the ThunderX chips?
+
+[15:25:53.000] <sewardj>
+decoder: is that perhaps a big.little 2+4 setup?
+
+[15:29:16.000] <sewardj>
+lth: the raybench program (which I am running now) .. how would you characterise it?  Is it primarily FP intensive, or integer-intensive, or something else?
+
+[15:30:04.000] <lth>
+sewardj: depends a little on whether the C++ compiler inlines the vector operations.  if it doesn't it might well be call intensive.  if it does, it should be fp intensive.  but i've never measured.
+
+[15:30:41.000] <lth>
+/me looks at the code again
+
+[15:31:27.000] <lth>
+i had a c++ variant that used vector intrinsics, and it was much faster
+
+[15:31:33.000] <lth>
+so probably it's mostly fp
+
+[15:31:37.000] <lth>
+but it's hard to be sure
+
+[15:31:42.000] <decoder>
+lth: yes, thunderx
+
+[15:31:46.000] <decoder>
+sewardj: i have no clue
+
+[15:32:35.000] <decoder>
+these are in datacenters
+
+[16:04:54.000] <sewardj>
+lth: https://pastebin.mozilla.org/9084567
+
+[16:06:05.000] <lth>
+sewardj: that's interesting
+
+[16:07:40.000] <lth>
+sewardj: there is a static schedule of register selection 
+
+[16:07:58.000] <lth>
+sewardj: i suspect that this puts too much pressure on eax, notably for the joinreg
+
+[16:08:19.000] <lth>
+sewardj: so perhaps worth experimenting with edi as the joinreg on x86, fascinating thought
+
+[16:09:37.000] <lth>
+sewardj: we can hope to do static register assignment for floating point registers even on x86, and that might make a big difference here too (for one thing the other xmm regs will look busier :)
+
+[16:10:01.000] <sewardj>
+lth: or remove edi from allocation and use it to point at the tls or hold 0(tls) or 4(tls) ?
+
+[16:10:05.000] <sewardj>
+(random guessing)
+
+[16:10:34.000] <sewardj>
+lth: anyway.  point is, this stuff is measurable with relatively little hassle
+
+[16:10:39.000] <lth>
+sewardj: we'll need more data for that, but yes, using the static register allocation algorithm just for the tls on x86 is a possiblity
+
+[16:11:57.000] <lth>
+sewardj: the problem is that there are situations on x86 when we need all the registers, so it's tricky to allocate any of them statically in the baseline compiler
+
+[16:12:19.000] <lth>
+(possible, but tricky)
+
+[16:12:33.000] <lth>
+any use of cmpxchg8b is just nasty
+
+[16:15:29.000] <lth>
+/me breaks for dinner, back on a little later
+
+[16:15:42.000] <sewardj>
+later
+
+[17:20:49.000] <sewardj>
+lth: ping when around and convenient ..
+
+[18:22:13.000] <decoder>
+sewardj: is there any way to figure out easily why helgrind isnt making any progress and just appears to be sitting there spinning at 100% without progress?
+
+[18:22:56.000] <sewardj>
+decoder: not _really_
+
+[18:23:11.000] <sewardj>
+decoder: one thing you can do is re-run with the flag --trace-flags=10000000 
+
+[18:23:39.000] <sewardj>
+This will show the name of each basic block as V's JIT visits it for the first time
+
+[18:23:53.000] <sewardj>
+which _might_ give you some hint about where it is hanging.
+
+[18:24:10.000] <sewardj>
+decoder: is there any way I can log into the machine and rerun, poke at it, etc?
+
+[18:24:19.000] <decoder>
+sewardj: yes, send me your ssh pubkey
+
+[18:24:48.000] <sewardj>
+decoder: are you around for a bit?  i have some Spargel to attend to
+
+[18:25:46.000] <lth>
+sewardj: here
+
+[18:32:02.000] <sewardj>
+lth: the general observation is that cmpxchg8b (Doubleword CAS, after all) is going to be so rare in comparison to bread-and-butter stuff (loads, stores, arithmetic) that it's not worth screwing up register allocation just for that
+
+[18:32:20.000] <lth>
+sewardj: oh absolutely, it's just a pain to deal with it
+
+[18:32:39.000] <sewardj>
+lth: I have been mulling over these things for some time
+
+[18:32:40.000] <lth>
+(it's already a special case, it would just be special-er)
+
+[18:33:30.000] <sewardj>
+lth: rather than answer directly how to deal with it, can I show you my thinking, and you can shoot it down in flames?  It also has a proposal for cmpxchg8b and its like
+
+[18:34:09.000] <lth>
+/me looks for flamethrower
+
+[18:34:30.000] <sewardj>
+ok, is it ready?
+
+[18:34:37.000] <lth>
+it happened to be handy
+
+[18:34:43.000] <lth>
+(must have used it recently)
+
+[18:34:43.000] <sewardj>
+/me hands lth cigarette lighter
+
+[18:35:24.000] <sewardj>
+/me is fast typist
+
+[18:35:32.000] <sewardj>
+lth: https://pastebin.mozilla.org/9084588
+
+[18:36:51.000] <decoder>
+sewardj: im on and off, so just send me the pubkey whenever you want
+
+[18:36:57.000] <decoder>
+and ill get to it when im around
+
+[18:38:27.000] <lth>
+sewardj: we have heapreg already on all platforms except x86
+
+[18:38:39.000] <sewardj>
+decoder: one q before you go ..
+
+[18:38:53.000] <lth>
+sewardj: for x86 and arm we also want the heap limit; but only if it is hot enough
+
+[18:39:06.000] <lth>
+sewardj: it's sort of a tradeoff with bce...
+
+[18:40:26.000] <sewardj>
+lth: is heapreg what I called MBASE ?
+
+[18:40:30.000] <lth>
+sewardj: yes
+
+[18:40:58.000] <lth>
+sewardj: and on x86 if we have tls we can somewhat conveniently compare against the heap limit in memory though of course that is a load
+
+[18:41:40.000] <sewardj>
+lth: sure .. but I was aiming here to try to minimise administrative memory traffic
+
+[18:43:17.000] <sewardj>
+lth: I guess it depends on how much work the remaining registers (eax-edx and likewise on the other targets) actually get
+
+[18:43:50.000] <sewardj>
+which I guess kinda depends on number and length of live ranges that the baseline compiler can create. 
+
+[18:43:54.000] <sewardj>
+All a question of measurement.
+
+[18:43:58.000] <lth>
+yes
+
+[18:43:58.000] <lth>
+so
+
+[18:44:13.000] <lth>
+what i want to do is to land the static register assignment work
+
+[18:44:26.000] <lth>
+then it is possible to apply various policies easily, i think
+
+[18:44:29.000] <lth>
+and see actual numbers
+
+[18:44:37.000] <lth>
+it's not a big chunk of code, just back-burnered
+
+[18:47:29.000] <lth>
+sewardj: but we should/could collaborate more closely on that
+
+[18:48:54.000] <sewardj>
+lth: is there anything I can do to help move that along?
+
+[18:49:12.000] <lth>
+sewardj: yes, you can volunteer to review :)
+
+[18:50:28.000] <lth>
+sewardj: there may be other things
+
+[18:50:47.000] <lth>
+sewardj: i will keep it in mind
+
+[18:51:55.000] <sewardj>
+lth: yes, will be happy to (inexpertly) review; also to measure performance (dynamic reg-use counts, mem access counts, etc)
+
+[18:52:22.000] <lth>
+yeah, i expect getting help on data gathering will be most welcome
+
+[18:53:46.000] <sewardj>
+I try to be useful :-)
+
+[18:54:30.000] <sewardj>
+decoder: ok, when you have a convenient moment, I can take guidance about what to do
+
+[19:03:53.000] <decoder>
+sewardj: in the screen, there is already the command I tried to run (with valgrind)
+
+[19:17:03.000] <sewardj>
+decoder: you mean, I should run "screen", or some such?
+
+[19:17:27.000] <sewardj>
+I know it's some kind of terminal multiplexor, but not much more than that
+
+[19:34:16.000] <decoder>
+sewardj: run screen -x repro
+
+[19:34:41.000] <decoder>
+when you are done and want to log out, hit ctrl+a, then d
+
+[19:35:32.000] <sewardj>
+/me tries
+
+[19:38:12.000] <sewardj>
+/me investigating
+
+[19:42:11.000] <sewardj>
+decoder: I'm trying to build V trunk, in ~/RMME_ValgrindTrunk
+
+[19:42:31.000] <sewardj>
+decoder: but no autotools (autoconf) on the machine .. could you pls install it?
+
+[19:50:22.000] <sewardj>
+decoder: there is definitely something fishy going on there (with V)
+
+[19:50:40.000] <sewardj>
+decoder: any chance to have autotools and emacs installed?
+
+
+2018-05-04
+[08:49:05.000] <jandem>
+lth: do you know why the wasm/atomic.js test would hit out of memory under tsan?
+
+[08:49:33.000] <jandem>
+I'm trying to get asm.js/wasm enabled with tsan now and it seems to work pretty well nowadays
+
+[08:49:35.000] <lth>
+jandem: not really, let me take a peek
+
+[08:49:51.000] <jandem>
+some failures but only a handful of things
+
+[08:49:54.000] <lth>
+ah
+
+[08:50:29.000] <lth>
+there's the 7-deep for loop that creates wasm modules in the innermost block
+
+[08:50:37.000] <lth>
+these are 6GB mappings...
+
+[08:50:41.000] <jandem>
+https://treeherder.mozilla.org/logviewer.html#?job_id=176902880&repo=try&lineNumber=51239
+
+[08:51:34.000] <jandem>
+i can probably blacklist this test, there is a list of slow tests
+
+[08:51:49.000] <jandem>
+if it's not unexpected
+
+[08:51:59.000] <lth>
+jandem: or we can try to force a gc every few generations
+
+[08:52:01.000] <jandem>
+although atomic.js sounds like something we'd want tsan to hammer
+
+[08:52:05.000] <lth>
+yes
+
+[08:52:16.000] <lth>
+s/generations/iterations/
+
+[08:52:50.000] <lth>
+although if tsan just tracks memory that has been used in the past gc might not help?
+
+[08:54:24.000] <jandem>
+hm not sure. I can try it pretty easily though, it reproduces on all runs on Try - just takes about 50 minutes to get results
+
+[08:55:53.000] <jandem>
+lth: I'll copy-paste an actual tsan complaint..
+
+[08:56:47.000] <jandem>
+lth: https://pastebin.com/BaG9QWPx
+
+[08:56:58.000] <jandem>
+is this bad?
+
+[09:01:14.000] <lth>
+probably not very, it's more likely indicative of a clear synchronization path, but it could be indicative of the fault handler seeing something too soon
+
+[09:01:32.000] <lth>
+"of a *lack of* a clear ..."
+
+[09:01:48.000] <lth>
+definitely worth investigating
+
+[09:02:17.000] <sewardj>
+jandem: I think that that is TSan saying, it did not observe any happens-before dependency between initCodeTier and the access in the signal handler
+
+[09:02:51.000] <sewardj>
+jandem: but that's because there is nothing to observe.  From TSan's point of view the signal handler run is completely uncoordinated with everything else
+
+[09:03:39.000] <jandem>
+so is the signal handler just incompatible with tsan? I noticed it breaks things badly on OS X because we use a separate thread there instead
+
+[09:04:17.000] <jandem>
+I'll try to fix the out of memory test, then we can more easily see how often this happens
+
+[09:04:48.000] <sewardj>
+jandem: re incompatible, I don't know.  I do know that there is stuff in the literature about extending race detectors to deal with signal handlers properly
+
+[09:05:12.000] <sewardj>
+So it's at least a know problem.  I could look at the TSan documentation and see if it says anything, if you like.
+
+[09:05:37.000] <jandem>
+ok i was also planning to take a look at that :)
+
+[09:05:59.000] <jandem>
+I'll file a bug to enable asm.js/wasm tests with tsan and CC you both
+
+[09:06:28.000] <lth>
+ok
+
+[09:07:54.000] <sewardj>
+jandem: logically you could ask: what mechanism makes it "safe" to read at WasmCode.cpp:104 (I haven't looked at it) following an earlier write to the same location from initCodeTier() ?
+
+[09:08:22.000] <sewardj>
+jonco: log to you shortly, sorry for delay
+
+[09:08:38.000] <jonco>
+sewardj: cheers, np
+
+[09:15:31.000] <sewardj>
+jonco: should be with you now.  Best would be if decoder can rebuild the shell --disable-jemalloc --enable-valgrind, but the log is at least a start.
+
+[09:15:58.000] <decoder>
+I was just downloading the log to attach it to the bug for you
+
+[09:16:08.000] <jonco>
+great, looking...
+
+[09:16:10.000] <decoder>
+sewardj: the shell is already built with --enable-valgrind. but I can rebuild with --disable-jemalloc
+
+[09:17:30.000] <sewardj>
+decoder: moin!
+
+[09:17:41.000] <sewardj>
+decoder: if you can do that without too much effort, that would be good
+
+[09:18:01.000] <decoder>
+sewardj: it is a full rebuild that will take about an hour probably
+
+[09:18:38.000] <sewardj>
+decoder: is no problem.  I am still barely past the day.start().initialCoffee() point
+
+[09:22:12.000] <jonco>
+sewardj: do you know the changeset you tested?
+
+[09:22:24.000] <decoder>
+jonco: i commented and included the changeset
+
+[09:22:51.000] <jonco>
+decoder: ah, thanks
+
+[09:25:08.000] <decoder>
+building opt and debug shells now
+
+[09:29:59.000] <decoder>
+jonco: jandem: sewardj:  i just checked, the compiler used here is gcc/g++ 6 btw. if you think that the compiler might be miscompiling any locks or something like that, we can try clang instead
+
+[09:31:17.000] <sewardj>
+decoder: unlikely, I would have thought.  But -- gcc 6?  On the box, gcc --version says:  gcc version 5.4.0 20160609 (Ubuntu/Linaro 5.4.0-6ubuntu1~16.04.9)    
+
+[09:40:21.000] <jandem>
+hm can't hurt to try with clang to confirm
+
+[09:41:23.000] <decoder>
+sewardj: it is building explicitely with gcc-6. you cannot build m-c with gcc 5
+
+[09:54:41.000] <lth>
+bbouvier: are there any restrictions on our anyref wrt string values?
+
+[10:01:51.000] <sewardj>
+decoder: ah, ok
+
+[10:03:34.000] <jonco>
+sewardj, decoder: I can't work out what that ~UpdatePointersTask race is
+
+[10:03:50.000] <jonco>
+I've spotted one minor bug (that wouldn't cause problems) though
+
+[10:04:14.000] <jonco>
+sewardj: if I ran helgrind locally, would it catch the same set of problems?
+
+[10:06:02.000] <sewardj>
+jonco: it is somewhat prone to false positives, although if there is synchronisation done *only* via pthread_* functions, that shouldn't happen
+
+[10:06:20.000] <sewardj>
+jonco: yes in principle yes, a local run should give the same.
+
+[10:06:28.000] <jonco>
+ok I'll give it a try
+
+[10:07:02.000] <sewardj>
+jonco: if you have time to rebuild, try with --disable-jemalloc and --enable-valgrind
+
+[10:07:38.000] <jonco>
+this is only using pthreads primitives
+
+[10:07:45.000] <jonco>
+sewardj: cool, cheers
+
+[10:08:13.000] <sewardj>
+jonco: [comment] you know that the ARMv8 memory model is more relaxed than x86, yes?
+
+[10:08:21.000] <jonco>
+sewardj: yes I know
+
+[10:08:29.000] <lth>
+relaxed?  practically comatose...
+
+[10:09:00.000] <jonco>
+the other races reported "should be" safe, but I'll see if we can address them
+
+[10:09:09.000] <sewardj>
+In that it doesn't require stores by one core to become visible in another core in the same order
+
+[10:10:06.000] <sewardj>
+lth: no worse than Power, though?  On power8 a couple of years back I had a really wierd bug really caused by OoO delivery of stores
+
+[10:14:06.000] <lth>
+sewardj: infamously the power memory model is so weak that you can observe speculation happening
+
+[10:14:15.000] <lth>
+of course nowadays we can do that on intel too...
+
+[10:14:18.000] <lth>
+/me breaks for lunch
+
+[10:22:36.000] <sewardj>
+jonco: if it's only pthread primitives, and no C++ atomics or whatnot, then you might be in with a chance [of sane results]
+
+[10:33:22.000] <bbouvier>
+lth, no, anyref will accept anything and apply ToObject on the boundaries
+
+[10:35:06.000] <sewardj>
+decoder: where is the source tree corresponding to ~/work/work-2018-04-27-03-04-09/issue7 ?
+
+[10:36:19.000] <sewardj>
+ah, ignore
+
+[10:45:10.000] <sewardj>
+jonco: (wild guess) could it be a "Data race on vptr" as described in https://github.com/google/sanitizers/wiki/ThreadSanitizerPopularDataRaces ?  
+
+[10:46:44.000] <jonco>
+sewardj: that sounds likely
+
+[10:46:48.000] <jonco>
+*reading*
+
+[10:47:08.000] <sewardj>
+There's a parent and child class relationship here (UpdatePointersTask and GCParallelTask)
+
+[10:47:22.000] <sewardj>
+and an override in the child's destructor.  Which sounds similar, at least
+
+[10:47:48.000] <jonco>
+yeah
+
+[10:48:25.000] <jonco>
+I don't get why it would be a problem with the setup we use though…
+
+[10:49:56.000] <sewardj>
+jonco: another reason I ask is that helgrind reports the race at "~UpdatePointersTask (GC.cpp:2715)"
+
+[10:50:17.000] <jonco>
+yes it looks like this case
+
+[10:50:23.000] <sewardj>
+but line 2715 contains a call to join(), yet that is not mentioned in the stack trace
+
+[10:50:49.000] <sewardj>
+which makes me think that the offending memory reference might be in some boilerplate/admin insns created by g++
+
+[10:50:57.000] <sewardj>
+(for example, a vtable assignment)
+
+[10:51:09.000] <sewardj>
+Note, all speculation, #include <disclaimer.h>, etc
+
+[10:51:41.000] <jonco>
+sewardj: no that sounds like it
+
+[10:52:13.000] <jonco>
+so that link says "gcc and other compilers re-assign the vptr (pointer to virtual function table) at the beginning of B::~B()"
+
+[10:52:23.000] <jonco>
+that would cause this warning
+
+[10:52:41.000] <sewardj>
+ok, good
+
+[10:52:53.000] <jonco>
+oh I see, it does this in case there is a further derived class
+
+[10:53:00.000] <jonco>
+hmmm yeah that seems like it
+
+[10:53:32.000] <jonco>
+that couldn't cause this crash though right?
+
+[10:53:59.000] <sewardj>
+I dunno
+
+[10:55:07.000] <jonco>
+anyway, I can look at fixing that
+
+[10:55:26.000] <jonco>
+*tries running jittests under helgrind*
+
+[10:56:10.000] <sewardj>
+jonco: make sure you have --fair-sched=yes for helgrind there.
+
+[10:56:36.000] <jonco>
+will do
+
+[10:56:43.000] <sewardj>
+jonco: lunch .. back in an hour
+
+[12:20:09.000] <sewardj>
+decoder: did the rebuild finish yet? (it looks like it)
+
+[12:30:33.000] <decoder>
+sewardj: yes, rebuild is done
+
+[12:31:03.000] <decoder>
+there is also a debug build (replace opt with debug in the path) if that helps
+
+[12:40:59.000] <sewardj>
+decoder: thx.  the opt version is fine
+
+[12:41:38.000] <sewardj>
+decoder: so, I've kinda lost track of this.  Is the crash in question somehow associated with Wasm?
+
+[13:21:18.000] <decoder>
+sewardj: no, we dont think so
+
+[13:21:38.000] <decoder>
+you see a lot of wasm in these outputs because 3 of the 4 machines were doing wasm fuzzing
+
+[13:21:50.000] <decoder>
+wasm is the primary reason for why we started arm64 fuzzing
+
+[13:22:00.000] <decoder>
+the GC issue seems to be unrelated to wasm though
+
+[13:22:18.000] <sewardj>
+decoder: k, thx
+
+[14:17:36.000] <decoder>
+im building with clang on a second machine now
+
+[14:17:47.000] <decoder>
+then we can try some fuzzing on those clang builds and see if we hit any crash
+
+
+2018-05-05
+[14:32:39.000] <decoder>
+jandem: sewardj: with clang I also seem to get crashes. so it's probably not a compiler issue
+
+[14:45:41.000] <jandem>
+decoder: ah good to know 
+
+[15:36:01.000] <sewardj>
+decoder: yes.  I imagine it's a race.  But good that you checked.
+
+[15:43:11.000] <decoder>
+sewardj: yea, my idea was a race due to miscompiled locking/primitives
+
+[15:43:22.000] <decoder>
+but thats off the table now I guess
+
+
+2018-05-07
+[08:09:25.000] <sewardj>
+nbp: ping
+
+[10:14:34.000] <bbouvier>
+lth++ for the snake game :)
+
+[10:15:12.000] <bbouvier>
+lth, has the arm64 baseline compiler shipped? does it ride the trains?
+
+[11:35:14.000] <lth>
+bbouvier: no arm64 ships until q3, though it is enabled in the nightly build for android on arm64
+
+[12:50:00.000] <sewardj>
+lth: quick question re tests?
+
+[12:54:10.000] <lth>
+sewardj: sure
+
+[12:54:20.000] <lth>
+/me is running around a little bit but basically here
+
+[12:54:35.000] <sewardj>
+lth: it's very simple
+
+[12:55:06.000] <sewardj>
+lth: in js/src/jit-test/tests/wasm/binary.js, there are lines mentioning NumericPrefix, eg
+
+[12:55:13.000] <sewardj>
+for (let prefix of [AtomicPrefix, NumericPrefix, SimdPrefix, MozPrefix]) {
+
+[12:55:23.000] <lth>
+yes
+
+[12:55:29.000] <sewardj>
+lth: I have renamed in the C++, NumericPrefix to MiscPrefix
+
+[12:55:57.000] <sewardj>
+lth: but .. in the .js tests .. what binds that NumericPrefix to 0xFC or whatever?
+
+[12:56:04.000] <sewardj>
+I can't find any JS definition ofit
+
+[12:56:16.000] <bbouvier>
+https://searchfox.org/mozilla-central/source/js/src/jit-test/lib/wasm-binary.js#101
+
+[12:56:27.000] <lth>
+yup
+
+[12:56:45.000] <sewardj>
+oh duh
+
+[12:56:46.000] <bbouvier>
+sewardj, we have some magic in the tests runner, to make them "easier" to run, by giving access to a few primitives, like wasmEvalText(text, importObject)
+
+[12:57:06.000] <sewardj>
+bbouvier: my grepping did find that, but I didn't see it till you mentioned it
+
+[12:57:38.000] <bbouvier>
+unfortunately, this kind of magic is hard to figure out for newcomers
+
+[12:58:11.000] <sewardj>
+bbouvier: no, mostly I need to read grep output more carefully :-/
+
+[12:58:23.000] <sewardj>
+sorry for the noise
+
+[12:58:33.000] <bbouvier>
+no worries
+
+[12:59:43.000] <sewardj>
+bbouvier: hmm, the C++ and JS are inconsistent in names
+
+[13:00:42.000] <bbouvier>
+sewardj, happy to rs=me for making them consistent
+
+[13:01:26.000] <sewardj>
+bbouvier: https://pastebin.mozilla.org/9084879
+
+[13:02:06.000] <bbouvier>
+sewardj, it seems only the ThreadPrefix and AtomicPrefix aren't matching
+
+[13:02:39.000] <sewardj>
+yes
+
+[13:11:18.000] <lth>
+I believe the canonical name is ThreadPrefix
+
+[13:11:35.000] <lth>
+there was a discussion about this...
+
+[13:11:38.000] <lth>
+sewardj: ^
+
+[13:12:06.000] <sewardj>
+lth: noted. thx.
+
+[13:12:11.000] <bbouvier>
+jandem, ping, how do i get the interrupt callback to be called in the JS shell?
+
+[13:13:08.000] <jandem>
+bbouvier: try timeout or interruptIf
+
+[13:13:56.000] <bbouvier>
+jandem, thanks!
+
+[13:14:05.000] <bbouvier>
+i thought just setting the interrupt callback was enough, at some point
+
+[13:14:16.000] <bbouvier>
+and the interrupt callback would be called every second or something like this, if it were defiend
+
+[13:14:47.000] <jandem>
+np! 
+
+[13:15:27.000] <jandem>
+you can also call timeout with 2 arguments, the time and callback function
+
+[13:15:34.000] <jandem>
+maybe that's the one you're thinking of? 
+
+[13:16:25.000] <bbouvier>
+ha, perhaps yep
+
+[13:16:51.000] <bbouvier>
+(looking at bug 1459481, but the stack trace doesn't make sense)
+
+[13:16:52.000] <firebot>
+https://bugzil.la/1459481 — NEW, nobody⊙mo — Crash in js::OnlyJSJitFrameIter::OnlyJSJitFrameIter
+
+[13:56:18.000] <sewardj>
+bbouvier: got a mo for a question re DecodeFunctionBodyExprs in WasmValidate.cpp ?
+
+[13:57:33.000] <bbouvier>
+sewardj, sure
+
+[13:58:56.000] <sewardj>
+bbouvier: it looks like DecodeFunctionBodyExprs should ultimately inspect every bytecode byte in a module
+
+[13:59:10.000] <sewardj>
+.. at least, it looks pretty comprehensive to me.  Is that correct?
+
+[13:59:38.000] <bbouvier>
+sewardj, yes, from the function section, not all the module's sections
+
+[14:00:21.000] <sewardj>
+bbouvier: I ask because .. when doing something else, I discovered that it doesn't handle memory.fill/copy
+
+[14:00:35.000] <sewardj>
+bbouvier: despite me having written test cases using those
+
+[14:00:44.000] <sewardj>
+now am trying to understand why not.
+
+[14:02:07.000] <bbouvier>
+sewardj, it's something easy to get wrong: this function is only called by the WebAssembly.validate API
+
+[14:02:54.000] <bbouvier>
+WebAssembly.validate(buffer) returns whether a buffer containing the raw wasm bytes is a valid wasm module
+
+[14:03:06.000] <sewardj>
+bbouvier: ah, so it's possible then, that my tests didn't cover it?
+
+[14:03:35.000] <sewardj>
+bbouvier: IIUC, I need to generate the raw bytes, then call WebAssembly.validate(buffer) on it
+
+[14:07:26.000] <bbouvier>
+sewardj, yes, either by generating the raw bytes, or using the return value of wasmTextToBinary
+
+
+2018-05-08
+[06:16:15.000] <sewardj>
+bbouvier: lth: around?  (simple q re validation)
+
+[06:26:56.000] <lth>
+sewardj: yes, i'm here
+
+[06:39:21.000] <sewardj>
+lth: am trying to finish off the NumericPrefix -> MiscPrefix renaming, + moving of mem.copy/fill under the MiscPrefix prefix.
+
+[06:39:48.000] <sewardj>
+All tests work, but I am still concerned about whether I broke WebAssembly.validate() somehow.
+
+[06:40:16.000] <sewardj>
+lth: can I refer you to the as-it-stands version of tests/wasm/binary.js, line 500
+
+[06:40:36.000] <lth>
+/me looking
+
+[06:40:37.000] <sewardj>
+lth: we have there: 
+
+[06:40:45.000] <sewardj>
+for (let i = 0x08; i < 256; i++)
+
+[06:40:47.000] <sewardj>
+    checkIllegalPrefixed(NumericPrefix, i);
+
+[06:41:14.000] <lth>
+yeah...
+
+[06:41:37.000] <sewardj>
+lth: my question is: that (correctly) checks that the validator will reject [NumericPrefix, subopcode] for subopcode >= 8
+
+[06:41:55.000] <lth>
+sewardj: yes, i believe so
+
+[06:41:57.000] <sewardj>
+but there's no test to ensure that it accepts subopcode < 8
+
+[06:42:01.000] <lth>
+right
+
+[06:42:11.000] <lth>
+we assume that is tested elsewhere
+
+[06:42:25.000] <lth>
+hard to write a generic test for that since opcodes have all sorts of arguments etc
+
+[06:42:33.000] <sewardj>
+lth: and IIUC, that's because even with subopcode < 8, the module is rejected due to incorrect stack usage
+
+[06:42:40.000] <lth>
+likely
+
+[06:43:07.000] <sewardj>
+lth: hmm, let me explain my real confusion
+
+[06:43:34.000] <sewardj>
+lth: WasmValidate.cpp, DecodeFunctionBodyExprs(), that appears to inspect all instructions.
+
+[06:44:18.000] <sewardj>
+lth: including the 8 NumericOp::*trunc* ones
+
+[06:44:32.000] <lth>
+yes
+
+[06:46:43.000] <sewardj>
+lth: my confusion is: the C++ there is wrong, in the sense that it doesn't accept either of the two bulk-mem subopcodes (0x40 and 0x41, as you proposed)
+
+[06:46:50.000] <sewardj>
+(So I can fix that, obviously)
+
+[06:47:42.000] <lth>
+right
+
+[06:47:43.000] <sewardj>
+but when I make a cut-down version of binary.js, to try this out with, it rejects all of [MiscPrefix, x], for all x
+
+[06:47:54.000] <lth>
+hm
+
+[06:48:09.000] <sewardj>
+(sorry to waste your time.  I am confused even trying to say what the problem actually is)
+
+[06:48:26.000] <lth>
+my time is Anthony's time and he pays me to do this :)
+
+[06:48:28.000] <lth>
+anyway
+
+[06:48:56.000] <lth>
+that's strange
+
+[06:49:09.000] <sewardj>
+let me try and figure out why it rejects [MiscPrefix, *]
+
+[06:49:13.000] <sewardj>
+even for valid *
+
+[06:49:17.000] <lth>
+istr the code in binary.js is a little brittle but it shouldn't be a problem here
+
+[06:52:58.000] <sewardj>
+lth: if WebAssembly.validate(m) returns false, is there a way to get more details of why the module was rejected?
+
+[06:53:38.000] <sewardj>
+Maybe it rejects my test modules for some other reason 
+
+[06:53:38.000] <lth>
+my usual trick is to just run new WebAssembly.Module() on it, since it will produce an error message, though in truth that error message is frequently not very interesting
+
+[06:54:13.000] <lth>
+the other trick is to bring it up in rr and step backwards into the validator to find out where that bailed out
+
+[06:54:21.000] <lth>
+/me loves rr
+
+[06:54:32.000] <sewardj>
+hmm, good point
+
+[06:55:10.000] <sewardj>
+lth: (in parentheses, thx for the inlined mem.fill review yesterday, btw)
+
+[07:00:51.000] <sewardj>
+lth: the 'new WebAssembly.Module() ' trick helps -- it is indeed rejected due to popping values from an empty stack
+
+[07:27:57.000] <sewardj>
+lth: ok.  I figured out what was going on.  WasmValidate.cpp didn't handle the bulk-mem cases.  I'll file a followup
+
+[07:32:04.000] <lth>
+sewardj: yes, there's a surprising number of different decoders that have to change every time there's a new opcode
+
+[08:20:28.000] <sewardj>
+lth: who should I direct a minor codegen cleanup for baseline/x86 to?
+
+[08:20:40.000] <sewardj>
+lth: r?, I mean
+
+[08:21:18.000] <lth>
+js baseline or wasm baseline?
+
+[08:21:43.000] <sewardj>
+lth: oh, sorry, wasm baseline, BaselineCompiler::load()
+
+[08:21:51.000] <lth>
+i'll take it
+
+[08:22:33.000] <sewardj>
+decoder: re jonco's recent re-helgrind request, lmk if you want help.  I pushed the relevant fixes into the V trunk now.
+
+[08:22:39.000] <sewardj>
+lth: k, thx
+
+[10:04:11.000] <sewardj>
+lth: regarding ebx as the scratch reg (and scratch regs in general) ..
+
+[10:04:45.000] <sewardj>
+lth: when ebx is not being used (in some tiny sequence) as a scratch reg, is it generally available for allocation?
+
+[10:04:53.000] <sewardj>
+(in wasm-baseline I mean)
+
+[10:05:12.000] <sewardj>
+Or is it permanently reserved only for scratch uses?
+
+[10:07:29.000] <lth>
+sewardj: it's a permanent scratch register except for weird cases like cmpxchg8b
+
+[10:07:54.000] <lth>
+sewardj: we should not muck with it at this point, there's no reason to assume it's a problem that it's permanently assigned
+
+[10:08:03.000] <lth>
+sewardj: also x86-32 is increasingly less important
+
+[10:08:41.000] <lth>
+sewardj: the baseline compiler values simplicity in general and  some permanently assigned scratches are a small price to pay
+
+[10:09:10.000] <lth>
+sewardj: how so?
+
+[10:10:51.000] <lth>
+hm great "Internal compiler error"
+
+[10:11:31.000] <sewardj>
+lth: g++ failed?
+
+[10:11:58.000] <sewardj>
+lth: re "how so", what does that refer to?
+
+[10:12:27.000] <lth>
+sewardj: "how so" probes the reason for your question about scratch registers
+
+[10:12:40.000] <lth>
+sewardj: re g++, a combination of a misplaced "!" and a type cast...
+
+[10:14:13.000] <sewardj>
+lth: I was just looking at the baseline compiler, and wondering how hard it would be to get rid of all ebx fixed uses, so it can be liberated for other uses -- general allocation, or a TLS pointer, etc
+
+[10:14:21.000] <sewardj>
+but as you say, x86_64 is more important
+
+[10:16:29.000] <lth>
+sewardj: yes, please don't spend any time futzing with that, i don't care about x86 all that much, it's a pain in the neck already
+
+[10:16:43.000] <lth>
+sewardj: we'll wait for static register selection to do its thing on most other platforms
+
+[10:16:46.000] <sewardj>
+yes, I know :)
+
+[10:16:54.000] <sewardj>
+lth: on a somewhat more serious note ..
+
+[10:17:12.000] <sewardj>
+lth: I would like to add some verification tests for mem.fill/copy
+
+[10:17:48.000] <sewardj>
+and for that I need a bunch of boilerplate .js that is (for example) at the bottom of binary.js
+
+[10:18:04.000] <sewardj>
+(IIUC, at least)
+
+[10:18:31.000] <sewardj>
+customSection, nameSection, funcNameSubsection, moduleNameSubsection, etc
+
+[10:18:41.000] <lth>
+oh sure
+
+[10:19:02.000] <sewardj>
+lth: so .. should I copy that stuff into memory-bulk.js?
+
+[10:19:15.000] <sewardj>
+lth: or .. is there some other way to avoid duplicating it?
+
+[10:19:26.000] <lth>
+sewardj: ask benjamin what his preference is, maybe there's a library that they fit naturally into
+
+[10:21:28.000] <lth>
+/me breaks for lunch
+
+[10:23:15.000] <decoder>
+jonco: can you tell me a m-c revision for these arm64 patches?
+
+[10:25:58.000] <jonco>
+decoder: is it just the last patch that conflicts?
+
+[10:26:06.000] <jonco>
+I can upload a rebased one
+
+[10:26:07.000] <decoder>
+jonco: the second
+
+[10:26:26.000] <jonco>
+compacting-run-method right?
+
+[10:26:54.000] <decoder>
+yes
+
+[10:28:09.000] <jonco>
+decoder: done
+
+[10:28:16.000] <decoder>
+thx, checking
+
+[10:29:45.000] <decoder>
+build in progress, thx
+
+[11:38:05.000] <sewardj>
+lth: a next-directions-q: do you prefer that prioritise (1) implementing more of the bulk-mem spec, or (2) optimising the already implemented fill/copy, or (3) something else [if so what?] ?
+
+[11:38:19.000] <sewardj>
+s/prefer that/prefer that I/
+
+[11:39:09.000] <lth>
+sewardj: so i thought you were going to do something with generalizing the bounds checking machinery slightly
+
+[11:39:24.000] <lth>
+sewardj: in anticipation of copy
+
+[11:39:37.000] <sewardj>
+lth: yes -- so that's essentially (2)
+
+[11:39:57.000] <sewardj>
+lth: I can do that.  This was essentially a sanity-check q
+
+[11:40:09.000] <lth>
+sewardj: i think we should try to get to the point where we've landed fill+copy in reasonably optimized form, with test cases
+
+[11:40:18.000] <lth>
+sewardj: it's expensive to have half-written code sitting around
+
+[11:40:20.000] <sewardj>
+ok
+
+[11:40:28.000] <sewardj>
+will do!
+
+[11:40:35.000] <lth>
+go forth and code
+
+[11:40:38.000] <lth>
+(though not in forth)
+
+[11:40:43.000] <sewardj>
+ha!
+
+[11:40:48.000] <lth>
+(and may the forth be with you)
+
+[11:40:59.000] <sewardj>
+mhrmmmhm
+
+[11:41:47.000] <sewardj>
+That's almost as bad as Waldo's "that's inseine" joke in Paris
+
+[11:48:07.000] <lth>
+heh
+
+[11:51:29.000] <lth>
+aha
+
+[11:51:47.000] <lth>
+the "inseine" joke actually also appears in Hitman
+
+[11:51:51.000] <lth>
+i thought it was familiar
+
+[11:55:14.000] <sewardj>
+ah, you see how unconnected I am to contemporary culture :)
+
+[15:07:48.000] <decoder>
+sewardj: I rebuilt the optarm shell on that machine, do you still have the command line to rerun helgrind with it?
+
+
+2018-05-09
+[13:58:09.000] <tcampbell>
+djvj-ic: jandem: mgaudet: sstangl: meeting in 2min. Figure out your vidyo
+
+[13:58:34.000] <tcampbell>
+oops.. you are way ahead of me
+
+[17:33:58.000] <sewardj>
+decoder: I don't [have the command line] I'm afraid.
+
+[17:34:21.000] <sewardj>
+decoder: does  history | grep helgrind  produce anything useful?
+
+[17:46:36.000] <decoder>
+Sewardj: I ran it 3 times and no races reported. Do I need to run more often to be sure?
+
+[18:10:11.000] <sewardj>
+decoder: no, that's pretty good.  Good news!  Can you send me a log file to look at?  [although I guess there's nothing to see.]
+
+[18:11:36.000] <sewardj>
+decoder: although I guess the real question is, do the fixes de-crashify it?
+
+[21:54:28.000] <decoder>
+Sewardj: I will try that right tomorrow
+
+
+2018-05-10
+[13:29:09.000] <mgaudet>
+I've got a VM Call in Ion that seems to break bailouts, and I don't really know why. Any pointers would be appreciated https://pastebin.mozilla.org/9085099 . 
+
+[13:53:16.000] <tcampbell>
+mgaudet: does the MIR node set up resume points correctly before the IC is called?
+
+[13:54:00.000] <tcampbell>
+the examples you cribbed the IonCacheIRCompiler::callVM use for may have extra machinery in Ion before enter the IC chain
+
+[13:55:24.000] <mgaudet>
+Hrm. I had assumed so, as only this IC causes issues, but let me check :) 
+
+[14:01:05.000] <tcampbell>
+mgaudet: did the existing concat ICs use callVM?
+
+[14:01:58.000] <mgaudet>
+tailCallVm -- which I had been having issues with, so I deferred that to after getting callVm working
+
+[14:02:24.000] <mgaudet>
+(IonCacheIRCompiler doesn't have a tail-call implementation just yet IIRC) 
+
+[14:06:33.000] <tcampbell>
+mgaudet: https://searchfox.org/mozilla-central/source/js/src/jit/MIR.h#12313-12314
+
+[14:06:34.000] <mgaudet>
+so, AFAICT, the resume should be setup correctly; there's a MOZ_TRY(resumeAfter(stub)) inside arithTrySharedStub 
+
+[14:07:25.000] <mgaudet>
+Oh interesting. 
+
+[14:08:17.000] <tcampbell>
+might be what you need. The MBinaryArithCache (or whatever) needs all the annotations for a VM call I believe..
+
+[14:09:08.000] <tcampbell>
+/me wishes we had better asserts
+
+[14:09:12.000] <mgaudet>
+Lemme give it a shot :D 
+
+[14:19:49.000] <mgaudet>
+So that didn't do it. Trying setGuard() as well (Boy, it's deeply unfortunate how much MIR.h is transitively depended on
+
+[14:20:50.000] <tcampbell>
+indeed
+
+[14:21:55.000] <mgaudet>
+setGuard also not the trick. 
+
+
+2018-05-11
+[16:11:58.000] <jandem>
+mgaudet: the Ion bailout issue is interesting. Does the bailout happen because we invalidate in the VM function? or do we bailout afterwards?
+
+[16:16:52.000] <jandem>
+maybe in a debugger double check the stack pointer is the same before and after you call into the IC
+
+[16:17:11.000] <jandem>
+issues there can cause weird crashes because of how we look up the callee token
+
+[16:54:55.000] <mgaudet>
+First time really trying to make heads or tails of a bailout issue. I'm planning on circling back to that (either this afternoon, or Monday). I'll take a look at let you know. When you say SP, do you mean the native stack or a JS stack? 
+
+[16:55:03.000] <mgaudet>
+/me is only guessing there's a JS stack pointer
+
+[16:57:54.000] <tcampbell>
+mgaudet: we are gonna be able to land this binaryarith stuff in stages, right?
+
+[16:58:09.000] <mgaudet>
+In theory every single patch can be landed separately
+
+[16:59:09.000] <mgaudet>
+I'm just about to start work on a micro-benchmark to help confirm, but AFAICT there's no measurable performance impact based on some experimentation w/ try + dromaeo/kraken via talos
+
+[16:59:50.000] <mgaudet>
+Also missing right now is the hypothetical capper patch that removes the SharedIC fallback code, and goes in completely on CacheIR
+
+[17:03:58.000] <tcampbell>
+mgaudet: do these move the IC over? or just add the cacheir version and leave the sharedic hooked up?
+
+[17:04:38.000] <mgaudet>
+The latter: It attempts to attach a CacheIR stub, and if that fails, lets the SharedIC machinery also attempt.
+
+[17:04:58.000] <mgaudet>
+the final patch, when I write it, will remove all the pieces.
+
+[17:06:54.000] <tcampbell>
+👍
+
+[17:07:22.000] <tcampbell>
+will do reviews once I finish my crash investigations next week
+
+[17:09:10.000] <tcampbell>
+mgaudet: can you post a try link for this? giant patch queues always go wrong for me when I try to reply
+
+[17:09:41.000] <mgaudet>
+Absolutely no rush, and will do. 
+
+
+2018-05-14
+[09:13:07.000] <sewardj>
+lth: around?
+
+[09:13:18.000] <lth>
+sewardj: yes
+
+[09:13:33.000] <sewardj>
+lth: currently struggling with RegI32 vs RegI64 vs RegPtr
+
+[09:13:39.000] <sewardj>
+(in the baseline compiler)
+
+[09:13:46.000] <lth>
+heh
+
+[09:14:04.000] <lth>
+yes, sort of secret-handshake territory
+
+[09:14:31.000] <lth>
+i don't think we've quite figured out RegPtr yet
+
+[09:14:33.000] <sewardj>
+lth: in particular, IIUC, all references to the tls should now be a RegPtr rather than a RegI32, right?
+
+[09:14:42.000] <sewardj>
+ah
+
+[09:14:44.000] <lth>
+i seriously doubt that
+
+[09:14:51.000] <lth>
+basically:
+
+[09:15:10.000] <sewardj>
+what is RegPtr intended to mean, then?
+
+[09:15:19.000] <lth>
+hang on, let me outline things first
+
+[09:15:24.000] <sewardj>
+k
+
+[09:15:56.000] <lth>
+on 64-bit platforms, regi32 can always be widened in-place to regi64, and regi64 can always be narrowed in-place (ie every regi32 is really a 64-bit register)
+
+[09:16:20.000] <lth>
+on every platform, regi32 can hold a pointer; on 64-bit platforms through that assumption
+
+[09:16:54.000] <lth>
+regptr is used for reference types only
+
+[09:16:56.000] <sewardj>
+when you say "pointer", do you mean a linear-memory-offset, or a host pointer?
+
+[09:17:19.000] <lth>
+i mean an address in memory
+
+[09:17:24.000] <lth>
+a machine pointer
+
+[09:17:47.000] <sewardj>
+yes .. I missed "every regi32 is really a 64-bit register"
+
+[09:17:52.000] <lth>
+yes
+
+[09:18:01.000] <sewardj>
+lth: let me ask you
+
+[09:18:28.000] <sewardj>
+lth: did you consider a design where what you have is two types, IReg and IRegPair?
+
+[09:18:37.000] <lth>
+there's an additional confusion because at the lowest level of the compiler, in the BaseFrame abstraction, "Ptr" means "machine pointer"
+
+[09:18:44.000] <sewardj>
+which are machine-word sized?
+
+[09:18:50.000] <lth>
+no
+
+[09:19:53.000] <lth>
+sewardj: the compiler has evolved a lot and initial growth was very organic
+
+[09:20:06.000] <sewardj>
+it might be a bit less confusing .. I have been to these places before ..
+
+[09:20:12.000] <sewardj>
+Yes
+
+[09:20:14.000] <lth>
+sewardj: indeed wasm was changing at the time and the compiler was changing with it
+
+[09:20:18.000] <sewardj>
+I appreciate that
+
+[09:20:57.000] <lth>
+sewardj: i don't know why i'd want "register pair" as an idea
+
+[09:21:03.000] <sewardj>
+lth: ok.  So for now it seems like the TLS pointer should remain a RegI32
+
+[09:21:19.000] <sewardj>
+lth: what helps is (1) to assume that any integer register can hold an address
+
+[09:21:39.000] <sewardj>
+and then on 32 bit targets where you need a 64 bit entity, you have an IRegPair
+
+[09:21:55.000] <lth>
+sewardj: regptr is exclusively for reference types and this part of the compiler will evolve a lot over the coming months as we add pointer tracking for gc
+
+[09:22:00.000] <sewardj>
+sure
+
+[09:23:25.000] <sewardj>
+ok.  so RegI32 is really Reg-machine-word anyway, iiuc
+
+[09:23:30.000] <lth>
+yes
+
+[09:23:42.000] <lth>
+so the fundamental confusion is:
+
+[09:23:57.000] <lth>
+the macroassembler uses "Ptr" to tag registers and values that are machine-pointer-sized
+
+[09:24:11.000] <lth>
+really, "word" would be so much better
+
+[09:24:30.000] <lth>
+anyway
+
+[09:24:53.000] <lth>
+the confusion in the baseline compiler is between two fundamentally different uses of the word "Ptr"
+
+[09:25:00.000] <lth>
+it's possible we should get rid of both
+
+[09:25:09.000] <lth>
+the "Ptr" in BaseFrame might become "Word"
+
+[09:25:16.000] <lth>
+and the "Ptr" in RegPtr might become "Ref"
+
+[09:25:41.000] <lth>
+this would also remove other ambiguities around the use of "Ptr"
+
+[09:25:54.000] <sewardj>
+ok (sounds like a sensible cleanup)
+
+[09:26:13.000] <lth>
+like this comment: https://searchfox.org/mozilla-central/source/js/src/wasm/WasmBaselineCompile.cpp#1604
+
+[09:26:21.000] <sewardj>
+It still leaves the confusion that "RegI32" isn't necessarily a 32 bit register
+
+[09:26:41.000] <lth>
+yeah, well
+
+[09:26:46.000] <lth>
+you can't always get what you want :)
+
+[09:28:26.000] <lth>
+the thing is, since we have Register and Register64 the risk of confusion is minimal, and there are helper functions that perform the necessary widening/narrowing
+
+[09:28:44.000] <lth>
+so the convention is pretty well embedded, though it does break down at the lower levels, a little
+
+[09:29:58.000] <sewardj>
+k, thanks for the clarifications
+
+[09:30:00.000] <sewardj>
+/me hacks on
+
+[09:58:37.000] <lth>
+/me is away for a while
+
+[12:40:33.000] <sewardj>
+lth: on x86_64, does the current TLS pointer live at 0x8(%rsp)?  Or somewhere else?
+
+[12:52:17.000] <lth>
+sewardj: look at masm.loadWasmTlsRegFromFrame (so, yes, it's always at a known offset in the frame)
+
+[12:53:01.000] <sewardj>
+lth: yes (thanks!) I figured it out eventually, but leads me to a new questoin
+
+[12:53:15.000] <sewardj>
+which is: should the bounds check be a 64-bit comparison, on a 64-bit target?
+
+[12:53:27.000] <sewardj>
+I am nervous of doing only a 32-bit comparison
+
+[12:53:52.000] <sewardj>
+but nevertheless later making a mistake in which the full 64 bits of the (attacker's) index is used in forming the address
+
+[12:53:58.000] <lth>
+oh, likely wants to be 64-bit, might lead to some efficiencies too, we might not have to account for some overflows
+
+[12:54:08.000] <sewardj>
+ok
+
+[12:54:08.000] <lth>
+(just guessing, though)
+
+[12:54:32.000] <sewardj>
+lth: but then I would need to change TlsData::boundsCheckLimit from uint32_t to uintptr_t 
+
+[12:54:38.000] <sewardj>
+Is that OK by you?
+
+[12:55:19.000] <lth>
+sewardj: i'm guessing that's desirable and clearly won't have an impact on any platform that's currently using it
+
+[12:55:57.000] <sewardj>
+yes, I think (famous last words) it will be harmless
+
+[12:56:59.000] <lth>
+/me is back in 10m
+
+[15:24:33.000] <sewardj>
+lth: do you know if rr accurately (correctly) displays register values while single-stepping?
+
+[15:24:58.000] <lth>
+sewardj: i think so...
+
+[15:25:07.000] <lth>
+(would be a shame if not)
+
+[15:25:43.000] <lth>
+why, something fishy?
+
+[15:25:48.000] <sewardj>
+lth: my bounds check code is failing where I think it should succeed, and I am totally mystified
+
+[15:30:05.000] <sewardj>
+lth: do you see anything obviously stupid in https://pastebin.mozilla.org/9085399 ?
+
+[15:31:32.000] <sewardj>
+and tlsptr->boundsCheckLimit is set to 0x40000; I verified
+
+[15:31:39.000] <lth>
+huh
+
+[15:32:28.000] <lth>
+and you looked at rcx and rcx[8]?
+
+[15:33:05.000] <sewardj>
+yes:
+
+[15:33:23.000] <sewardj>
+3: /x $rax = 0xff00
+
+[15:33:25.000] <sewardj>
+4: /x $rcx = 0x3991280
+
+[15:33:26.000] <sewardj>
+5: /x *(unsigned long long int*)($rcx + 8) = 0x40000
+
+[15:33:28.000] <sewardj>
+(rr) p $eflags
+
+[15:33:29.000] <sewardj>
+$10 = [ PF IF ]
+
+[15:33:31.000] <sewardj>
+after the compare insn
+
+[15:33:52.000] <sewardj>
+that all seems right to me, except eflags is wrong
+
+[15:34:05.000] <sewardj>
+for 'below' it should have CF=1
+
+[15:34:33.000] <sewardj>
+lth: ok, nothing obviously stupid, then.  (thx)
+
+[15:34:42.000] <lth>
+np
+
+[15:34:44.000] <lth>
+weird
+
+[15:44:08.000] <sewardj>
+lth: ecch.  It appears the macro assembler emits the arguments the opposite way around, relative to 32-bit
+
+[15:44:16.000] <sewardj>
+for the compare
+
+[15:44:34.000] <lth>
+sewardj: i was wondering about that, but then i decided that was too wacky...
+
+[15:44:39.000] <lth>
+apparently not
+
+[15:44:55.000] <sewardj>
+lth: for 32 bit I have:   cmpl 0x4(%edx), %eax ; jb <all-ok>
+
+[15:45:20.000] <sewardj>
+64 bit is:  cmp    %rax,0x8(%rcx)  ;  jb <all-ok>
+
+[15:45:58.000] <lth>
+/me expresses surprise
+
+[15:46:02.000] <lth>
+yikes!
+
+[15:46:31.000] <sewardj>
+perhaps something went wrong with my cargo-culting the 32 bit version of MacroAssembler::wasmBoundsCheck   
+
+[15:47:22.000] <sewardj>
+lth: I started with https://pastebin.mozilla.org/9085401 (the 32 bit version), and changed 'cmp32' to 'cmp64'
+
+[15:47:40.000] <sewardj>
+but noticed that that didn't compile, and 'cmpq' seemed to be the thing to use instead
+
+[15:47:51.000] <lth>
+nbp: ^
+
+[15:48:05.000] <nbp>
+/me reads
+
+[15:50:42.000] <sewardj>
+lth: nbp: well, at least that narrows down the where-to-search space considerably
+
+[15:54:05.000] <nbp>
+lth: the layer coming from the BaseAssembler is inverted.
+
+[15:54:31.000] <nbp>
+lth: the Assembler is supposed to swap it back to (lhs, rhs)
+
+[15:55:14.000] <nbp>
+lth: I am not seeing any wasmBoundsCheck in x64, is that what you are comparing against?
+
+[15:55:25.000] <sewardj>
+nbp: but it is correct for x86(32)
+
+[15:55:49.000] <sewardj>
+nbp: I am in the process of adding wasmBoundsCheck in x64
+
+[15:56:02.000] <sewardj>
+nbp: and I simply cargo-culted the 32-bit one (which seems to be correct)
+
+[15:57:08.000] <sewardj>
+nbp: https://pastebin.mozilla.org/9085402
+
+[15:57:20.000] <nbp>
+sewardj: if there is an OOB, then it would be limited to an OOB on the last + 1.
+
+[15:57:21.000] <sewardj>
+nbp: call now .. talk later maybe?
+
+[15:57:53.000] <nbp>
+in the current implementation, which is an unsafe, but a correct spectre limitation.
+
+[15:58:54.000] <sewardj>
+nbp: when you say "last + 1" .. the last + 1 of what?
+
+[15:59:30.000] <nbp>
+sewardj: the bounds check limit
+
+[16:00:17.000] <sewardj>
+/me no understand
+
+[16:00:19.000] <sewardj>
+later ..
+
+[16:07:21.000] <nbp>
+lth: cmpq does have its arguments named (rhs, lhs) to follow the assembly encoding. I would be ok if you add a cmp64 at the MacroAssembler layer to swap the arguments.
+
+[16:07:38.000] <lth>
+nbp: ok
+
+[16:07:52.000] <lth>
+/me also on the call w/ julian
+
+[16:37:21.000] <sewardj>
+nbp: still around?
+
+[16:45:19.000] <sewardj>
+lth: nbp: ok, adding an analogous cmp64 method fixes it.
+
+[16:45:26.000] <lth>
+sewardj: ok
+
+[16:47:13.000] <nbp>
+sewardj: moco meeting, yes
+
+[16:47:33.000] <sewardj>
+lth: there's still the question of what js::WasmArrayRawBuffer::boundsCheckLimit() should return in the HUGE_MEMORY case, but that's a question for another day :)
+
+[16:58:27.000] <quest>
+Hi! I'm looking for a way to dump assembly code generated by the baseline compiler. This page (https://developer.mozilla.org/en-US/docs/Mozilla/Projects/SpiderMonkey/Hacking_Tips) only explains the procedure to dump ion-generated assembly. The d8 shell's '-D' switch also seems to output only the ion asm. Is this the right place to ask about this?
+
+[17:11:54.000] <sewardj>
+quest: try running with IONFLAGS=codegen and then search for 'wasm'
+
+[17:12:13.000] <lth>
+quest: did you mean the JS baseline compiler or the WebAssembly baseline compiler?
+
+[17:12:57.000] <lth>
+quest: in the former case, you can run with IONFLAGS=codegen and with the command line argument --no-ion
+
+[17:25:32.000] <quest>
+Thanks. Indeed I meant the JS baseline compiler. I've just tried what you said lth and I'm getting no assembly output. Do I have to make sure the code has to be executed a certain amount of times?
+
+[17:30:29.000] <quest>
+nvm, it actually worked
+
+[17:37:30.000] <quest>
+If I understood this correctly, code that is not executed frequently is interpreted, if it gets warmer it gets baseline-compiled and if its hot it gets ion-compiled. If this assumption is correct, is there a way to display which parts of the code were compiled by which entity?
+
+[18:09:21.000] <lth>
+quest: that's pretty much it
+
+[18:11:03.000] <lth>
+quest: there may be some flags that turn on more information, see https://searchfox.org/mozilla-central/source/js/src/jit/JitSpewer.cpp#402
+
+[18:20:02.000] <mgaudet>
+quest: IONFLAGS=scripts,bl-scripts would be the best choices to see -what- is compiled.
+
+[18:21:03.000] <mgaudet>
+and you can try to encourage the compiler to activate sooner with --ion-eager and --baseline-eager (note, ion compilation happens off thread, asynchronously, so for short scripts there's a chance the Ion code won't be done compiling before the script is done. You can disable that with --ion-offthread-compile=off) 
+
+[18:26:30.000] <quest>
+Thanks a lot, I'll look into that
+
+[20:11:24.000] <decoder>
+sewardj: bbouvier : I just hit this while running one of the non-reproducing GC tests in sewardj's fixed valgrind build:
+
+[20:11:29.000] <decoder>
+https://irccloud.mozilla.com/pastebin/ERzWvhJN/
+
+[20:16:13.000] <sewardj>
+decoder: is that on arm64 ?
+
+[20:16:23.000] <decoder>
+yes
+
+[20:20:59.000] <sewardj>
+decoder: mhm, I dunno.  Is helgrind showing any races any more?
+
+[21:37:34.000] <decoder>
+sewardj: no, only that crash
+
+[21:37:39.000] <decoder>
+but that crash only in helgrind
+
+
+2018-05-15
+[01:57:52.000] <sewardj>
+decoder: (confused) the log you posted is from memcheck, not helgrind, afaics.  oder?
+
+[08:14:52.000] <bbouvier>
+decoder, what test case is that?
+
+[08:16:32.000] <decoder>
+bbouvier: an unreduced test on the arm64 box. but i dont think this will reproduce outside of valgrind
+
+[08:16:55.000] <decoder>
+sewardj: right, I somehow dropped the --tool=helgrind, readding now
+
+[08:17:26.000] <sewardj>
+decoder: k, cool
+
+[08:45:22.000] <sewardj>
+lth: am trying to figure out how to do control flow diamonds, in baseline, for inlined mem.copy.
+
+[08:45:59.000] <sewardj>
+lth: the Label stuff is pretty obvious, but for making the conditional branch, there are a lot of alternatives, none of which seem quite right
+
+[08:46:21.000] <sewardj>
+lth: I think I want to do   masm.j(cond, label)
+
+[08:47:07.000] <sewardj>
+no, needs to be a comparison and a jcond?
+
+[08:47:16.000] <sewardj>
+so that it can also work on mips (?)
+
+[08:49:46.000] <sewardj>
+lth: feels like I need something like BaselineCompiler::jumpConditionalWithJoinReg, except I don't need any join reg stuff
+
+[08:54:04.000] <sewardj>
+one of the BC::branchTo family, I guess.
+
+[09:12:20.000] <lth>
+sewardj: looking
+
+[09:13:45.000] <lth>
+sewardj: does zeroLocals provide some hints?
+
+[09:14:17.000] <lth>
+sewardj: normally one ends up using branchPtr (which compares two words and branches on a condition code)
+
+[09:14:36.000] <lth>
+sewardj: there are other variations on that
+
+[09:14:42.000] <bbouvier>
+sewardj, since you're around, what do you think about this reported race?  https://irccloud.mozilla.com/pastebin/gNfFDLn0/
+
+[09:14:48.000] <lth>
+sewardj: though branchTest is not normally what you want...
+
+[09:14:56.000] <bbouvier>
+it seems it's the lock itself, so to me it doesn't make sense that it gets reported...
+
+[09:20:10.000] <sewardj>
+lth: zeroLocals is interesting, yes
+
+[09:20:45.000] <sewardj>
+lth: I will try, thx
+
+[09:21:42.000] <sewardj>
+bbouvier: looking
+
+[09:27:47.000] <sewardj>
+bbouvier: I *think* (cough, cough, etc) that that is a stupid bug in Helgrind
+
+[09:28:26.000] <bbouvier>
+ha hm
+
+[09:28:27.000] <sewardj>
+bbouvier: which has a 1-line (well, 6-char-removal) fix, if you have a V build from source
+
+[09:28:57.000] <sewardj>
+bbouvier: basically helgrind is comparing your about-to-be destroyed mutex with PTHREAD_MUTEX_INITIALIZER
+
+[09:29:32.000] <sewardj>
+bbouvier: except, very stupidly, it's comparing it with a PTHREAD_MUTEX_INITIALIZER bit pattern that was made by some other thread \o/
+
+[09:29:53.000] <bbouvier>
+ha nice!
+
+[09:30:08.000] <bbouvier>
+fwiw, decoder found this race
+
+[09:30:24.000] <bbouvier>
+sewardj, what's the best way to proceed? do i open a bug on valgrind? should decoder build V from source?
+
+[09:30:48.000] <sewardj>
+bbouvier: if this is decoder's arm64 box, he's already running from source
+
+[09:30:56.000] <sewardj>
+decoder: ^
+
+[09:31:54.000] <sewardj>
+bbouvier: let's see if we can persuade decoder to test the proposed fix :-)  If it works then I'll simply land it
+
+[09:38:16.000] <decoder>
+sewardj: it is the same machine and im using your build. so you can simply login make the fix and rebuild if you want
+
+[09:38:21.000] <decoder>
+ill be happy to retest afterwards
+
+[10:01:00.000] <lth>
+bbouvier: wrapping?
+
+[10:01:02.000] <sewardj>
+decoder: ok, fix done.  
+
+[10:02:16.000] <bbouvier>
+lth, yes, when i subtly change the test case, a few assertions don't work anymore
+
+[10:02:20.000] <bbouvier>
+lth, i'm opening a bug
+
+[10:02:25.000] <lth>
+k
+
+[10:12:25.000] <decoder>
+sewardj: thx, rerunning
+
+[10:23:11.000] <decoder>
+sewardj: you recompiled too, right?
+
+[10:23:24.000] <sewardj>
+decoder: yes, and re-made-install
+
+[10:23:34.000] <decoder>
+im running /home/ubuntu/RMME_ValgrindTrunk/valgrind/Inst/bin/valgrind and im still seeing the same race
+
+[10:23:52.000] <decoder>
+that binary looks rebuilt
+
+[10:23:56.000] <sewardj>
+decoder: mrhmhmh
+
+[10:24:06.000] <sewardj>
+/me looks again at bbouvier's pastebin
+
+[10:26:08.000] <sewardj>
+decoder: ah.  I see the problem.  It is: operator incompetence at this end.
+
+[10:26:36.000] <decoder>
+;D
+
+[10:26:40.000] <sewardj>
+decoder:  /me will have to think of a better fix.  Sorry to waste your time.
+
+[10:27:38.000] <sewardj>
+where "better" in this case is interpreted as "a correct" :-)
+
+[10:31:33.000] <sewardj>
+bbouvier: actually .. we have thread 4 unlocking the mutex, and then thread 1 destroying it, without any to-helgrind-visible synchronisation in between (otherwise it wouldn't have complained)
+
+[10:32:19.000] <sewardj>
+bbouvier: how does thread 1 know that the mutex isn't held by thread 4 at the point where it tries to destroy it?
+
+[12:11:34.000] <bbouvier>
+sewardj, definitely something fishy in here, thanks for looking again; i'll think about it more today
+
+[12:14:25.000] <sewardj>
+bbouvier: btw thanks for the wasmEvalText hint.  I wasn't aware (or hadn't taken on board, at least) that it would also check the validation stuff.
+
+[12:26:52.000] <bbouvier>
+sewardj, you're welcome, hope my comment didn't sound jerky, that wasn't the intent
+
+[12:27:22.000] <bbouvier>
+also, i myself rediscovered that it was validating the code (i had the idea to implement the same trick again, lol)
+
+[12:30:36.000] <sewardj>
+bbouvier: is fine!  new knowledge is always good.
+
+[12:42:39.000] <bbouvier>
+sewardj, okay, what you see should not happen, i think, because of this: https://searchfox.org/mozilla-central/source/js/src/wasm/WasmGenerator.cpp#107
+
+[12:42:50.000] <bbouvier>
+all the helper threads must have been waited on, even if one of them provoked an error
+
+[12:43:12.000] <bbouvier>
+sewardj, can i have a look at the test case? it seems really weird that this can even happen
+
+[12:45:32.000] <sewardj>
+bbouvier: I don't have a test case; maybe decoder does?
+
+[12:45:55.000] <decoder>
+bbouvier: the testcase is fully unreduced
+
+[12:46:23.000] <sewardj>
+bbouvier: it might be a helgrind false positive, if taskState uses synchronisation other than posix pthread_* primitives
+
+[12:58:57.000] <sewardj>
+bbouvier: yeah, I'm not sure what's going on there.  The code looks plausible.  I suggest to ignore it for now.
+
+[13:00:25.000] <sewardj>
+lth: approximately how long did SoftIron take to deliver your machine?  I think I should order one.
+
+[13:00:44.000] <lth>
+sewardj: i think it was sent pretty promptly, let me check
+
+[13:01:39.000] <lth>
+sewardj: i think they sent it in about a week
+
+[13:01:50.000] <sewardj>
+lth: great.  thx!
+
+[13:01:59.000] <lth>
+sewardj: then ups randomly seemed to hold onto it for a long time, failed to deliver it, etc etc
+
+[13:02:06.000] <lth>
+so it took a while before i actually had it
+
+[13:02:16.000] <lth>
+(i don't know how ups is elsewhere but here they are a mess)
+
+[13:02:43.000] <sewardj>
+maybe some problem with import taxes?  Or was there none of that?
+
+[13:03:14.000] <lth>
+no, they just bungled the delivery, "could not find the address"
+
+[13:03:25.000] <lth>
+this happens far too frequently for it to be anything but sheer incompetence
+
+[13:03:42.000] <lth>
+apparently they had expected a storefront and flipped out when they found a residential area
+
+[13:03:54.000] <lth>
+/me is seriously not impressed
+
+[13:04:32.000] <sewardj>
+ah, their navigation database is out of date!
+
+[13:04:39.000] <lth>
+heh
+
+[13:18:39.000] <sewardj>
+lth: for inlined .fill/.copy, do you think it's OK to limit the inline cases to lengths which are 0 % the machine word size?
+
+[13:19:17.000] <lth>
+hm
+
+[13:19:24.000] <sewardj>
+Currently doing it in 32 bit steps for all targets, but that seems a bit lame on x64
+
+[13:19:52.000] <sewardj>
+yeah, i dunno how they will get used, really
+
+[13:20:08.000] <lth>
+that's the thing
+
+[13:20:29.000] <lth>
+looking at how we use it, we use it for all sorts of unaligned-move situations, for one thing
+
+[13:21:15.000] <lth>
+but let's suppose that for the first cut it's ok to only handle units of 32 bits
+
+[13:22:41.000] <sewardj>
+Ok.
+
+[13:23:19.000] <sewardj>
+lth: right now I have copy/fill implemented with unrolled code.  Were you imagining an in-line loop, for larger sizes?
+
+[13:23:27.000] <sewardj>
+a la zeroLocals, I mean?
+
+[13:23:36.000] <lth>
+no, let's keep it simple
+
+[13:23:41.000] <lth>
+(for now anyhow)
+
+[13:24:33.000] <sewardj>
+ok good
+
+[13:42:46.000] <bbouvier>
+lth, r? https://colle.delire.party/?cc19a2af04acb018#mgwv4WbEfekRIF+/kaM+XWNsBE/Ngx9NtGQSE746stY=
+
+[13:42:53.000] <bbouvier>
+it's a trivial test case we discussed during the paris work week
+
+[13:43:01.000] <bbouvier>
+to test that grow-memory still works with wasm-gc on (it does)
+
+[13:43:54.000] <bbouvier>
+i'd like to sneak in this test in the same bug, but happy to open another bug if you think it's better
+
+[13:44:46.000] <lth>
+bbouvier: looking
+
+[13:45:44.000] <lth>
+bbouvier: looks fine
+
+[13:47:37.000] <bbouvier>
+lth, thanks
+
+[16:50:30.000] <bbouvier>
+lth, do we also want a bug for the WebAssembly.Global.type() static function?
+
+[16:51:00.000] <lth>
+bbouvier: ok, so that's a good question, is that in the spec now?
+
+[16:51:35.000] <bbouvier>
+it was mentioned in the mutable-global issue that talked about renaming value to valueType
+
+[16:51:56.000] <lth>
+hm yes, i know andreas has been working on a spec for type descriptors, but that's technically separate
+
+[16:52:25.000] <lth>
+bbouvier: i think https://github.com/WebAssembly/js-types
+
+[16:53:39.000] <bbouvier>
+lth, thanks, i didn't see this
+
+[16:54:04.000] <bbouvier>
+what was the rationale to have one repository per proposal? it seems to make it much harder to follow what was added where
+
+[16:54:17.000] <bbouvier>
+oh maybe so that each proposal gets its rendered github pages
+
+[16:55:20.000] <lth>
+bbouvier: it's sort of broken either way, but one-per-proposal means you always have a clean master proposal that you can ship at any time, really like our train model
+
+[16:55:59.000] <lth>
+/me manages to get newstruct to work in wasm, *with* initialization of fields
+
+
+2018-05-16
+[08:46:24.000] <jandem>
+bbouvier: for what it's worth, you can check the "make attachment and comment private" checkbox when you upload an attachment :)
+
+[08:47:02.000] <bbouvier>
+jandem, oh that's probably better, will do this, thanks!
+
+[08:51:30.000] <jandem>
+np
+
+[09:41:46.000] <sewardj>
+bbouvier: thanks (re testcase)
+
+[13:41:33.000] <sewardj>
+jonco: sorry to bother you.  Didn't you yesterday, file a bug ("spinoff bug") about a race between  isMarkedAny and bitwiseOrRangeInto ? 
+
+[13:42:34.000] <sewardj>
+jonco: I'm sure I remember that.  But I can't find it now.
+
+[13:43:09.000] <jonco>
+sewardj: yes, bug 1461619
+
+[13:43:11.000] <firebot>
+Bug https://bugzil.la/1461619 is not accessible
+
+[13:46:12.000] <sewardj>
+jonco: thx
+
+[14:53:31.000] <bbouvier>
+lth|pto, ping?
+
+[14:53:33.000] <bbouvier>
+aouch, too late
+
+[16:10:14.000] <bbouvier>
+jonco, around?
+
+[16:10:53.000] <bbouvier>
+jonco, i'm trying to make a reliable test case in a case where we'd need an incremental barrier, but can't manage to do it. Do you have any pointers?
+
+[16:14:55.000] <jonco>
+bbouvier: in a meeting right now...
+
+[16:15:25.000] <bbouvier>
+oops sorry
+
+[16:15:39.000] <jonco>
+np will talk in a bit
+
+[16:22:12.000] <jonco>
+bbouvier: the classic case is where you take a pointer from part of the object graph that has not been marked and move it to part of the graph that has already been marked; the incremental barrier ensures that the referent of the pointer gets marked and hence doesn't get collected
+
+[16:22:16.000] <jonco>
+bbouvier: does that help?
+
+[16:24:07.000] <bbouvier>
+jonco, i get the theoretical part, but i wonder if there's a way to trigger only an incremental gc slice, know which objects have been marked and which have not, so as to deterministically trigger the erroneous collection?
+
+[16:25:31.000] <jonco>
+gcslice(n) will trigger an incremental slice that does 'n' units of work
+
+[16:26:04.000] <jonco>
+we don't mark roots incrementally so you can assume that roots have been marked any time you're in an incremental GC
+
+[16:28:27.000] <bbouvier>
+oh right, probably my attempts only involved roots :(
+
+[16:28:42.000] <bbouvier>
+global variables in a script are all roots, right?
+
+[16:30:25.000] <jonco>
+I don't think globals are, but lexical variables will be
+
+[16:31:16.000] <jonco>
+if you're not triggering GC with gcslice(1) you probably end up with most things being marked already though
+
+[16:32:33.000] <bbouvier>
+i made a few tests where i observe the 0x4b pattern, but this seems to be about tenured things being swept over. Are these symptoms of the lack of post barriers?
+
+[16:33:34.000] <bbouvier>
+(i made a very small domain-specific JS fuzzer to trigger issues, works like a charm)
+
+[16:34:27.000] <jonco>
+post barriers are for generational GC and you'd generally see 2b poison if you are missing one
+
+[16:34:47.000] <jonco>
+4b could indicate lack of a pre barrier yes
+
+[16:34:55.000] <bbouvier>
+oh nice!
+
+[16:35:00.000] <bbouvier>
+thanks
+
+[16:35:03.000] <jonco>
+np
+
+[16:35:14.000] <jonco>
+your fuzzing sounds interesting, does it find problems then?
+
+[16:36:03.000] <bbouvier>
+yes, for my WIP patch which is known to be crashy, it found a few test cases blowing up assertions (like is valid gc pointer cell), or even segfaults showing misc poison patterns
+
+[16:36:17.000] <jonco>
+nice!
+
+[16:36:20.000] <bbouvier>
+0x4b, 0x2f in particular
+
+[16:37:01.000] <jonco>
+I tried writing a GC specific fuzzer a while a ago but didn't get very far with it
+
+[16:38:20.000] <bbouvier>
+i guess it helps to be looking for very specific issues
+
+[16:39:00.000] <bbouvier>
+like, the only generated actions are "set a field of an object", "get that field", the same in wasm, "do a gcslice"
+
+[16:39:27.000] <bbouvier>
+jonco, so if i want to know if i need the barrier, then i check the needsIncrementalBarrier field of the current zone of the current compartment of the current context right?
+
+[16:39:44.000] <jonco>
+yes
+
+[16:40:31.000] <jonco>
+(or get the zone from the thing you're writing to)
+
+
+2018-05-17
+[08:59:01.000] <quest>
+Hi! I'm looking for a way to make SpiderMonkey display generated bytecode/assembly, when it's embedded into Firefox. Can somebody point me to the right direction?
+
+[10:20:28.000] <sewardj>
+bbouvier: re 1461732, I don't know what's going on there.  
+
+[10:23:04.000] <bbouvier>
+sewardj, hmm, we were hoping there was something to do in hellgrind, like a happens-before relation not being properly detected..
+
+[10:23:40.000] <sewardj>
+bbouvier: well, sure (in which case we could add manual annotations to our code to tell it about those h-b relations).
+
+[10:24:07.000] <sewardj>
+bbouvier: but AFAICS, there is no atomic reference counting happening here (right?) -- because that is a know cause of trouble for helgrind
+
+[10:24:23.000] <sewardj>
+s/know/known
+
+[10:25:30.000] <bbouvier>
+sewardj, that's my understanding too that it's using a pthread mutex, not arc
+
+[10:28:50.000] <sewardj>
+bbouvier: how important is this to resolve?  I can go digging around if you like, but for me to understand how this mechanism works and how it will interact with helgrind, would take me some time.
+
+[10:29:27.000] <bbouvier>
+sewardj, if we all agree that it's just hellgrind misbehaving, then we can consider it benign, and just let it rest for a while
+
+[10:30:02.000] <bbouvier>
+sewardj, the only thing is it might hide other interesting hellgrind fuzz bugs, if our fuzzing people, because probably every wasm compilation will trigger it
+
+
+2018-05-19
+[11:45:24.000] <quest>
+The assembly generated by IONFLAGS=codgen in spidermonkey sometimes contains Labels which seem to not be defined anywhere. For example, the dump includes this instruction "[Codegen] call       .Lfrom259", but grepping for "Lfrom259" does not find any other exact matches. The only thing it finds is "Lfrom259" with additional trailing digits, for example "[Codegen] .set .Lfrom2590, .Llabel2591". How would I go about finding out what 
+
+[11:45:24.000] <quest>
+".Lfrom259" points to in this case? 
+
+
+2018-05-21
+[15:52:01.000] <nbp>
+bbouvier: Is Bug 1461616 just a question, and we can close it as Work-for-me, or there is anything else to do associated with this bug?
+
+[15:52:03.000] <firebot>
+https://bugzil.la/1461616 — NEW, nobody⊙mo — wasm: anyref, Debugger and wrapping
+
+[15:53:27.000] <bbouvier>
+nbp, let's keep it open, i can reuse it for adding a test case, i think
+
+[15:53:46.000] <nbp>
+bbouvier: P3 then?
+
+[15:53:53.000] <bbouvier>
+nbp, yes
+
+[17:23:02.000] <nbp>
+Hum, they forget types on hot loops? https://twitter.com/v8js/status/998575390498045953
+
+[17:39:20.000] <nbp>
+/me bisect a fuzz bug … damn … I should compile an old compiler for that.
+
+
+2018-05-22
+[15:17:05.000] <bbouvier>
+jonco, ping
+
+[15:19:38.000] <bbouvier>
+jonco, (asking question to reduce ping overhead) i've got a wasm module that can store refs to JSObjects, so my understanding is that if i assign nursery objects to the wasm module (which is heap allocated), then i need a postbarrier to tell that the wasm module may contain refs to nursery js objects. What mechanism should i use to do this?
+
+[15:22:02.000] <bbouvier>
+so reformulating: how do i tell the store buffer that a wasm module may contain references to nursery objects
+
+[15:22:11.000] <jonco>
+bbouvier: hey
+
+[15:22:17.000] <bbouvier>
+jonco, hello sir!
+
+[15:22:49.000] <jonco>
+hello :)
+
+[15:22:55.000] <jonco>
+you are correct, you need a postbarrier
+
+[15:23:48.000] <jonco>
+is this a normal C++ field? if so you could use HeapPtrObject
+
+[15:25:31.000] <bbouvier>
+even if it's set from jit code?
+
+[15:25:38.000] <bbouvier>
+i understand HeapPtrObject is useful in C++
+
+[15:27:11.000] <bbouvier>
+jonco ^ ?
+
+[15:27:45.000] <jonco>
+so in the jit there are CodeGenerator::visitPostWriteBarrier* methods
+
+[15:27:58.000] <jonco>
+that emit calls into the VM to handle this I think
+
+[15:28:10.000] <jonco>
+maybe something like that is possible>
+
+[15:28:11.000] <jonco>
+?
+
+[15:29:27.000] <jonco>
+oh hmm, that ends up calling StoreBuffer::putWholeCell, I'm not sure whether that would be appropriate here
+
+[15:29:37.000] <bbouvier>
+jonco, yes, so i found this, but the wasm module isn't a cell, as far as i can tell
+
+[15:29:43.000] <bbouvier>
+since it's heap allocated
+
+[15:29:43.000] <jonco>
+ok
+
+[15:30:21.000] <jonco>
+so you want to end up calling StoreBuffer::putCell
+
+[15:30:41.000] <jonco>
+but you need to make sure that the location you provide doesn't move/get destroyed before the next minor GC
+
+[15:31:03.000] <jonco>
+if that can happen you would need to call unputCell to remove the location from the storebuffer
+
+[15:32:27.000] <bbouvier>
+so the location i need to provide is the field's owner, not the field value, right?
+
+[15:32:36.000] <jonco>
+right
+
+[15:32:50.000] <jonco>
+err, the location of the field itself
+
+[15:32:58.000] <jonco>
+if that's what you mean
+
+[15:33:17.000] <bbouvier>
+and since the GC is incremental, the mutator can run and delete my wasm module after i've put the cell, probably
+
+[15:34:02.000] <jonco>
+it can't do that without doing a minor collection first, so that's not a problem
+
+[15:35:23.000] <bbouvier>
+jonco, okay cool, that definitely helps, thanks! i might ask a few other questions later if you don't mind, since i'm still fairly new to these barrier things
+
+[15:35:34.000] <jonco>
+np, good luck
+
+[15:35:48.000] <jonco>
+btw, is there JSObject that represents the module?
+
+[15:36:47.000] <jonco>
+it might be easier to call putWholeCell with that if it would end up tracing these pointers
+
+[15:37:59.000] <bbouvier>
+there is not necessarily an object for the module: one has to create the WebAssembly.Module first (so there's an object), but it might be dead while an WebAssembly.Instance object uses it
+
+[15:38:35.000] <bbouvier>
+so maybe the WebAssembly.Instance JSObject could be passed to the putWholeCell call?
+
+[15:39:10.000] <jonco>
+I don't really understand the difference between instances and modules
+
+[15:39:24.000] <jonco>
+but if it ends up tracing this, then that should work
+
+[15:39:35.000] <jonco>
+I don't know if that would end up being very large or slow to trace
+
+[15:40:10.000] <bbouvier>
+that sounds nice and easy to start with
+
+[15:40:24.000] <jonco>
+ok cool
+
+[15:40:29.000] <bbouvier>
+and probably i can get better information and just trace the actual location i need, with a bit of more work
+
+[16:36:23.000] <bbouvier>
+jonco, ping again; what does it mean if the storeBuffer() attached to an object is nullptr?
+
+[16:36:53.000] <bbouvier>
+it seems my postbarrier did nothing when i tried to use the storeBuffer() attached to the object's that being written to, b/o a null storeBuffer
+
+[16:37:04.000] <bbouvier>
+but then using the cx runtime gc storeBuffer() did something and my test now pass
+
+[16:37:07.000] <jonco>
+it means that object is not in the nursery
+
+[16:38:15.000] <bbouvier>
+so i need to read the store buffer from the value that's being written
+
+[16:38:24.000] <jonco>
+yes
+
+[16:38:40.000] <jonco>
+or, check whether it's in the nursery and use the cx's one
+
+
+2018-05-23
+[07:14:19.000] <mano7onam>
+Hello, guys :) Can I ask you about the tests on visits? How to make test on convertsion double to int. I only can to make test on truncate with double_val = double_val | 0 for example, but how to do conversion?
+
+[07:15:05.000] <mano7onam>
+It's about visitToInt32
+
+[07:15:14.000] <mano7onam>
+Case MIRType::Value
+
+[07:22:33.000] <mano7onam>
+May be there is some testcases on sfecific cases in visits?
+
+[07:23:34.000] <mano7onam>
+These tests would be very helpful, without them it's very inconvenient to debug, each time you have to come up with designs
+
+[12:49:46.000] <nbp>
+tcampbell: Bug 1463240 => Resolved Invalid?
+
+[12:49:47.000] <firebot>
+Bug https://bugzil.la/1463240 is not accessible
+
+[13:16:32.000] <bbouvier>
+lth, ping -- i think i'm going to have the wasm global work depend on mutable globals landing first. Does this seem ok for you?
+
+[13:17:05.000] <bbouvier>
+lth, if so, do you need a hand to finish the mutable globals work? i've seen that some bugs have been fixed by jseward already, which is nice
+
+[13:17:27.000] <bbouvier>
+sewardj ^ (in case you're working on those bugs)
+
+[13:28:03.000] <tcampbell>
+nbp: probably. Thanks for taking a look. I will read over later today
+
+[13:32:02.000] <sewardj>
+bbouvier: just about to leave, but summary: I just landed 1459059.  I will land 1461727 next.  I have a working fix for 1452588, but need to tidy it up.
+
+[13:32:31.000] <sewardj>
+bbouvier: also 1457043 is I think fixed by 1459059.  
+
+[13:32:56.000] <sewardj>
+bbouvier: so of the 5 bugs I'm aware of, the only one I didn't deal with yet is 1448277
+
+[13:33:18.000] <sewardj>
+bbouvier: lth will know more for sure
+
+[13:33:34.000] <bbouvier>
+sewardj, cool, i think the last one you mentioned is an opt, so it can wait (?)
+
+[13:33:45.000] <sewardj>
+bbouvier: yes.  
+
+[13:37:08.000] <sewardj>
+bbouvier: but, depending on direction from lth/others, I am happy to look at 1448277 once I've got the other stuff tidied up + landed.
+
+[13:38:31.000] <bbouvier>
+sewardj, definitely happy with this plan. I was merely suggesting that we could probably remove all the ifdefs / nightly conditional enabling sooner than that.
+
+[13:40:45.000] <sewardj>
+bbouvier: yes.  dealing with the test conditionalisation and maybe removing some ifdefs, is (I assume) part of the tidying up.
+
+[15:04:15.000] <lth>
+bbouvier: yes, julian is making good progress including on a bug he found today, so with luck mutable globals land this week or early next week
+
+[15:43:37.000] <bbouvier>
+lth, okay, i'll make my tests conditional on the existence of WebAssembly.Global then in the meanwhile, i may have patches ready for review today or so
+
+[15:44:02.000] <lth>
+ok
+
+[17:45:58.000] <bbouvier>
+jandem, ping -- am i understanding correctly that the prebarrier jit trampoline doesn't assume anything about saved registers? (i.e. they're all preserved by the trampoline code)
+
+[17:47:11.000] <jandem>
+bbouvier: correct
+
+[17:47:32.000] <bbouvier>
+jandem, and the postbarrier has to pass through a C++ call in all the cases, right?
+
+[17:47:56.000] <jandem>
+bbouvier: only if there's a tenured -> nursery edge
+
+[17:48:03.000] <bbouvier>
+jandem, right, thanks
+
+[17:48:06.000] <jandem>
+and there's an optimization for globals
+
+[17:48:17.000] <jandem>
+(where we set a bool on the realm)
+
+[17:48:31.000] <bbouvier>
+right, i saw this
+
+[17:49:18.000] <bbouvier>
+(prebarriers and postbarriers now working in the wasm baseline compiler \o/)
+
+[17:49:30.000] <jandem>
+that makes me wonder if we should make post barriers work more like pre-barriers
+
+[17:49:33.000] <jandem>
+bbouvier: nice!
+
+[17:50:00.000] <bbouvier>
+with test cases crashing if we don't have the barriers, thanks to different gczeal modes 
+
+
+2018-05-24
+[08:06:30.000] <lth>
+bbouvier: so far that patch looks good, just some nits (actually mostly wording in comments & similar)
+
+[08:06:38.000] <lth>
+bbouvier: i'm really concerned about how expensive these barriers are
+
+[08:06:46.000] <lth>
+bbouvier: not your fault, of course
+
+[08:07:04.000] <lth>
+bbouvier: but even though our barriers may be affordable for JS they may be too expensive for wasm
+
+[08:07:54.000] <lth>
+bbouvier: in ion, i expect we have some optimizations that can remove redundant null checks, for example?
+
+[08:25:37.000] <bbouvier>
+lth, hi there
+
+[08:25:46.000] <bbouvier>
+lth, probably some analysis for ion, yes
+
+[08:26:42.000] <bbouvier>
+lth, yeah, i'm wondering about their cost too. There can be many barriers happening, and each of them being a call is not nice
+
+[08:27:33.000] <lth>
+bbouvier: after writing the above i looked at the code some more and i think some minor reorg can improve things  a bit
+
+[08:28:12.000] <lth>
+bbouvier: there are various classical solutions to reducing barrier traffic, most involving flow analysis and reasoning about the gc being triggered and so on
+
+[08:29:29.000] <lth>
+bbouvier: for example, we can probably cache the is-there-an-incremental-gc-ongoing flag in a CSE-friendly way if we can find a way to kill it reliably
+
+[08:29:48.000] <lth>
+anyway, thought for another day
+
+[08:30:47.000] <lth>
+/me muses that since the remembered set remembers objects, if we know an object has been remembered already we don't need to emit a post barrier
+
+[08:30:48.000] <bbouvier>
+lth, yeah, it's too bad we can't just use patching for this...
+
+[08:31:20.000] <bbouvier>
+lth, right, there's such an optim for postbarriers on globals in the JIT
+
+[08:32:28.000] <bbouvier>
+lth, (btw, i realized i don't have to make anyref in globals conditional to WebAssembly.Global there by default, since both are Nightly only 🙈)
+
+[08:36:10.000] <bbouvier>
+lth, what do you think about the profiling issue? do we care?
+
+[08:37:16.000] <lth>
+hm
+
+[08:37:28.000] <lth>
+i'm inclined to say, don't worry about that now
+
+[08:37:35.000] <lth>
+but we need to start tracking this technical debt :)
+
+[08:37:49.000] <lth>
+bbouvier: ^
+
+[08:42:13.000] <bbouvier>
+ok
+
+[14:12:30.000] <lth>
+bbouvier: i did misread that code, sorry about that (nursery test)
+
+[14:17:46.000] <bbouvier>
+no worries, i tried the other way around as well
+
+[14:18:18.000] <bbouvier>
+sewardj, ping, thanks for opening bug 1464075! are you taking it? otherwise i'm happy to take it and include it with the anyref global work that touches around the same code
+
+[14:18:20.000] <firebot>
+https://bugzil.la/1464075 — NEW, nobody⊙mo — Missing type guard on WebAssembly.Global
+
+[14:18:55.000] <lth>
+i'm happiest if julian takes care of it since once it's done we can ship globals...
+
+[14:19:10.000] <lth>
+bbouvier: i did see that your code had a guard here though
+
+[14:20:11.000] <bbouvier>
+lth, i actually misinterpreted your comment and missed the "actual value is Global object" bit, which is a different bug from what i observed
+
+[14:20:17.000] <bbouvier>
+so i added moar tests \o/
+
+[14:20:32.000] <bbouvier>
+alright, i'll let sewardj handle 1464075 then :)
+
+[14:20:50.000] <sewardj>
+bbouvier: I'll put a patch for review within the hour.  
+
+[14:21:21.000] <sewardj>
+bbouvier: I will also put up an import of tests patch
+
+[14:21:27.000] <sewardj>
+('588)
+
+[14:29:52.000] <bbouvier>
+cool
+
+[14:35:55.000] <bbouvier>
+lth, re: general optimizations for the baseline compiler, i've thought about one way to avoid sync, when a specific register that's being used is requested; if another register is available, there could be just a register swap at the time the requested register is needed, and a swap back later
+
+[14:36:33.000] <bbouvier>
+that would avoid a general sync() in this case, which might be nice when specific registers are first in the list of available registers (thinking of registers for remainder, division, etc. as well as PreBarrierReg which triggered the idea)
+
+[14:38:00.000] <lth>
+bbouvier: yes, that's possible, i think there are some notes on that somewhere
+
+[14:38:30.000] <lth>
+bbouvier: in general there's an open bug on sync avoidance optimizations
+
+[14:38:40.000] <bbouvier>
+lth, yes, i might as well re-read this
+
+[14:39:42.000] <sewardj>
+bbouvier: lth: patch for 1464075 is up.  Who wants to review?
+
+[14:39:55.000] <lth>
+bbouvier: though basically at this point most optimizations are blocking on the static register assignment work... :/
+
+[14:39:59.000] <lth>
+sewardj: i can take it
+
+[14:40:25.000] <lth>
+/me runs into gcc mis-compiling bitfield operations
+
+[14:40:34.000] <lth>
+foo!
+
+[14:41:09.000] <bbouvier>
+lth, hah, so maybe i shouldn't refactor PostBarrierArg to use a bitfield...
+
+[14:41:38.000] <bbouvier>
+lth, i was just about to ask how do i know which bit field is placed at the low end
+
+[14:41:38.000] <sewardj>
+lth: done
+
+[14:41:58.000] <lth>
+bbouvier: yes, this is very weird, it computes the right value and then clobbers it
+
+[14:43:42.000] <bbouvier>
+lth, only in opt builds, or debug builds too?
+
+[14:43:59.000] <bbouvier>
+there's been many bugs when a lower-than-byte field was returned from a function that gets inlined, iirc
+
+[14:45:46.000] <lth>
+bbouvier: this is in a debug build
+
+[14:45:51.000] <lth>
+not sure what's up
+
+[14:49:19.000] <sewardj>
+lth: any inline assembly involved?
+
+[14:49:29.000] <lth>
+sewardj: no, this is vanilla code
+
+[14:49:42.000] <lth>
+sewardj: it could be my bug, it is just ... weird
+
+[14:51:27.000] <sewardj>
+lth: it seems to me that if gcc routinely screwed up inlining and bitfields, basically nothing would work
+
+[14:51:39.000] <sewardj>
+lth: you 110% sure there's no UB hiding in there?
+
+[15:04:56.000] <sewardj>
+lth: bbouvier: I'll write now a commit message (description) for 1452588, but I'll request feedback only at first, since it's a bit big and not totally straightforward, and you might want it redone/refactored.  How does that sound?
+
+[15:05:08.000] <sewardj>
+(the test-import bug, I mean)
+
+[15:05:21.000] <lth>
+sewardj: sure
+
+[15:05:53.000] <bbouvier>
+sounds good to me
+
+[15:16:13.000] <lth>
+sewardj: what happens is that a function constructs a class instance which it then returns
+
+[15:16:20.000] <lth>
+sewardj: the caller has passed a pointer for this to be returned in
+
+[15:16:32.000] <lth>
+sewardj: but the callee appears to try to return it in a register
+
+[15:21:39.000] <sewardj>
+lth: well, that does indeed sound very weird
+
+[15:23:48.000] <sewardj>
+/me no idea
+
+[15:36:54.000] <lth>
+and for my next challenge: getting the build system to use clang
+
+[15:36:59.000] <lth>
+it *really* wants to use gcc
+
+[15:37:29.000] <sewardj>
+lth: I compiled with clang the other day, no problem.  For the JS shell, right?
+
+[15:37:39.000] <lth>
+yup
+
+[15:37:40.000] <bbouvier>
+export CC=clang CXX=clang++
+
+[15:37:46.000] <lth>
+nah
+
+[15:37:54.000] <lth>
+well, let me try for the nth time
+
+[15:37:59.000] <sewardj>
+bbouvier: that worked for me
+
+[15:38:00.000] <bbouvier>
+re-run configure with these env variables, maybe clobber build before
+
+[15:38:02.000] <sewardj>
+lth: what fails?
+
+[15:38:24.000] <bbouvier>
+there's hidden state in all these configure directories
+
+[15:38:51.000] <lth>
+yes
+
+[15:38:55.000] <lth>
+it's maddening
+
+[15:39:25.000] <sewardj>
+goddam mutable state :-)
+
+[15:39:27.000] <lth>
+wait, do i set those when i configure or when i compile
+
+[15:39:35.000] <lth>
+it used to be, when i configure
+
+[15:39:41.000] <sewardj>
+yes, configure
+
+[15:40:31.000] <sewardj>
+lth: bbouvier: I put the test-import patch up for comment; which of you would like to look at it?
+
+[15:40:48.000] <lth>
+"compiler is incompatible with sanitize option", oy
+
+[15:40:49.000] <sewardj>
+It seems big but mostly it's just imported new stuff
+
+[15:44:45.000] <bbouvier>
+sewardj, looks good. Regarding the Global object, I personally think it's fine to keep jsapi.js where it is, since it seems the Global thing could land around the same time?
+
+[15:45:17.000] <bbouvier>
+we can make this happen, and have the mutable global feature and the spec tests land together,
+
+[15:46:31.000] <sewardj>
+bbouvier: well, ok, it just seems .. untidy, somehow
+
+[15:47:18.000] <sewardj>
+bbouvier: would you object if the imported jsapi.js was put into the proposal_mutable_global subdir?
+
+[15:47:42.000] <sewardj>
+bbouvier: so that, when we finally come to enable it, we can just move all of those tests up to the parent directory?
+
+[15:48:57.000] <bbouvier>
+sewardj, well, i had the impression that most mop up work had been done, and so everything could enabled together soon, but maybe i'm missing some other not yet implemented bits?
+
+[15:49:31.000] <bbouvier>
+(i don't object per se, but it looks like potential churn-in-a-short-time-range to me)
+
+[15:49:34.000] <sewardj>
+bbouvier: well, I don't know enough to say.
+
+[15:50:08.000] <sewardj>
+bbouvier: I don't mind either way, really; I will take whatever direction you prefer
+
+[15:50:35.000] <jorendorff>
+lth: is ehoogeveen still going to look at https://bugzilla.mozilla.org/show_bug.cgi?id=1441473 ?
+
+[15:50:37.000] <firebot>
+Bug 1441473 — NEW, nobody⊙mo — ARM64 mmap loop is slow and will defeat ASLR
+
+[15:50:49.000] <lth>
+jorendorff: i sure hope so
+
+[15:51:02.000] <jorendorff>
+lth: well
+
+[15:51:07.000] <lth>
+jorendorff: if not it puts the arm64/crow thing at risk
+
+[15:51:37.000] <lth>
+/me fixes an embarrassing bug
+
+[15:52:23.000] <jorendorff>
+lth: do you know what version crow is supposed to be based on? 62?
+
+[15:54:55.000] <lth>
+jorendorff: it looks like it's just feeding from nightly, so given the release schedule it may be 62 for 0.1 and 63 for 0.2 but cpeterson would know
+
+[15:55:43.000] <jorendorff>
+cpeterson: I'm trying to decide whether to request tracking for bug 1441473 for firefox62
+
+[15:55:56.000] <lth>
+/me does not spy cpeterson in this channel
+
+[15:56:03.000] <jorendorff>
+thanks
+
+[16:34:25.000] <lth>
+sewardj: bbouvier: operator error; bitfields do work
+
+[16:34:31.000] <lth>
+/me is likely on PTO tomorrow
+
+[16:35:37.000] <bbouvier>
+aouch, i had big hopes for being able to land the anyref in globals work before going to PTO myself :/
+
+[16:36:06.000] <lth>
+bbouvier: when are you out?
+
+[16:36:39.000] <bbouvier>
+lth, saturday. But no worries, the patch can wait a bit, especially since there's now this RootedVal issue...
+
+[16:36:51.000] <lth>
+right, i think fixing Val will take a little effort
+
+[16:37:10.000] <lth>
+bbouvier: but if you do have something tomorrow, send it along; i'll probably check my mail at some point
+
+[16:37:41.000] <lth>
+bbouvier: and for how long are you out?
+
+[16:37:58.000] <bbouvier>
+lth, until the work week
+
+[16:38:02.000] <lth>
+oy
+
+[16:38:21.000] <lth>
+bbouvier: then i hope you have a good vacation :)
+
+[16:38:40.000] <bbouvier>
+lth, thanks :)
+
+[16:40:10.000] <lth>
+bbouvier: if you don't finish the globals work, perhaps upload work-in-progress if you have it, there's always the chance that i can complete it while you're out, and i need the barrier code anyway...
+
+[16:41:51.000] <bbouvier>
+lth, thanks, it was part of my worry that you wouldn't get the barrier code
+
+[17:20:08.000] <bbouvier>
+lth, bad news is, this is a real bug you pointed out there; good news is, i've got a reproducible test case now \o/
+
+
+2018-05-25
+[16:33:13.000] <decoder>
+sstangl: ping re bug 1446819
+
+[16:33:15.000] <firebot>
+https://bugzil.la/1446819 — NEW, nobody⊙mo — Crash [@ mozalloc_abort] with UNIMPLEMENTED abort message and Debugger
+
+
+2018-05-28
+[08:24:20.000] <lth>
+sewardj: interesting question
+
+[08:25:34.000] <lth>
+sewardj: i know benjamin is going to be doing something to Val shortly to accomodate gc pointers so this may all change
+
+[08:25:47.000] <sewardj>
+lth: ok yes
+
+[08:26:04.000] <sewardj>
+lth: but nevertheless, no processor can do 20 or 24 byte primitive loads/stores
+
+[08:26:10.000] <lth>
+sewardj: i'm surprised that this is the definition, frankly
+
+[08:26:35.000] <sewardj>
+lth: Well, defining it as sizeof(Val::u) seems to me reasonable
+
+[08:26:41.000] <lth>
+sewardj: precisely
+
+[08:27:48.000] <lth>
+sewardj: there's the theoretical possibility that we're moving a Val with memcpy somewhere and on a platform where Val would suddenly be compatible with some kind of fancy load/store (32 bytes?) it might matter...
+
+[08:27:53.000] <lth>
+seems far-fetched in the best case
+
+[08:28:40.000] <sewardj>
+lth: well, so hard-wire it to 32 then.  That matches x86 ymm load/stores
+
+[08:28:55.000] <sewardj>
+and I am not aware of any arch that does larger transactions
+
+[08:29:08.000] <lth>
+sewardj: yes, i might file a bug, ask the usual suspects for opinions
+
+[08:29:12.000] <lth>
+sewardj: btw did you see https://github.com/WebAssembly/spec/issues/607#issuecomment-391691905
+
+[08:29:23.000] <sewardj>
+lth: shall I file a bug?  The inconsistency bothers me ..
+
+[08:29:39.000] <lth>
+sewardj: see my pre-cog reply
+
+[08:29:54.000] <sewardj>
+/me reads
+
+[08:37:04.000] <sewardj>
+lth: ok, so the abovementioned issue .. do we pass that now?
+
+[08:37:24.000] <sewardj>
+If he mentioned this 4 days ago, maybe not
+
+[08:39:06.000] <sewardj>
+lth: maybe we could static_assert that MaxMemoryAccessSize is a power of 2 ?
+
+[08:40:50.000] <lth>
+sewardj: no, we've done nothing to fix these issues, in fact there's an open bug
+
+[08:41:15.000] <lth>
+https://bugzilla.mozilla.org/show_bug.cgi?id=1423952
+
+[08:41:17.000] <firebot>
+Bug 1423952 — NEW, nobody⊙mo — Wasm: Misinterpretation of limit on local variables during verification?
+
+[08:41:53.000] <lth>
+sewardj: i was thinking, maybe after the globals stuff is finished you could take a look at these tests and perhaps import them and try to fix the issues
+
+[08:43:07.000] <sewardj>
+lth: yeah, I can do that.  I'd like to understand the memory-access/limit-check machinery better anyway.
+
+[08:45:19.000] <sewardj>
+lth: I am currently idle w.r.t. the globals stuff; I put an enable-by-default patch up yesterday.  Are there other global tasks remaining?  Does 1448277 ( Generate GVN-able references to indirect wasm globals) have any priority?      
+
+[08:45:48.000] <lth>
+the gvn stuff i promised to do so it would be nice if it got done :)
+
+[08:45:53.000] <lth>
+but priority...
+
+[08:46:03.000] <lth>
+and i don't think there are other outstanding tasks
+
+[08:46:07.000] <lth>
+looking at your big patch now
+
+[08:46:32.000] <lth>
+sewardj: i think it would be useful for MaxMemoryAccessSize to be a power of 2, i can't think of any reason why not
+
+[08:47:33.000] <lth>
+sewardj: none of our currently supported architectures support a non-power-of-2 access size
+
+[08:47:58.000] <sewardj>
+lth: well, x87 80-bit load/stores, but that's irrelevant
+
+[08:48:00.000] <lth>
+(and i can't think of one that i've ever encountered unless you count the load-store-multiple type)
+
+[08:48:03.000] <lth>
+ah sure
+
+[08:48:07.000] <lth>
+nice one :)
+
+[08:48:29.000] <sewardj>
+i had to simulate all that junk :)
+
+[08:49:03.000] <sewardj>
+lth: sure, but we don't generate load/store-multiple now (maybe ARM64 generates pairs, but they are are still power-of-2)
+
+[08:49:05.000] <lth>
+/me wonders idly if the mc680x0 series' load/store multiple would operate on 16-bit quantities
+
+[08:49:35.000] <lth>
+sewardj: for stack ops we do emit ldm/stm on arm but that's stack, not relevant
+
+[08:50:02.000] <lth>
+sewardj: interesting point that though...
+
+[08:51:31.000] <sewardj>
+lth: ok, I await your prioritisation re the GVN thing.  Right now I'm more motivated to look at the limit check stuff, partly just to understand it but partly to assist the bulk copy/fill bounds checks
+
+[08:51:49.000] <sewardj>
+(but you direct, ist mir egal)
+
+[08:52:22.000] <lth>
+getting the limit stuff done would be good
+
+[08:52:41.000] <sewardj>
+k
+
+[08:52:42.000] <lth>
+/me picks up more german than he has in a long time
+
+[08:52:51.000] <sewardj>
+:)
+
+[08:53:08.000] <sewardj>
+lth: shall I file a bug re MaxMemoryAccessSize, or do you prefer to?
+
+[08:53:34.000] <lth>
+sewardj: you do
+
+[08:54:09.000] <sewardj>
+k, will dop
+
+[08:54:10.000] <sewardj>
+do
+
+[09:19:02.000] <sewardj>
+lth: thanks for the 1464656 (Enable WAG by default) feedback.  Question:
+
+[09:19:55.000] <sewardj>
+lth: from reading bug 1429818, I infer there's no need to send any intent-to-ship email.  Correct?
+
+[09:19:57.000] <firebot>
+https://bugzil.la/1429818 — ASSIGNED, lhansen⊙mc — Wasm: Ship new sign extension opcodes
+
+[09:23:21.000] <lth>
+sewardj: i actually have no idea
+
+[09:23:36.000] <lth>
+unlike the sign extension opcodes the WAG has some significant web API
+
+[09:23:49.000] <lth>
+but it does not create eg new names in the JS namespace
+
+[09:23:56.000] <lth>
+so ... probably not necessary?
+
+[09:24:34.000] <lth>
+sewardj: however you probably want to add a dev-doc-needed tag once it's landed
+
+[09:24:40.000] <lth>
+sewardj: because https://developer.mozilla.org/en-US/docs/WebAssembly will need to be updated
+
+[09:25:34.000] <sewardj>
+lth: k, thx.  noted.
+
+[09:27:21.000] <lth>
+sewardj: also, if you want a puzzle: https://bugzilla.mozilla.org/show_bug.cgi?id=1464279
+
+[09:27:22.000] <firebot>
+Bug 1464279 — NEW, nobody⊙mo — (msan) use of uninitialized value in wasm popFrame
+
+[10:04:44.000] <sewardj>
+lth: I could possibly track that down if I had a repro case, but there's nothing in the bug.   Any idea?
+
+[10:05:06.000] <lth>
+sewardj: no
+
+[10:05:21.000] <sewardj>
+ok, i'll ask there
+
+[10:31:54.000] <lth>
+/me is out for a while
+
+[10:39:16.000] <sewardj>
+lth: (when you have a convenient minute) is https://pastebin.mozilla.org/9086451 ok for the comment block rewrite you mentioned in https://bugzilla.mozilla.org/show_bug.cgi?id=1464656#c3 ?  I'm unsure what you wanted it rewritten to.
+
+[10:39:18.000] <firebot>
+Bug 1464656 — NEW, nobody⊙mo — Enable WebAssembly.Global by default
+
+[11:48:36.000] <lth>
+sewardj: excellent
+
+[11:51:29.000] <sewardj>
+lth: ok thanks.  So then last question on that: are you happy to review it, after I add that change?
+
+[11:56:17.000] <lth>
+sure
+
+[11:56:20.000] <lth>
+sewardj: ^
+
+[11:56:29.000] <lth>
+sewardj: i think i already gave you r+
+
+[12:01:36.000] <sewardj>
+lth: ah, I didn't see that you'd changed the f? to an r?.  So, in that case I'm just going to update the patch and land it.
+
+[14:26:54.000] <sewardj>
+lth: der Adler ist gelandet.  (Let's see if it bounces!)
+
+[14:26:59.000] <sewardj>
+/me out for an hour
+
+[14:27:23.000] <lth>
+excellent :)
+
+
+2018-05-29
+[14:10:09.000] <jandem>
+nbp: https://bugzilla.mozilla.org/show_bug.cgi?id=1357862
+
+[14:10:10.000] <firebot>
+Bug 1357862 — NEW, nobody⊙mo — [meta] Support multiple globals per compartment (same-compartment realms)
+
+[21:42:47.000] <decoder>
+lth: is it expected that with --no-wasm-baseline I get ReferenceError: WebAssembly is not defined ?
+
+
+2018-05-30
+[06:05:29.000] <lth>
+decoder: only if you also do --wasm-gc or you are trying to run the debugger (and even then i'm a little doubtful about why that object should not be defined)
+
+[08:45:24.000] <decoder>
+lth: it is actually the combination of --no-wasm-baseline and --no-wasm-ion that disables it completely
+
+[08:45:27.000] <decoder>
+and I guess that makes sense?
+
+[08:47:40.000] <lth>
+decoder: i guess...
+
+[08:47:53.000] <lth>
+with that, there's no compiler :)
+
+[08:48:15.000] <lth>
+i think there's some logic early in the pipeline to make the combination of the two equal to --no-wasm
+
+[08:48:42.000] <lth>
+so that we don't have to try to deal with it later
+
+
+2018-05-31
+[17:24:10.000] <lth>
+/me is out until monday
+

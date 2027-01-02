@@ -1,0 +1,116 @@
+Thread 2026-11-12-02 in WHATWG
+
+2026-11-12
+[18:56:35.572] <smaug>
+Can't quite understand the MutationObserver batching thingie. It doesn't seem to deal with multiple observation (or I could be missing something)
+
+[18:57:21.427] <smaug>
+```
+<div id="outer">
+  <div id="inner"></div>
+  <script>
+    const mo = new MutationObserver(console.log);
+    mo.observe(outer, { childList: true, subtree: true, delivery: "batch" });
+    mo.observe(inner, { childList: true, delivery: "batch" });
+    inner.append("x");
+  </script>
+  <!-- network pause -->
+</div>
+```
+
+[18:58:46.512] <smaug>
+inner.append("x") creates one record for mo.
+
+- Under the rule for outer (still streaming, subtree: true), it is held until /div.
+- Under the rule for inner (already closed), it is delivered at the next microtask checkpoint.
+
+[19:12:36.945] <Noam Rosenthal>
+we can either make this an error condition or decide on one or the other
+
+[19:13:06.167] <Noam Rosenthal>
+btw I agree that sending empty `childList` records on parse-end + an `isParsing` boolean is simpler and people can implement this batching themselves on top
+
+[19:13:55.530] <Noam Rosenthal>
+... and still holds the requirement of firing on DOM AND parser changes
+
+[19:19:25.461] <smaug>
+yeah, that avoids all sorts of issues, and is simpler
+
+[19:22:34.022] <Noam Rosenthal>
+annevk: WDYT about the empty childList approach instead? We didn't really go deeply into it at TPAC but I think it still covers the origin requirement/objection of "don't forget DOM mutations".
+
+(basically no change in timing, but when an opt-in is there we send an empty childList observation on target's parse-end, and add an `isParsing` boolean)
+
+[19:23:10.144] <Noam Rosenthal>
+... we'd need an `isParsing` boolean for the batching proposal as well, otherwise people would implement their own very slow `isParsing`
+
+[19:24:52.986] <smaug>
+ah, empty  childlist (I was thinking a new type, but I guess annevk doesn't like that)
+
+[19:25:33.216] <Noam Rosenthal>
+yea empty childList with previousSibling which is kind of nice in a way
+
+[19:26:14.511] <smaug>
+well,  it is weird
+
+[19:29:35.563] <Noam Rosenthal>
+a parse-end type would be less weird but would have the other problem. so... not sure what's the best trade-off. any of these is better than what webdevs do today
+
+[19:33:51.314] <Noam Rosenthal>
+If we want to fix this specific issue and keep the batching solution, the API could look like:
+
+`new MutationObserver(console.log, {parseEnd: outer}).observe(...)`
+
+
+
+[19:36:42.423] <smaug>
+that is starting to feel like a wrapper on top of MutationObserver
+
+[20:07:32.308] <smaug>
+Btw, the reason why "batch" vs "stream" is so confusing to me is that MutationObserver was initially called something like MutationBatch or MutationBatcher. The whole point was to batch notifications about mutations, unlike Mutation Events.
+
+[20:07:55.784] <Noam Rosenthal>
+Ha I see. I didn't remember this
+
+[20:09:02.840] <Noam Rosenthal>
+but we can play with naming... the main question is wether we play with timing or fire empty observations. note that the empty observations would only happen in those cases where there is a network chunk right before the end. also we can disable that for `subtree:true`
+
+[21:27:22.052] <Noam Rosenthal>
+smaug: I guess the main advantage of batching is that this is the normal use case for parse-end. In the alternative, people would have to keep having to do something like: `if (!element.isParsing) { }` in a continuously called MO callback. 
+
+[21:28:02.364] <smaug>
+right. But MO API doesn't seem to fit too well to that 
+
+[21:28:50.709] <smaug>
+Could some more wrapper-y thing be better? Effectively single use MO, or somehow limited MO
+
+[21:29:43.611] <smaug>
+Or even element.parsed.then()
+
+[21:30:08.613] <Noam Rosenthal>
+that was the original original proposal that was rejected because people would supposedly forget to listen to dynamic mutations
+
+[21:30:25.585] <Noam Rosenthal>
+also an element can be parsed multiple times with streamHTML etc
+
+[21:52:04.121] <Noam Rosenthal>
+maybe it can be a subset of mutation observer that only has one target and doesn't support subtree.
+
+`target.observeChildList(callback, { delivery: "continuous" | "parse-end"})`
+
+or some such
+
+
+2026-11-13
+[09:37:37.909] <Noam Rosenthal>
+smaug: I have a middle ground idea that might be workable. What if the batching only defers parser bases insertions, but if any observation comes before it everything is flushed. So there is never a difference in order. So the dev still has to check for isParsing, but if it's the normal main parser etc they wouldn't get the chattiness 
+
+[14:27:03.711] <Noam Rosenthal>
+hmm maybe that still has weird cases
+
+[14:27:51.007] <Noam Rosenthal>
+I think maybe the solution is to use the batching option, but throw on `observe()` if there is a mix of parse-end/normal delivery modes, or a mix of parse-end/subtree. your observer is either this or that.
+
+[14:28:12.820] <Noam Rosenthal>
+It's a bit error-casey but throws early. And we can make this better when we get to MutationObserver v2
+

@@ -1,0 +1,433 @@
+2024-07-01
+[23:08:30.735] <kriskowal>
+Food for thought for folks in this room. For ModuleSource instances, XS reflected bindings with a `bindings` array and the mood in the room currently favors `import()`, `exports()`, and `reexports()` methods that return arrays of import specifiers, names, and import specifiers respectively. A virtual module source would be obliged to provide one or the other, but the XS `bindings` reflects a detail that is probably important. The evaluation of a virtual module source needs to get a namespace object that reflects the _internal_ names for all the bindings, like `import {x as y} from 'z'` would have `y` on the external namespace, and the `x` property on the internal namespace. This allows for `import {x as y} from 'a'; import {x as z} from 'b'`. This is a detail that the `imports()`, `exports()`, and `reexports()` expression of bindings can’t express.
+
+    [thread: 2 messages, see threads/2024-07-01-01.txt]
+
+
+2024-07-02
+[00:43:17.505] <kriskowal>
+guybedford: were you imagining that `source.imports()` return through to `WebAssembly.Module.imports(source)` without mapping the `{module, name, kind}` treble to just `name`?
+
+    [thread: 1 message, see threads/2024-07-02-02.txt]
+
+[00:44:41.364] <kriskowal>
+I would invite folks to join TG3 Wed to discuss module harmony topics. I don’t think we have an agenda.
+
+    [thread: 1 message, see threads/2024-07-02-01.txt]
+
+    [2 new messages in thread from 2024-07-01, see threads/2024-07-01-01.txt]
+
+
+2024-07-03
+[16:51:47.867] <guybedford>
+This very interesting case came up in Node.js today  -https://github.com/bojavou/disambiguate-namespace
+
+[16:52:05.771] <guybedford>
+Apparently when `export * as X from 'x'` was specified, we inadvertantly specified value deduping!!?????
+
+[16:52:34.223] <guybedford>
+that is `export * from './a'; export * from './b'` where both `a` and `b` contain the source text `export * as X from 'x'` IS NOT AMBIGUOUS!
+
+[16:52:52.495] <guybedford>
+might be some V8 / Firefox divergence in the implementation
+
+[16:56:22.640] <guybedford>
+are we sure this is the correctly specified behaviour and not algorithmically incorrect?
+
+[16:57:06.447] <guybedford>
+would be interested to hear others' takes on this
+
+[17:03:29.980] <nicolo-ribaudo>
+I have no idea about what is the expected behaviour, but it'd be interesting to dig up the notes to see if it was every discussed
+
+[17:20:31.092] <guybedford>
+Firefox and V8 do different things - it's an error in V8 and works in Firefox
+
+[17:20:39.816] <guybedford>
+strictly speaking, Firefox is following the spec correctly
+
+[17:33:20.298] <nicolo-ribaudo>
+My intuition is that the spec behaviour is correct, since those two exports are pointing to the same binding internally
+
+[17:34:02.545] <nicolo-ribaudo>
+For most people either behaviour would be ok though, since nobody thinks about the binding of the namespace object (but only about its value)
+
+[17:35:13.009] <nicolo-ribaudo>
+It's the same as `export { foo as X } from "X"` in both `a` and `b` is not ambiguous, because they both point to the binding `foo`. `*` is just a special binding name, the same way as `default` is
+
+[17:35:37.453] <guybedford>
+I suppose so!
+
+[18:15:09.141] <Jack Works>
+so for this case, `import {x} from '...'; export {x}` must be reflected as "reexport" x from '...'
+
+[18:15:33.764] <Jack Works>
+> <@guybedford:matrix.org> This very interesting case came up in Node.js today  -https://github.com/bojavou/disambiguate-namespace
+
+otherwise this might not be reflected
+
+[21:59:05.527] <kriskowal>
+On the topic of `bindings` vs `imports`, `exports`, and `reexports`, I observed during TG3 that a virtual module source constructor needs bindings, but doesn’t necessarily need to be able to see the bindings of another module source. To make a mock, seeing the `exports` of another module is sufficient to create the appropriate `bindings`. So, I am no longer convinced there’s an issue with coherence.
+
+[22:03:16.115] <kriskowal>
+Consider:
+
+```
+const source = new ModuleSouce({
+  bindings: [
+    {import: 'x', as: 'a', from: '1.js' },
+    {import: 'x', as: 'b', from: '2.js'},
+    {export: 'default'},
+    {exportAllFrom: '3.js'},
+  ],
+  evaluate(ns) {
+    ns.default = ns.a + ns.b;
+  },
+});
+source.exports() // ['default']
+source.imports() // ['1.js', '2.js']
+source.reexports() // ['3.js']
+```
+
+[22:05:18.238] <guybedford>
+the argument that is currently swaying it back for me is actually this ambiguous question though
+
+[22:05:35.010] <guybedford>
+that even if we can determine the names, determining ambiguous exports requires the reexports information
+
+[22:05:57.337] <guybedford>
+so you can make a wrapper with just knowing export star and direct exports
+
+[22:06:10.508] <guybedford>
+but you can't detect ambiguous exports without reexports info
+
+[22:06:24.296] <guybedford>
+I know when we previously discussed that we determined that was okay not to be able to do
+
+[22:06:35.027] <guybedford>
+but there's certainly an argument there still I suppose
+
+[22:07:11.451] <kriskowal>
+We may need to go deeper into concrete cases to resolve the question.
+
+[22:07:53.019] <kriskowal>
+I have so far struggled to come up with a compelling “auto-mock” with the primitives we have.
+
+[22:09:11.829] <kriskowal>
+But with some more specific constraints and limitations, there’s probably a reasonable, practical module adapter for something like instrumenting all exported functions.
+
+[22:10:07.137] <kriskowal>
+It probably remains useful to think about the question in relation to virtual module sources.
+
+[22:10:32.637] <guybedford>
+I guess the use case question is also - how useful is it to trace reexports
+
+[22:10:39.438] <guybedford>
+and determine their original definer
+
+[22:11:39.399] <kriskowal>
+Right. We need a motivating use case. I can imagine one, but it’s pretty imaginary: providing primitives for LSP to navigate the the definition of an imported name.
+
+[22:12:15.511] <kriskowal>
+That’s tenuous because your LSP is going to be looking at the full source text.
+
+[22:14:33.762] <kriskowal>
+The real and present motivating use case for module source reflection is a bundler, and for a bundler, all you need is `imports()` (assuming it includes `reexports()`). You need `exports()` only to fail-during-bundling if there’s a name collision between multiple reexports.
+
+    [thread: 6 messages, see threads/2024-07-03-01.txt]
+
+[22:15:33.791] <kriskowal>
+I suppose the ambiguity does come to bear, though, even in the bundling case. You would have to know that two names from disparate reexports correspond to the same value to know whether there was a conflict.
+
+[22:17:02.525] <kriskowal>
+/me drives another nail into his export-star-from plushie
+
+[22:57:28.566] <guybedford>
+right so previously we determined perhaps exact conflict detection isn't a necessary use case
+
+[22:57:36.580] <guybedford>
+but if it is we can readdress that too
+
+[22:59:22.750] <guybedford>
+I've posted https://github.com/tc39/proposal-esm-phase-imports/issues/20
+
+
+2024-07-04
+    [5 new messages in thread from 2024-07-03, see threads/2024-07-03-01.txt]
+
+[11:06:55.227] <Jack Works>
+for the virtualization motivation, it's important to emulate ES module semantics. although this proposal itself cannot achieve that, with a bunch of other proposals we may do that in the future. the ability to detect ambiguous star export is also needed to fully implement ES semantics 
+
+[11:17:40.311] <littledan>
+> <@jackworks:matrix.org> for the virtualization motivation, it's important to emulate ES module semantics. although this proposal itself cannot achieve that, with a bunch of other proposals we may do that in the future. the ability to detect ambiguous star export is also needed to fully implement ES semantics 
+
+Agreed. The question in my mind was, which parts will and won’t be useful to incrementally ship, when we aren’t yet including that bunch of other proposals yet. I think we all agree on not cutting off the ability to detect ambiguous star exports in the future, right?
+
+[11:20:29.938] <Jack Works>
+if we reflect "import {x} from y; export { x }" as imports: [x from y]; export: [x from y], like the source code was "export { x } from y", we can detect this case without make the api surface complex
+
+[15:49:08.282] <nicolo-ribaudo>
+From the modules call today:
+```js
+// mod1
+export let a;
+export { a as b };
+
+// mod2
+export { a as x } from "mod1";
+
+// mod3
+export { b as x } from "mod3";
+
+// mod4
+export * from "mod2"
+export * from "mod3"
+```
+
+_If_ the use case is to detect not-actually-ambiguous ambigous re-exports, then the source of `mod1` needs a way to say that `a` and `b` internally refer to the same local binding
+
+[15:52:47.464] <guybedford>
+from the above discussion - it is not enough to have a reexports analysis providing `{ importName, exportName }` it must provide the full list of `{ importName, exportName, localName }` for both reexported and local bindings
+
+[17:27:42.696] <kriskowal>
+I should note, though it is a minor and possibly moot thing, if we do go with the names `imports`, `exports`, and `reexports`, it would simplify migration for `ses` if these were accessors, since they have been direct own value properties of module source objects in our system for some years.
+
+[17:29:12.681] <guybedford>
+I think there may still be a compat concern there, since we would likely want to treat `import { x } from 'x'; export { x }` as a reexport and not an exports value
+
+[17:30:50.445] <kriskowal>
+If the spec converges on `bindings`, we won’t have any trouble migrating.
+
+[17:31:45.728] <kriskowal>
+If we converge on `imports()`, `exports()`, `reexports()` methods, differentiating legacy will be possible but weird.
+
+[17:35:04.845] <guybedford>
+We were considering supporting a single `exports()` with form `{ exportName, importName, localName, module }`, where the existence of `module` implies reexports.
+
+Our discussion today was that it might make sense to update `exports()` to return an object, but still leave out this binding info for now until we have a use case. But that by returning an object we could be forwards compatible with full bindings information if needed in future.
+
+[17:44:53.509] <kriskowal>
+In this universe, does `imports()` capture all import specifiers regardless of whether they’re in import or export statements?
+
+[17:45:24.678] <guybedford>
+yes, but without bindings information on imports
+
+[17:45:31.565] <kriskowal>
+And thus `imports()` and `exports()` would obviate `reexports()`?
+
+[17:46:02.985] <guybedford>
+exports() would effectively be the union of direct and indirect exports yes
+
+[17:46:29.301] <kriskowal>
+A nice thing about this idea in abstract is that `imports()` and `exports()` would serve fully orthogonal motivating use cases.
+
+[17:47:45.855] <kriskowal>
+That is, `imports` is for capturing transitive dependencies and `exports` is for foretelling link errors.
+
+[17:48:09.426] <kriskowal>
+Bundlers need the former, and bundlers would be more polite with the latter.
+
+[17:49:13.827] <kriskowal>
+And I don’t think anyone loves `reexports`. It would not be missed.
+
+[17:50:17.029] <guybedford>
+okay, I will update `exports()` to be the more general object form for now, but just as `{ exportName: string }[]`. Then will create another issue for tracking complete bindings analysis being added to the object for further discussion
+
+[17:54:37.039] <kriskowal>
+Would not mind workshopping the property names.
+
+[17:55:58.544] <kriskowal>
+e.g., `{ export, import = export, lexical = export, from? }`
+
+[18:00:58.787] <guybedford>
+would you be open to using the `Name` suffix in those?
+
+[18:01:10.078] <guybedford>
+`{ exportName, importName, lexicalName, from? }`
+
+[18:01:47.514] <guybedford>
+then that would align with defining `{ exportName }` as the current structure for now
+
+[18:02:06.011] <guybedford>
+with `importName`, `lexicalName` and `from?` as the required additions for full bindings analysis
+
+[18:03:00.491] <kriskowal>
+I don’t love the `Name` suffix aesthetically. I wouldn’t object, though.
+
+[18:26:37.034] <guybedford>
+would you be open to renaming `lexical` to `local` in exchange for dropping the `Name` suffix!?
+
+    [thread: 1 message, see threads/2024-07-04-01.txt]
+
+[18:41:13.823] <guybedford>
+I've posted https://github.com/tc39/proposal-esm-phase-imports/pull/21
+
+[21:07:07.238] <kriskowal>
+It would follow that the bindings argument for a virtual module source would be a similar shape to the `exports()`, but would include bindings that had no corresponding `export` name.
+
+[21:09:46.547] <kriskowal>
+Any chance wildcard exports might be consolidated into `exports`?
+
+[21:10:08.702] <kriskowal>
+I know there’s a challenge that '*' is a bindable name distinct from wildcard exports.
+
+[21:11:12.573] <kriskowal>
+I believe that’s why Moddable proposed `{exportAllFrom}` as a distinct binding type from `{export, as?, from}`.
+
+
+2024-07-05
+[03:11:37.311] <Jack Works>
+> <@nicolo-ribaudo:matrix.org> From the modules call today:
+> ```js
+> // mod1
+> export let a;
+> export { a as b };
+> 
+> // mod2
+> export { a as x } from "mod1";
+> 
+> // mod3
+> export { b as x } from "mod3";
+> 
+> // mod4
+> export * from "mod2"
+> export * from "mod3"
+> ```
+> 
+> _If_ the use case is to detect not-actually-ambiguous ambigous re-exports, then the source of `mod1` needs a way to say that `a` and `b` internally refer to the same local binding
+
+then what about letting the export name (optionally) be an array? e.g. for code
+
+```js
+export let a, b
+export { a as c }
+```
+
+it reflected as `exports: [ ["a", "c"], "b" ]`
+
+    [1 new message in thread from 2024-07-03, see threads/2024-07-03-01.txt]
+
+[17:00:17.104] <guybedford>
+Jack Works: the same unification can be achieved by including `localName` in future
+
+[17:01:10.481] <guybedford>
+kriskowal: I think if we were to consolidate `wildcardExports()` that would require a discriminant field at this point for the return value such as `{ exportType: 'direct' }` etc.
+
+[17:01:31.166] <guybedford>
+whereas if we don't consolidate, we can avoid a discriminant even when supporting full bindings information
+
+
+2024-07-11
+[12:26:17.856] <jakobjingleheimer>
+I'll be 5–10 mins late today
+
+[16:02:14.505] <jakobjingleheimer>
+Got approval to use my fireflies account for some meetings
+
+    [thread: 1 message, see threads/2024-07-11-01.txt]
+
+
+2024-07-18
+[10:07:52.230] <nicolo-ribaudo>
+guybedford I have another question about ModuleSources across workers. Consider this example:
+
+1. you open your webpage
+2. you serve a file `console.log(1)` at `http://localhost:8080/a.js`
+3. you do `const source = await import.source("http://localhost:8080/a.js")` in the main thread
+4. you change `http://localhost:8080/a.js` to instead serve `console.log(2)`
+5. you do `await import(source)` in the main thread
+6. you spawn a worker
+7. in the worker, you do `await import("http://localhost:8080/a.js")`
+8. you postMessage `source` from the main thread to the worker
+9. in the worker, you do `await import(source)`
+
+(a) What does the main thread log?
+(b) What does the worker log?
+(c) Does moving step 7 to the end change what the worker logs?
+
+[10:45:41.966] <Jack Works>
+my intuition is we can leave that implementation defined unless there are some editorial problems
+
+[10:47:23.521] <littledan>
+By implementation defined, do you mean host defined, so like HTML would have a particular answer?
+
+[10:47:37.150] <littledan>
+How do you think html should answer these?
+
+[10:50:04.930] <Jack Works>
+what do browsers do today? we can already test if the main thread shares the module cache with workers
+
+[10:50:34.579] <Jack Works>
+I would prefer keeping the current behavior unless there is a good reason to change it.
+
+[10:52:28.909] <Jack Works>
+and if they don't share the module cache today, I would answer the question above like this (a) 1 (b) 2 (c) yes?
+
+[10:54:30.712] <nicolo-ribaudo>
+Today browsers log 1 and 2 (I only tested Chrome). For (c), you mean yes because it would log 1 both times?
+
+[10:54:53.007] <nicolo-ribaudo>
+> <@jackworks:matrix.org> my intuition is we can leave that implementation defined unless there are some editorial problems
+
+Well yes host defined, but it's still on us to propose to HTML what the behaviour should be :)
+
+[11:15:28.595] <Jack Works>
+> <@nicolo-ribaudo:matrix.org> Today browsers log 1 and 2 (I only tested Chrome). For (c), you mean yes because it would log 1 both times?
+
+I think transfer the stale module source to the worker should fill the module cache so it only logs 1, no more network fetch, but I'm open to it
+
+[11:17:34.093] <nicolo-ribaudo>
+I think that might be the best approach
+
+[11:17:51.806] <nicolo-ribaudo>
+Something I dislike about the races though, is that all the static analysis on module sources in unreliable
+
+[11:18:37.378] <nicolo-ribaudo>
+i.e. if instead of console.log those examples were `export let a = 1` and `export let b = 1`, then the result of line 9 doesn't have any `a` export but `source.exports` contains `a`
+
+[15:00:01.786] <nicolo-ribaudo>
+I'll be a few minutes late
+
+[15:08:20.584] <Luca Casonato>
+> Something I dislike about the races though, is that all the static analysis on module sources in unreliable
+
+But not within a single realm - it's only unreliable cross-realm / cross-agent
+
+[16:41:43.331] <guybedford>
+We discussed this today as having four possible semantics (and please share if you can think of more):
+
+1. **First wins:** As Nicolo discussed in the original description, where the potentially different cached source and instance content is used.
+2. **Replace:** Transfer of a module source into a new realm, acts as a registry set semantic, which if it is exactly the same module source coalesces with the existing source and instance, but otherwise replaces the module at that key in the registry and refreshes the instance slot.
+3. **New key:** Transfer of a module source, either coalesces or when the key has another source, causes the key itself to be updated.
+4. **Throw:** When transferring a module source, if there is already a source at its key and it does not exactly match the source transferred, throw when attempting to import the source.
+
+We had some lively discussions today, which we will pick up again next week.
+
+[16:43:02.041] <nicolo-ribaudo>
+> <@nicolo-ribaudo:matrix.org> guybedford I have another question about ModuleSources across workers. Consider this example:
+> 
+> 1. you open your webpage
+> 2. you serve a file `console.log(1)` at `http://localhost:8080/a.js`
+> 3. you do `const source = await import.source("http://localhost:8080/a.js")` in the main thread
+> 4. you change `http://localhost:8080/a.js` to instead serve `console.log(2)`
+> 5. you do `await import(source)` in the main thread
+> 6. you spawn a worker
+> 7. in the worker, you do `await import("http://localhost:8080/a.js")`
+> 8. you postMessage `source` from the main thread to the worker
+> 9. in the worker, you do `await import(source)`
+> 
+> (a) What does the main thread log?
+> (b) What does the worker log?
+> (c) Does moving step 7 to the end change what the worker logs?
+
+Guy's message is in response to this
+
+
+2024-07-25
+[20:27:19.068] <jakobjingleheimer>
+Sorry i was not there today. My partner was hit by a semi on the highway (he's mostly okay)
+
+[20:30:21.341] <littledan>
+wow that's terrible, I'm glad he's mostly OK
+

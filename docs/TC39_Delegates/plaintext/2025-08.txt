@@ -1,0 +1,397 @@
+2025-08-01
+[18:30:49.200] <Michael Ficarra>
+> <@abotella:igalia.com> it'd be a shame to not have that be captured properly
+
+Isn't that the correct way to capture it in the notes? "This is ZTZ, also know as ZTZ or ZTZ online, but you can call him ZTZ".
+
+[18:42:52.526] <styfle>
+Where can I read the notes?
+
+[18:43:44.922] <Andreu Botella>
+they're linked in the Reflector issue
+
+
+2025-08-04
+[04:23:13.255] <bakkot>
+```
+function safePromiseCapability() {
+  let { promise, resolve, reject } = Promise.withResolvers();
+  function safeResolve(val) {
+    if (Object.hasOwn(val, 'then')) throw new TypeError('you are not supposed to use this with thenables');
+    Object.defineProperty(val, 'then', { configurable: true, value: void 0 });
+    resolve(val);
+    delete val.then;
+  }
+  return { promise, safeResolve, reject };
+}
+
+let evilProto = { get then() { throw 'boom'; } };
+
+let { promise, safeResolve } = safePromiseCapability();
+safeResolve({ __proto__: evilProto, key: 'value' });
+console.log((await promise).key); // no boom
+```
+
+turns out we already have the "safe promise resolve" capability with no changes to the language
+
+[04:30:05.182] <TabAtkins>
+I... don't understand how that's safe. Doesn't that override/delete a .then property on the element, potentially wiping out an existing .then property?
+
+[04:32:44.862] <bakkot>
+sorry, yes, the assumption is that you are only using this with an object you've just created yourself, which you know not to have such a property
+
+[04:32:55.296] <bakkot>
+and you're trying to avoid the problem where someone might have put a `.then` on Object.prototype
+
+[10:54:46.926] <nicolo-ribaudo>
+This example makes my concern about having `.then` being called with a thenable (and thus `.then(x => x)` not being an identity) moot, since it's already possible
+
+[15:27:51.901] <Richard Gibson>
+"only using this with an \[extensible\] object you've just created yourself" is an **enormous** restriction
+
+[15:39:26.867] <Aki>
+TC39 your individual contributor RFTC license/permission form is so good I'm adapting it for all of Ecma
+
+[15:47:55.650] <nicolo-ribaudo>
+Yes, but it's exactly the case that matters for the security problems in web specs that were presented
+
+[17:04:12.467] <bakkot>
+I should say, basic idea is due to Justin Ridgewell https://github.com/tc39/proposal-thenable-curtailment/issues/5#issuecomment-3145520373
+
+[17:06:03.028] <bakkot>
+"extensible" isn't necessary since you can make it non-extensible after doing this step, but yes, still a pretty significant restriction. but as nicolo says it does cover most of the actual CVEs
+
+[17:06:55.186] <bakkot>
+also the "just" part of "just created yourself" can be dropped if you're willing to have it throw if the object has a `.then` property that the user put on it, which I think is a perfectly fine restriction; I updated my snippet to do that. as long as you know the object is one you created, even if you've since handed it out to a user (as in the Animation CVE in the repo) then you can rely on it not being a proxy and so the hasOwn check not triggering user code
+
+[17:12:56.569] <bakkot>
+I wonder if we ought to do this for async iterator result objects https://github.com/tc39/Reflector/issues/535
+
+[17:32:30.054] <Justin Ridgewell>
+There’s also the potential to introduce a `Fulfilled` wrapper which could short-circuit the resolution recursion.
+
+[17:34:22.059] <Justin Ridgewell>
+`await Promise.resolve(new Fulfilled(thenable)) === thenable`
+
+
+2025-08-05
+[00:33:54.873] <TabAtkins>
+I mean if we'd just made Promises monadic in the first place, we wouldn't be in this situation...
+
+[15:40:44.499] <mgaudet|back-tuesday>
+I do like that there's a proof of concept here about how we can already do this. That's great to hear. I'd actually be OK with this proposal evolving into "NewbornSafeResolve" -- as I said in the proposal  repo, I'm of the opinion we don't need to fix _every_ problem, but if we can at least make progress on improving the state of the world I'd be happy. 
+
+
+2025-08-06
+[05:53:21.793] <Mathieu Hofman>
+> <@bakkot:matrix.org> also the "just" part of "just created yourself" can be dropped if you're willing to have it throw if the object has a `.then` property that the user put on it, which I think is a perfectly fine restriction; I updated my snippet to do that. as long as you know the object is one you created, even if you've since handed it out to a user (as in the Animation CVE in the repo) then you can rely on it not being a proxy and so the hasOwn check not triggering user code
+
+Not true, the user may have set the prototype to a proxy which would trap when not finding an own then
+
+[05:55:14.334] <nicolo-ribaudo>
+At which step of that code would it trap?
+
+[05:58:51.959] <Mathieu Hofman>
+In the animation case, the spec does/did `promiseCapability.resolve(this)`, with `this` being the animation instance that had previously been exposed to userland. Resolve does synchronously look up a `then` property, and knowing that the animation object isn't a proxy (having been brand checked) doesn't mean it can't trap a `x.Get('then')`
+
+[05:59:53.236] <Mathieu Hofman>
+I don't see why `hasOwn` is relevant in this case
+
+[06:00:10.630] <nicolo-ribaudo>
+The idea is that instead of .resolve you would use bakkot's implementation above 
+
+[06:00:39.548] <nicolo-ribaudo>
+> <@bakkot:matrix.org> ```
+> function safePromiseCapability() {
+>   let { promise, resolve, reject } = Promise.withResolvers();
+>   function safeResolve(val) {
+>     if (Object.hasOwn(val, 'then')) throw new TypeError('you are not supposed to use this with thenables');
+>     Object.defineProperty(val, 'then', { configurable: true, value: void 0 });
+>     resolve(val);
+>     delete val.then;
+>   }
+>   return { promise, safeResolve, reject };
+> }
+> 
+> let evilProto = { get then() { throw 'boom'; } };
+> 
+> let { promise, safeResolve } = safePromiseCapability();
+> safeResolve({ __proto__: evilProto, key: 'value' });
+> console.log((await promise).key); // no boom
+> ```
+> 
+> turns out we already have the "safe promise resolve" capability with no changes to the language
+
+This one
+
+[06:00:49.560] <Mathieu Hofman>
+But you can't rely on that object being extensible anymore
+
+[06:02:00.955] <nicolo-ribaudo>
+Mh ok
+
+[06:03:36.454] <Mathieu Hofman>
+Unless throwing on a frozen animation instance is acceptable ?
+
+[13:00:31.957] <bakkot>
+yeah seems fine
+
+[13:02:39.428] <bakkot>
+options:
+- throw on a non-extensible animation instance. this has probably literally never come up so I doubt anyone will even notice
+- only use this functionality for newborn objects. doesn't solve the Animation CVE but does still address most of them
+- decide that since the above snippet gets us 99% of the way to a "resolveNonThennable", and the "must be extensible" restriction makes no sense from a user's perspective given that the object is not observably-to-them gaining a new property, we might as well just provide an actual "resolveNonThennable" function which works in the non-extensible case as well
+
+[16:05:18.958] <Mathieu Hofman>
+If we're gonna introduce a new resolve function, why can't we simply delay the resolution in those cases by a tick instead of doing things that are weird and / or not 100% compatible.
+
+[16:12:43.855] <bakkot>
+I would prefer not to make users of the web pay a cost, even a small one, just for the sake of avoiding things which are in some sense "weird" but which no developer much less user would ever even notice.
+
+[17:06:27.203] <Mathieu Hofman>
+But unless the developer does something weird there may not be a cost!
+
+[17:07:40.496] <Mathieu Hofman>
+Again my suggestion for a safe resolve spec op is to delay by a tick when it would trigger user code
+
+[17:12:09.557] <bakkot>
+As I understood it, you didn't like that the "would trigger use code" check would let you to build a pretty straightforward gadget to detect proxies, so rather than "would trigger use code" the check would have to be "is an object", which is ~all of the cases in question
+
+[17:12:37.397] <bakkot>
+so the extra tick would be incurred in ~all cases
+
+[17:14:06.438] <bakkot>
+if that understanding is wrong then sure I'm open to going in that direction instead
+
+[17:14:55.702] <bakkot>
+but if our choices are "do something which is theoretically kinda weird but is allowed by the language already, and which no one will ever notice, or make all web specs which resolve a promise with an object slower", I'm going to advocate for the former
+
+
+2025-08-07
+[06:14:26.989] <Mathieu Hofman>
+First I think the main focus here is to build a safe resolve operation for spec and host, and not directly exposed to the programmer.
+
+Second even if that proxy sensitive operation was directly accessible to programs, we may find it preferable to changing the semantics of thenables.
+
+[06:16:46.532] <bakkot>
+Several delegates have expressed the constraint that anything we do here should be implementable in userland; e.g. Node implements a bunch of web APIs in JS
+
+[06:18:51.639] <bakkot>
+and I don't think this is changing the semantics of thenables given that it's doable in userland already, unless we handle the frozen objects case, which is not really part of how anyone thinks of thenables afaik
+
+[20:42:22.888] <nicolo-ribaudo>
+Are AOs first class values? Can I maybe pass an AO name to something that expects an abstract closure?
+
+[20:45:52.893] <nicolo-ribaudo>
+Oh I guess the answer is "yes", like in steps 6-7-8 of https://tc39.es/ecma262/#sec-applystringornumericbinaryoperator. Nice
+
+[21:54:14.883] <Mathieu Hofman>
+I'm not sure I understand what you mean. My concern is that your "userland solution" relies on the resolution value to have a non-frozen `then`. It simply fails with frozen values, which I hope we can agree should be totally valid values to use as a resolution.
+
+[21:55:27.850] <bakkot>
+you cannot specifically pass an AO name to something that expects an abstract closure, those are different kinds of thing
+
+[21:55:55.959] <bakkot>
+you can do the thing in ApplyStringOrNumericBinaryOperator but it's not a common pattern and I wouldn't recommend it in most cases
+
+[21:56:17.064] <Mathieu Hofman>
+We can definitely consider exposing to userland a safe resolve operation, even if that operation would let the caller asynchronously discover information about whether the value is a proxy (or has a proxy in its prototype chain).
+
+[21:57:13.922] <Mathieu Hofman>
+I currently find that preferable to other alternatives I've heard so far.
+
+[22:02:20.942] <Mathieu Hofman>
+However I haven't heard a request for userland to be able to implement the safe resolve operation itself. Just that whatever hosts can do, that userland can do it just as much (aka a virtualization constraint, which of course I'm 100% behind)
+
+[22:13:20.571] <Michael Ficarra>
+@nicolo-ribaudo:matrix.org according to our editorial conventions, it should be avoided https://github.com/tc39/ecma262/wiki/Editorial-Conventions
+
+[22:14:05.258] <bakkot>
+I am primarily concerned about preventing this class of CVEs in browsers, which are about passing spec-defined objects, none of which expect to have a `then` or to be non-extensible. I think updating web specs to use the solution I suggest there, and throwing in case that a user has given the object a `then` or made it non-extensible in the mean time, is totally fine. Since this is already possible it presumably doesn't change the definition of "thenable".
+
+We could, additionally, provide a version which works even if the object has been modified in one of those two ways. I'm neutral on this; it's pretty much irrelevant to the case of web specs because users are not, in practice, going to do either of those things. However, if we did, I don't think it would meaningfully change the definition of "thenable" given what's already possible.
+
+[22:14:22.225] <bakkot>
+sorry, to be clear, I meant the latter thing yes
+
+[22:17:26.472] <Michael Ficarra>
+there's an easy solution here though, which is to define an AC that just forwards its parameters to an AO
+
+[22:22:35.648] <bakkot>
+I'm fine with that too if everyone else is.
+
+
+2025-08-08
+[01:50:52.690] <Justin Ridgewell>
+> <@mhofman:matrix.org> However I haven't heard a request for userland to be able to implement the safe resolve operation itself. Just that whatever hosts can do, that userland can do it just as much (aka a virtualization constraint, which of course I'm 100% behind)
+
+Unfortunately this approach may not be web compatible, based on Svelte.
+
+[01:51:40.351] <Justin Ridgewell>
+I realize svelte just added it, but the fact that anyone’s done a get accessor that depends on immediate access makes me wary that others may have done it.
+
+[01:52:30.057] <bakkot>
+The idea would be to only use this in certain places not by default, I think?
+
+[01:52:32.884] <Justin Ridgewell>
+If we limit this to just a safe capability that does the proxy check, that’d work.
+
+[01:52:42.701] <Justin Ridgewell>
+Yah, that’d be fine.
+
+[01:54:20.159] <Justin Ridgewell>
+The default promise capability (and then return value, and promise constructor) could use the current immediate then access. The safe capability does a check to immediately resolve a non-thenable, or defers then access if proxy or then accessor is defined.
+
+[01:55:32.791] <Justin Ridgewell>
+Although, `Fulfilled` wrapper could do this without us having to switch everything to a new capability 😉
+
+[02:27:45.942] <mgaudet>
+Catching up on the discussion right as I head into a late night chat, so can't participate too much at the moment, but, I just want to explicitly say how much I appreciate how much thought and discussion is going into trying to fix this. It really is wonderful to see. Thanks everyone. 
+
+[19:49:23.448] <Justin Ridgewell>
+mgaudet: Can we get access to the test case mentioned in https://bugzilla.mozilla.org/show_bug.cgi?id=1923344#c11?
+
+[19:49:40.268] <Justin Ridgewell>
+I mainly want to see what the thenable implementation was, if it had some exploit code to it
+
+[19:50:10.612] <Justin Ridgewell>
+Or does the animation just being a thenable cause the exploit?
+
+[19:51:00.395] <Justin Ridgewell>
+This affects Mathieu Hofman's preferred solution to delay thenable access, if just being a thenable is the problem then this solution will not solve that case.
+
+[19:53:07.847] <mgaudet>
+it definitely had exploit code in it; but the problem was _where_ the code ran (synchronously at a point not forseen) 
+
+[19:55:25.974] <mgaudet>
+Now, IIRC that one did not require newborn objects, and thus would probably not have been fixed by our mitigations for newborn objects that have been discussed. Not paged in at the moment tho
+
+[19:55:26.461] <Mathieu Hofman>
+Afaik the problem is almost always with synchronous then get operations
+
+[19:56:29.077] <mgaudet>
+```
+Object.defineProperty(Object.prototype, 'then', {
+    get: function () {
+      if (this.toString() == "[object Animation]") { 
+```
+
+is the snippet from the simplified test acse
+
+[19:56:59.163] <Justin Ridgewell>
+So it is something like `get then() {
+  exploit here;
+  return () => {}
+}`
+
+[19:57:12.020] <Mathieu Hofman>
+And yeah from what I read, the object was available to userland before. And an own then would have worked (even though the exploit code used an object prototype version)
+
+[19:57:24.014] <mgaudet>
+Yep 
+
+[19:58:09.457] <Mathieu Hofman>
+There is a write up somewhere about that CVE 
+
+[19:58:15.158] <Justin Ridgewell>
+Is it still possible to trigger the exploit with something like `then() { exploit here; }`?
+
+[19:58:34.591] <Mathieu Hofman>
+Not it had to be a `get then`
+
+[19:58:58.302] <Mathieu Hofman>
+(it could have been a proxy installed as the prototype too)
+
+[19:59:19.744] <mgaudet>
+https://www.welivesecurity.com/en/eset-research/romcom-exploits-firefox-and-windows-zero-days-in-the-wild/
+
+[19:59:34.824] <mgaudet>
+Oh wait that's not the writeup 
+
+[20:00:07.560] <mgaudet>
+Oh no it's in there, just needed to scroll futher
+
+[20:00:57.241] <Justin Ridgewell>
+(Matrix needs to add a profile image cropper and stop telling people I'm changing my pic)
+
+[20:01:18.972] <Justin Ridgewell>
+Thanks for the link!
+
+[20:33:29.521] <Justin Ridgewell>
+That link also links to https://dimitrifourny.github.io/2024/11/14/firefox-animation-cve-2024-9680.html, which provides the full exploit
+
+[21:12:32.898] <Justin Ridgewell>
+So if we do this:
+
+```
+1. Safely inspect obj and prototype chain for `.then`
+    1. If safe, fulfill now and exit
+2. Assert: not safe
+3. Delay 1 tick
+4. get `.then`
+5. If `.then` is not a function, fulfill and exit
+// Note: we used to delay 1 tick here
+6. Call(then, onFulfilled, onRejected)
+```
+
+That would fix the sync interleaving of C++ and JS code, wouldn't impact normal objects, and would keep the overall ticks for thenables the same
+
+[21:16:11.414] <Justin Ridgewell>
+But it would break Svelte, so everything would need to call the new Safe capability instead.
+
+
+2025-08-09
+[03:05:34.891] <Mathieu Hofman>
+Right we unfortunately can't do this by default for `await`. We'd have to think through which 262 places using a promise capability could switch to a safe resolve without breaking userland. I expect all host resolves could switch.
+
+[03:38:30.867] <bakkot>
+There's almost nothing in the spec currently which vends promises. It's basically just async generators and `Array.fromAsync`. (Both of which could use this although since `fromAsync` is spec'd as a built-in async function it is going to be somewhat tricky to do so.)
+
+[03:39:14.117] <bakkot>
+`fromAsync` technically hasn't landed but it should be soon™
+
+
+2025-08-27
+[09:12:45.690] <nicolo-ribaudo>
+Did we ever consider doing, for example, Uint16ClampedArray, when we did typed arrays?
+
+[09:13:47.688] <nicolo-ribaudo>
+I found a mention of Uint16ClampedArray in this 15-years-old project (https://github.com/Automattic/node-canvas) and in an old WICG proposal (https://discourse.wicg.io/t/canvas-color-spaces-wide-gamut-and-high-bit-depth-rendering/1505/)
+And a mention of Uint32ClampedArray on esdiscuss: https://esdiscuss.org/topic/arraybuffer-neutering#content-19
+
+[13:40:22.422] <bakkot>
+we didn't do typed arrays at all
+
+[13:40:24.744] <bakkot>
+that was Khronos
+
+[13:40:35.502] <bakkot>
+we just copied it into ecma262
+
+
+2025-08-30
+[15:57:47.662] <keith_miller>
+Apparently esbuild now minifies `typeof x === "undefined"` -> `typeof x>"u"`. I can't wait until this optimization results in someone's new primitive type getting rejected because it starts with e.g. `v` and makes everyone's code size bigger.
+
+[17:13:09.803] <Richard Gibson (away until Aug 31)>
+argh, whyyyyy? It's not even shorter than `x===void 0`!
+
+[17:18:36.128] <nicolo-ribaudo>
+The second one throws when x is not defined though :P
+
+
+2025-08-31
+[07:55:22.216] <Ashley Claymore>
+I wish minifiers all published their full list of assumed language axioms 
+
+[07:56:10.326] <Ashley Claymore>
+I also wish https://shift-ast.org/ had become the defacto AST for JS tooling instead of ESTree.
+
+[10:15:06.431] <Rob Palmer>
+**Reminder:** If you wish to present at JSConf.jp on Sunday 16th November, the CFP deadline is today! (Sunday 31st August)
+
+The panel will be dealt with separately.
+
+[10:17:17.565] <nicolo-ribaudo>
+And reminder that it's already 7pm in Japan, so "today" ends in just 5 hours
+

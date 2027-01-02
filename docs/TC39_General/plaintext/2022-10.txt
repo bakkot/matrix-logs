@@ -1,0 +1,1153 @@
+2022-10-01
+[04:11:49.235] <ljharb>
+i think the Array.of behavior is ideal - it’s always Array unless you’re subclassing or doing something unreasonable, including when destructured. Sticking to purity is how you get the Promise statics, which break when you do the idiomatic thing and destructure them.
+
+[05:34:23.097] <bakkot>
+the Array behavior seems kind of odd because it's not actually helpful for a subclass - if the subclass is relying on `Subclass.of(x)` working, then it probably also expects `[x].map(Subclass.of)` to work, not to make a base Array
+
+[05:34:30.247] <bakkot>
+so if you're subclassing you're gonna have to override anyway
+
+[05:34:38.067] <bakkot>
+at which point, why bother having `of` look at the receiver at all?
+
+[05:35:46.805] <bakkot>
+(specifically, the Array behavior seems kind of odd relative to the simpler option of just always making a base Array)
+
+
+2022-10-02
+[02:19:27.277] <Jack Works>
+> <@nicolo-ribaudo:matrix.org> Being able to use the method without a receiver is nice though, because I can do `const { of } = Array` and then directly use it (for the people that don't trust "other code" to not mess with built-ins)
+
+I believe these people are minority. Most devs won't do that 
+
+[21:21:27.840] <ljharb>
+in my experience, i think most devs will do that
+
+[23:11:56.895] <snek>
+i've never seen anyone except tc39 delegates and nodejs contributors do that
+
+
+2022-10-03
+[05:19:43.919] <littledan>
+Maybe the version without the cute destructuring use is a little more popular?
+
+
+2022-10-05
+[16:34:47.091] <ljharb>
+i mean, the airbnb style code tends to recommend that, so i'm not sure why you'd not have seen it more broadly
+
+[16:35:03.762] <ljharb>
+certainly nobody outside that group will do it for robustness reasons tho :-)
+
+[20:10:04.634] <ptomato>
+jmdyck: do you have any follow up on https://github.com/tc39/ecma262/pull/2781#discussion_r981535579? I can join the editor call if it's needed today; just give me a bit of advance notice
+
+[20:13:23.591] <ptomato>
+I will add the assertion there if it really has to be there, but I'd prefer that it be part of the task of specifying the web reality of code like `Date.UTC(NaN, NaN)` and I'd prefer not to block this PR on that
+
+[21:29:43.596] <jmdyck>
+ptomato: I responded in the PR.
+
+
+2022-10-11
+[22:15:57.649] <shu>
+we might've accidentally made template literal arrays eternal again?
+
+[22:16:44.165] <shu>
+we (chrome) recently discovered the note for [[TemplateMap]] in https://tc39.es/ecma262/#table-realm-record-fields is not true, because, well, WeakMaps and WeakRefs exist
+
+[22:44:23.294] <Ashley Claymore>
+It seems to just not be true in general. The array could still be reachable by anything live having a reference to it. The array can be passed around. Unless it means the literal accessing of the [[array]] field rather than the value?
+
+[22:45:35.790] <shu>
+good point, i think that note is probably in general wrong
+
+[22:46:04.832] <shu>
+but the original intention was assuming no live strong references to the template array, we _could_ collect it if the parse node was no longer reachable
+
+[22:47:59.188] <Ashley Claymore>
+That seems OK? Even if the array is in a WeakRef. Or is there a risk to making that collection observable?
+
+[22:48:07.126] <shu>
+but it is not in fact unobservable to collect them, because of weakrefs
+
+[22:48:50.782] <shu>
+i think we should clarify that note because it's saying a collecting implementation strategy is allowed because of unobservability, which is false
+
+[22:49:13.749] <shu>
+maybe we don't need to say anything more than "it's observable in weak collections and weakrefs and that's fine"
+
+[22:50:43.003] <shu>
+it's also not very clear to me what a Parse Node becoming unreachable means
+
+[22:51:01.188] <shu>
+now that we talk about liveness for other things in the spec, we should give these the same treatment
+
+[22:51:01.328] <Ashley Claymore>
+When can parse nodes be collected? Eval and script tags?
+
+[22:51:20.206] <shu>
+beats me!
+
+[22:51:26.084] <shu>
+they're technically spec fiction
+
+[22:51:51.402] <shu>
+oh no, maybe not, because functions hold on to them?
+
+[23:05:08.331] <bakkot>
+yeah, functions hold on to them
+
+[23:05:27.142] <bakkot>
+and that's how you'd normally re-manifest it: `` () => tag`foo` `` or whatever
+
+[23:10:18.506] <shu>
+but the only way we would collect them is if the toplevel Script or Module that has the root Parse Node itself becomes unreachable at some point
+
+[23:10:27.696] <shu>
+and that i guess is currently up to the host
+
+[23:41:06.174] <bakkot>
+the Script is not reachable from code, from the POV of the spec
+
+[23:41:40.156] <bakkot>
+like if you just have `` tag`foo` `` in your program, not in a closure, then after the main body of the script runs you can collect the array for that template
+
+[23:41:44.004] <bakkot>
+(ignoring WeakRefs, and assuming `tag` doesn't create a longer-lived reference)
+
+[23:43:53.851] <shu>
+isn't the entry point to parse a script from the host though?
+
+[23:45:32.464] <shu>
+anyway that part isn't so important
+
+[23:46:31.020] <shu>
+we should say that the liveness of the template array literal is tied to the liveness of the Parse Node, which may be observed by weak collections and weak refs
+
+
+2022-10-14
+[03:12:57.106] <Domenic>
+rbuckton: I'm trying to figure out what's included and what's not included in proposal-explicit-resource-management with regards to async resources. There's still `@@disposeAsync`, but... no syntactic support for calling it?? Is that right?
+
+[03:14:09.693] <Domenic>
+I very much appreciate the analysis of web platform & Node.js objects BTW
+
+[09:39:12.457] <nicolo-ribaudo>
+Does ecmarkup support something like `break;`?
+
+Or in order to do this:
+```
+1. Let _found_ be *null*.
+2. For each Record _x_ of _y_, do
+   1. If ..., then
+      1. Set _found_ to _x_.
+      2. Break.
+```
+
+Do I have to manually iterate over y?
+```
+1. Let _found_ be *null*.
+2. Let _len_ be the length of _y_.
+3. Let _i_ be 0.
+4. Let _stop_ be *false*.
+2. While _i_ < _len_ and _stop_ is *false*, do
+   1. If ..., then
+      1. Set _found_ to _x_.
+      2. Set _stop_ to *true*.
+   2. Set _i_ to _i_ + 1.
+```
+
+
+[10:00:57.229] <Jack Works>
+```
+1. Let _wrapperList_ be a List of the same length with _y_ whose each element _O_ is ! OrdinaryObjectCreate(*null*, « [[WrappedSpecValue]] ») and _O_.[[WrappedSpecValue]] has been set to the coresponding value in _y_ in _y_'s order.
+2. Let _finder_ be a new Abstract Closure with parameters (_currentValue_) that captures ... and performs the following steps when called:
+    1. If ..., then
+        1. Return *true*.
+    2. Return *false*.
+3. Let _finderF_ be CreateBuiltinFunction(_finder_, 1, "", « »).
+4. Let _foundResult_ be ! Call(%Array.prototype.find%, ! CreateArrayFromList(_wrapperList_), « _finderF_ »).
+5. If _foundResult_ is *undefined*, then
+    1. ...
+6. Let _matched_ be _foundResult_.[[WrappedSpecValue]].
+```
+
+Just a joke LOL
+
+[12:18:52.678] <sachag>
+hi all! just a quick message to let you know that I've started work on the 2022 edition of the State of JS survey
+
+[12:19:02.357] <sachag>
+there's an open GitHub thread to collect feedback here: https://github.com/Devographics/surveys/issues/47
+
+[14:27:56.360] <littledan>
+Thanks for reaching out sachag!
+
+[15:27:54.312] <bakkot>
+nicolo-ribaudo: it does not support `break`. easiest thing in your case is probably
+
+```
+1. Let _found_ be *null*.
+1. For each Record _x_ of _y_, do
+   1. If _found_ is *null* and ..., then
+      1. Set _found_ to _x_.
+```
+or similar
+
+[15:28:16.901] <bakkot>
+though you _can_ early exit AOs with `Return` so an alternative is to factor out an AO, if it makes sense to do so in your case
+
+[15:40:07.152] <annevk>
+no KitKats for you
+
+[21:58:56.432] <rbuckton>
+> <@domenicdenicola:matrix.org> rbuckton: I'm trying to figure out what's included and what's not included in proposal-explicit-resource-management with regards to async resources. There's still `@@disposeAsync`, but... no syntactic support for calling it?? Is that right?
+
+For now, yes. Syntactic support is still planned, but it was suggested that we reduce the scope of the proposal in an effort to reach Stage 3. Syntactic async dispose is still under debate due to concerns about the implicit `await` that is introduced. See https://github.com/tc39/proposal-explicit-resource-management/issues/101 for the current status of that issue.
+
+
+2022-10-15
+[08:33:43.439] <Domenic>
+rbuckton: Got it. That's unfortunate. In that case, I think it'd be better to remove all async dispose stuff, as there's no incentive for at least the web platform to add a bunch of aliases/wrappers without syntax support.
+
+[18:11:52.127] <snek>
+reading this really makes we had some way to make first class functions call locations. https://github.com/acdlite/rfcs/blob/first-class-promises/text/0000-first-class-support-for-promises.md
+
+[18:12:01.773] <snek>
+currently you can only do that for tagged templates :(
+
+
+2022-10-16
+[16:42:53.108] <Jack Works>
+> first class functions call locations
+
+[16:42:54.933] <Jack Works>
+what is that?
+
+[17:06:06.391] <nicolo-ribaudo>
+Maybe something like https://astexplorer.net/#/gist/08ef948999a34f5e37da8cf9ca9c38ff/46948e5f05780b6f56789736aa0822f841a51f79 (output in bottom right), even if I'm doing it for JSX and not for calls, where I'm passing an object stored in a top-level variable to every root JSX element, so that when it's rendered multiple times I know if it was generated by the same source code
+
+[17:20:24.268] <Jack Works>
+Interesting 🤔
+
+[17:26:30.908] <Luca Casonato>
+I have sooo many use cases for stuff like this. But most of them are probably rather confusing because they rely on this implicit source location state which I think is very non obvious to beginners. Not sure how I feel about it yet
+
+[17:31:35.308] <nicolo-ribaudo>
+`typeof arguments.callLocationToken === "symbol"` 😎
+
+[17:42:08.409] <Jack Works>
+😂
+
+[17:42:33.183] <Jack Works>
+arguments.caller
+
+
+2022-10-17
+[03:13:03.157] <Justin Ridgewell>
+I had a similar thought reading it. It seems like it make it possible to use any hooks in conditions codepaths. But, it’d only work if the component directly calls the hook, any indirection (like a custom hook) and we’d need to know the call locations if everything in the stack to differentiate.
+
+[04:45:24.270] <Ashley Claymore>
+being able to useContext conditionally is a nice follow on, and makes sense that the context can serve as the tracking marker.  Not being able to use{State,Effect} conditionally still seems fine, as conditional state is a bit like having a class where the code `delete`s a field while its not using it instead of setting it to `undefined`
+
+[04:46:30.357] <Ashley Claymore>
+the choice to mutate the promise object rather than require it to be memoized surprised me, considering react is usually all about immutability. 
+
+[13:50:32.298] <littledan>
+> <@domenicdenicola:matrix.org> rbuckton: Got it. That's unfortunate. In that case, I think it'd be better to remove all async dispose stuff, as there's no incentive for at least the web platform to add a bunch of aliases/wrappers without syntax support.
+
+The rationale for the async dispose stuff in the web platform would be something like:
+- This solves the confusion where you don't know whether a disposal is something you need to wait for, by sorting things into two different names which aren't conflated by default
+- The AsyncDisposeStack library helps compose these, making this protocol directly useful
+
+[13:50:46.563] <littledan>
+Domenic: I don't fully understand how important it is to correct the current conflation that the web platform does (where the same method name is used for both sync and async disposal). If we don't add add the async disposal protocol, we'd have to decide whether web platform objects which have a logically asynchronous disposal should implement Symbol.dispose anyway (at the risk that some usages of these disposals should wait for the "commit" to complete, but the syntax does not provide this). How do you think the web platform should answer this question?
+
+[13:51:04.095] <littledan>
+(also a question for annevk :)
+
+[14:10:08.922] <annevk>
+littledan: I'd need more context to be useful. I might have read something about this at some point, but I forgot :-)
+
+[14:34:15.149] <littledan>
+You might start at https://github.com/tc39/proposal-explicit-resource-management#relation-to-dom-apis (and earlier in that doc) and https://github.com/tc39/proposal-explicit-resource-management/issues/91
+
+[14:34:51.516] <littledan>
+IMO the protocol itself and web platform implementation of it is a huge thing about this proposal's value, and would be worth it to add even if we didn't have the syntax
+
+[14:38:46.367] <littledan>
+in particular, I think composing disposables is a big thing, and it will be useful for frameworks to be able to tie into a common construct for this (probably this assertion should be validated with actual framework authors...)
+
+[14:39:44.406] <littledan>
+I do think we need a strong web platform review and roughly agreed-on integration plan before this goes to Stage 3
+
+[14:42:10.400] <annevk>
+Interesting, we did talk about this at some point. For addEventListener(), is there some way dispose could integrate with AbortSignal instead?
+
+[14:42:39.054] <annevk>
+Perhaps it invokes AbortController's abort(). Which then does a bunch of cleanup.
+
+[14:42:59.681] <littledan>
+yeah, I guess this is an addition I'd make to the integration plan above, that disposing an AbortController would abort it.
+
+[14:43:30.926] <littledan>
+(my intuitions here are largely based on a conversation I had with wycats)
+
+[14:46:21.598] <annevk>
+I guess in general I wonder how much of this can be done through signals instead. I've been kinda seeing that as our "cleanup API".
+
+[14:46:44.618] <littledan>
+what do you mean by signals?
+
+[14:47:06.206] <annevk>
+https://dom.spec.whatwg.org/#aborting-ongoing-activities
+
+[14:47:19.064] <littledan>
+oh AbortSignals
+
+[14:48:08.579] <annevk>
+I call them signals as they're somewhat more general-purpose these days (and that's how the dictionary member is called, well in the singular)
+
+[14:48:27.484] <annevk>
+Though the documentation doesn't reflect that terribly well
+
+[14:48:34.504] <littledan>
+makes sense, the term signal is just a bit overloaded in the ecosystem...
+
+[14:49:39.611] <littledan>
+yeah I guess my intuition is that a signal is a more flexible thing in the same space and a bit less convenient, which is why I thought that Symbol.dispose would generalize the set of things that you can abort
+
+[14:49:41.556] <annevk>
+As in, do we want Worker's terminate() to be pluggable in some way or should Worker just take a signal
+
+[14:50:13.055] <littledan>
+it's sort of convenient to just call the method directly on the thing, rather than keeping around some other object
+
+[14:50:18.579] <littledan>
+so... you might want both versions
+
+[14:50:40.803] <littledan>
+(not extremely satisifying, the duplication)
+
+[14:51:01.294] <annevk>
+Yeah maybe, exploring that seems worthwhile as part of stage 2-3
+
+[14:51:48.795] <littledan>
+yeah we could really use more WHATWG/DOM input here. I'm glad that Ron got this started with a proposal but we need more conversation here.
+
+[14:57:55.701] <annevk>
+To get back to the earlier question, I think I agree with Domenic that it would be good if adding an @@ thing provided a benefit of sorts other than a consistent name. I could see that still being the case without syntax if it always returned a promise for the async case, which seems unlikely to be what the web platform currently offers. But syntax support does seem nicer.
+
+[14:58:56.046] <littledan>
+One reason the syntax is delayed/omitted is because there's strong interest in an RAII-style syntax for this feature, but it'd be weird if we had a totally implicit `await` pause at the end of the block
+
+[14:59:50.127] <littledan>
+I advocated for just focusing on the sync case for now, and being OK with these async disposals being launched off into space (I think this makes sense for cases that are like resource cleanup, though not for cases that are about committing storage)
+
+[15:00:24.842] <littledan>
+an async disposal construct would probably look more block-like (as in Python `with` statements), but this is less usable for common sync disposal cases, where a flat RAII-style thing is more usable.
+
+[15:49:41.090] <littledan>
+I guess AbortSignal has no way to wait for something to be committed...
+
+[17:32:20.118] <rbuckton>
+> <@annevk:matrix.org> Perhaps it invokes AbortController's abort(). Which then does a bunch of cleanup.
+
+Does `AbortController` have a concept of "I should never be aborted"? In C#, a `CancellationTokenSource` can be disposed without calling `cancel()`, in which case it can never be canceled and any registered subscriptions or linked tokens can be GC'd. I'd love to see something like that for `AbortController`/`AbortSignal`, since I'm not 100% sure I agree that disposing of an `AbortController` should cause an abort.
+
+[17:33:24.668] <rbuckton>
+> <@annevk:matrix.org> To get back to the earlier question, I think I agree with Domenic that it would be good if adding an @@ thing provided a benefit of sorts other than a consistent name. I could see that still being the case without syntax if it always returned a promise for the async case, which seems unlikely to be what the web platform currently offers. But syntax support does seem nicer.
+
+There are plenty of built-in symbols that are unrelated to syntax.
+
+[18:00:48.347] <littledan>
+rbuckton: What do you think of the growing use in the web platform of AbortSignal as a way to dispose of things?
+
+[18:52:42.181] <rbuckton>
+Unfortunately, userland use of `AbortSignal` via the `abort` event isn't a 100% reliable mechanism for disposal. The `abort` event uses DOM event dispatch, which is asynchronous, and thus won't work well with the semantics of `using` with respect to error aggregation (nor any potential `Symbol.exitContext` extension in the future that might allow for control over error suppression). It also doesn't release the event listeners when the controller is aborted, which can hold onto references that should be GC'd.
+
+[18:54:11.934] <rbuckton>
+I don't think `AbortSignal` is the right primitive from a resource management perspective, though its fine as a async coordination primitive.
+
+[19:03:10.244] <rbuckton>
+That said, DOM built-ins aren't handled in the same way that userland `abort` event handlers are. They are privileged and abort synchronously, but the dual nature of sync abort for built-ins and async abort for userland has the potential to cause confusion.
+
+[19:03:58.770] <littledan>
+I guess coming up with a shared understanding of this area would be good
+
+[19:04:21.801] <littledan>
+we shouldn't really have two mechanisms that are parallel due to disagreements about how the same problem should be approached
+
+[19:14:44.381] <bakkot>
+> The `abort` event uses DOM event dispatch, which is asynchronous
+
+... is it?
+
+```
+let controller = new AbortController();
+let signal = controller.signal;
+
+signal.addEventListener('abort', () => { console.log('aborted'); });
+controller.abort();
+console.log('after calling abort');
+```
+prints "aborted" before it prints "after calling abort"
+
+[19:17:44.126] <bakkot>
+by "asynchronous" do you mean "errors thrown by event listeners aren't propagated to the person who called `.abort()`"? because I'd imagine that's a solvable problem (`controller.abort(null, { handleErrors: true })` or something)
+
+[20:01:47.465] <rbuckton>
+Partially, while I admit my original impression was that `abort` event handlers were invoked in a later turn, there is still the issue that errors are reported out of band from the invocation, and that built-ins are handled before `"abort"` callbacks regardless of the order things are attached to the signal.
+
+[20:03:39.049] <rbuckton>
+Either way, my concern stands. If `using controller = new AbortController()` were to abort on dispose, I'd like a way to prevent that from happening so that `abort` event listeners aren't triggered in the event my code runs to completion successfully.
+
+[20:06:52.552] <rbuckton>
+I tend to lean more towards the behavior here, based on my prior experience: https://learn.microsoft.com/en-us/dotnet/api/system.threading.cancellationtokensource.dispose?view=net-7.0. `CancellationTokenSource.Dispose()` does not cancel
+
+[20:08:24.357] <ptomato>
+with the way that cancellations are used in GNOME, which is the other platform I'm familiar with that has such a facility, it wouldn't work well if [`Gio.Cancellable`](https://gjs-docs.gnome.org/gio20~2.66p/gio.cancellable) aborted on dispose
+
+[20:08:48.377] <rbuckton>
+Mostly because the link between `using` and `"abort"` event listeners firing isn't immediately obvious, so its fairly easy to write code that only expects to be triggered while the operation is still active.
+
+[20:11:30.273] <bakkot>
+on the other hand,
+
+```
+using controller = new AbortController();
+let pages = await Promise.all(urls.map(url => fetch(url, { signal: controller.signal }));
+// automatically cancels outstanding requests if any request fails
+```
+
+would be really nice
+
+[20:11:44.752] <bakkot>
+(I don't yet have an opinion on this either way, just thinking through use cases)
+
+[20:21:49.134] <rbuckton>
+either way, you need to be able to model both behaviors. 
+```js
+// option 1: cleanup but don't abort on dispose:
+using controller = new AbortController();
+
+// this could also be: `using _ = controller.enter();` or some better name
+using stack = new DisposableStack();
+stack.defer(() => controller.abort());
+
+let pages = await Promise.all(urls.map(url => fetch(url, { signal: controller.signal }));
+// automatically cancels outstanding requests if any request fails
+
+stack.move(); // empties out stack
+
+// no longer tries to abort for any errors that follow.
+
+// controller is disposed. since it is no longer usable, callbacks etc. can be GC'd
+```
+
+```js
+// option 2: abort on dispose
+using stack = new DisposableStack();
+const controller = stack.use(new AbortController());
+
+let pages = await Promise.all(urls.map(url => fetch(url, { signal: controller.signal }));
+// automatically cancels outstanding requests if any request fails
+
+stack.move(); // empties out stack
+
+// no longer tries to abort for any errors that follow.
+
+// controller isn't disposed, any closure that captures and holds a reference to `controller` will prevent GC of `abort` callbacks
+```
+
+[20:24:19.900] <rbuckton>
+I prefer option 1 because its more GC friendly wrt/closures. If disposing the controller doesn't abort it, but instead makes it unusable and frees references to held "abort algorithms" or userland `abort` event handlers, then it doesn't matter if a closure holds a reference to the controller since everything it was holding can be GC'd. Option 2 doesn't have that benefit.
+
+[20:25:07.987] <bakkot>
+hmmm, yeah; on the other hand it makes the simple case a lot uglier
+
+[20:25:09.701] <rbuckton>
+Also, option 1 can be simplified by introducing a method on `AbortController.prototype` that lets you opt-in to "abort-on-dispose" semantics.
+
+[20:26:20.805] <bakkot>
+yeah
+
+[20:27:09.831] <rbuckton>
+> <@bakkot:matrix.org> hmmm, yeah; on the other hand it makes the simple case a lot uglier
+
+Not if you have some kind of "enter abort context" method like I mentioned above, i.e.:
+```js
+using controller = new AbortController();
+using ctx = controller.enterAbortOnDisposeContext(); // needs a better name.
+let pages = await ...;
+ctx.exit(); // exit the context without triggering dispose
+```
+
+[20:27:46.220] <bakkot>
+right, I just mean it makes the simple case uglier unless you also add other stuff
+
+[20:28:11.694] <rbuckton>
+Defining such lifetime contexts is well within the domain of resource management (see Python's `contextlib`)
+
+[20:28:34.427] <bakkot>
+I could also imagine instead having a `AbortController.AutoCancel` constructor, so `using controller = new AbortController.AutoCancel()` would give you a controller with the auto-cancel behavior
+
+[20:28:48.378] <rbuckton>
+You say simple case, but both the "i want to abort on dispose" and the "i don't want to abort on dispose" scenarios are equally as valid.
+
+[20:29:36.565] <bakkot>
+mm... I agree they are both _valid_, but personally I anticipate wanting the "abort on dispose" semantics several orders of magnitude more often than I want the "don't want abort on dispose" semantics, and I expect this is true of almost all JS code
+
+[20:29:46.900] <rbuckton>
+My examples illustrate how to do the same thing regardless of each behavior.
+
+[20:30:09.649] <bakkot>
+(at least if I have understood correctly that the only use case for disposal-without-abort is for GC)
+
+[20:30:54.933] <bakkot>
+and yes I agree it will be possible to accomplish either semantics regardless of which the language makes simple, but I would like to make the common case the simple one, as a general rule
+
+[20:31:05.058] <rbuckton>
+> <@bakkot:matrix.org> mm... I agree they are both _valid_, but personally I anticipate wanting the "abort on dispose" semantics several orders of magnitude more often than I want the "don't want abort on dispose" semantics, and I expect this is true of almost all JS code
+
+I'm not sure I agree.
+
+[20:31:39.249] <bakkot>
+(which case is more common is of course an empirical question I could be entirely wrong about; this is all off-the-cuff intuition)
+
+[20:31:42.981] <rbuckton>
+I'd rather make the case that is less likely to unexpectedly trigger unwanted behavior the easiest to accomplish.
+
+[20:32:10.987] <bakkot>
+hm, well, I think I would be more surprised by not-abort-on-dispose than abort-on-dispose, right?
+
+[20:32:36.862] <rbuckton>
+Similar to how `DisposableStack.from()` seems like it would be common, but it's also wrong.
+
+[20:33:03.371] <rbuckton>
+Does an `AbortController` abort if it is GC'd?
+
+[20:33:16.301] <bakkot>
+No
+
+[20:34:24.186] <bakkot>
+I think I also disagree about which semantics are more likely to be surprising here, and how bad the surprising behavior is in each case.
+
+the only thing AbortController right now does is cancellation, so it is natural to assume that `using x = new AbortController` is going to have the disposal semantics related to cancellation (i.e. abort-on-dispose). If you see that code but it doesn't do the thing it looks like (i.e. it just does GC), you're probably going to have a resource leak (e.g. requests will not be cancelled) which is very surprising to you, and you might well not even notice it (a fetch request not being cancelled is not an error you will likely notice).
+
+[20:34:25.564] <rbuckton>
+While its expected that there will be cases that don't follow that behavior, in general disposables should try to be "better than just GC"
+
+[20:36:01.137] <bakkot>
+on the other hand, if `using x = new AbortController` _does_ do cancellation, and you're expecting it not to (... in which case, why did you write that code in the first place? were you looking for the GC semantics? JS developers probably are not looking for the GC semantics), what's the bug you get? probably an error in the happy path case? so you will almost certainly notice the error
+
+[20:36:22.741] <rbuckton>
+One of the big things I wanted for the cancellation proposal was the ability to clean up complex cancellation graphs when _not_ canceled. That is something that has never made it to `AbortController`/`AbortSignal`.
+
+[20:38:37.722] <bakkot>
+I agree that's a reasonable thing to want, I just expect JS devs will not want that nearly as often as they want "cancel outstanding fetch requests as soon as other simultaneous requests failed"
+
+[20:39:40.217] <bakkot>
+I suppose in principle we could solve the "people having the wrong expectations" problem by not making `AbortController` disposable at all, and instead adding _two_ new properties (`.cleanupOnDispose` and `.abortOnDipsose`, say) each of which is disposable in different ways
+
+[20:40:01.083] <rbuckton>
+Its perfectly reasonable to want an easy way to make that work, but I still believe it's the wrong default behavior. I'd honestly rather `AbortController` not be disposable at all than to abort on dispose.
+
+[20:44:05.244] <rbuckton>
+Something like this is fairly easy to write in user code, or to build into the DOM API:
+
+```js
+class AbortRegion {
+  #controller;
+  constructor(controller) {
+    this.#controller = controller;
+  }
+  preventAbort() {
+    this.#controller = null;
+  }
+  [Symbol.dispose]() {
+    const controller = this.#controller;
+    this.#controller = null;
+    controller?.abort();
+  }
+}
+
+...
+const controller = new AbortController();
+using region = new AbortRegion(controller);
+... // abort on error
+region.preventAbort();
+... // no longer abort on error
+```
+
+[20:57:47.844] <bakkot>
+It would be helpful I think to have more examples of places where you specifically want cleanup-but-not-cancel
+
+[20:58:22.889] <bakkot>
+I am mostly thinking about `fetch`, and cancelling a completed request doesn't do anything, so doing the cancellation isn't problematic
+
+[20:59:46.432] <bakkot>
+is the concern things which can't handle being cancelled after they complete, or cases where you no longer want the ability to cancel things which are still in progress?
+
+[21:01:27.450] <bakkot>
+I guess cases like `addEventListener(x, y, { signal })` probably fall into the second bucket
+
+[21:03:19.304] <ptomato>
+you mentioned the use case of sending concurrent fetch requests and cancelling them all when one fails; there's also the case of starting concurrent async operations that aren't redundant with each other and Promise.all'ing them, like reading multiple different config files
+
+[21:03:57.765] <ptomato>
+(neither redundant with nor dependent on, I mean)
+
+[21:05:47.502] <rbuckton>
+I'm more concerned about userland, since `signal.addEventListener("abort", () => { someDestructiveCleanupAction(); })` is likely and every userland "abort" handler would need some way to be informed it _shouldn't_ execute when the operation completed successfully.
+
+[21:06:55.632] <rbuckton>
+Ideally, that would be having a mechanism that makes the controller unusable (i.e., cannot abort it), and removes all `abort` handlers such as a `.preventAbort()` method. However, if that exists _that_ is what cleanup would entail so I'd argue _that_ is what should happen when disposed.
+
+[21:09:54.400] <rbuckton>
+That's the case I _want_ to be the common case, but its not feasible currently without additions to the DOM API. Its important to keep in mind that an `AbortController` will usually outlive the request that uses its `signal`. That means there's almost always a period of time after requests complete successfully where the controller _shouldn't_ be aborted.
+
+[21:11:14.197] <rbuckton>
+built-ins generally don't care since they're spec'd not to, but its much more complex and cumbersome to do so in user code.
+
+[21:12:44.543] <bakkot>
+well, usually just a `if (this.#done) return` will suffice, but yes it is something you have to handle
+
+[21:12:59.649] <bakkot>
+something you probably should be handling either way
+
+[21:17:07.647] <rbuckton>
+> <@bakkot:matrix.org> well, usually just a `if (this.#done) return` will suffice, but yes it is something you have to handle
+
+That's glossing over the fact you a) have to communicate that its done, b) may need to coordinate between multiple subscribers that only have the `AbortController`/`AbortSignal` in common, c) may be using third-party code that doesn't have a mechanism to signal disinterest.
+
+[21:19:44.736] <rbuckton>
+`AbortController` has no mechanism to signal disinterest other than "never call `abort` and let the controller be GC'd", so if we intend to have `using` on an AbortController mean you can't do that (because `abort` will always be called), we need _some_ mechanism to opt out. And that opt-out mechanism is _exactly_ what I would expect dispose to do if it exists.
+
+[21:27:00.436] <bakkot>
+Sorry, I mean, making your cancelable thing robust against calling "abort()" after the thing has finished is just a matter of doing `if (this.#done) return` (in the signal listener)
+
+[21:28:18.494] <bakkot>
+If everything is robust against `abort` being called after the thing has finished, then calling `abort` when disposing of the controller should be harmless, generally
+
+[21:29:14.478] <bakkot>
+(except in the rare case that you are done with the controller _before_ you are done with all of the things it controls)
+
+[21:51:21.483] <rbuckton>
+"after the thing has finished" is still glossing over the issue. Knowing "the thing has finished" is actually the crux of my concern. Having a means for an `AbortController` signal disinterest is far cheaper than defending against an incorrect `abort` for all the reasons I mentioned above.
+
+[21:52:15.818] <rbuckton>
+Even if you're done with it, the controller still lives until its signal has GC'd, which in turn keeps everything else alive it's holding.
+
+[21:52:24.701] <bakkot>
+I am not understanding the reasons you think it's difficult for a cancelable thing to defend against an incorrect abort.
+
+[21:52:46.955] <bakkot>
+or rather "an abort which happens after the thing is finished", which I would not think is incorrect personally.
+
+[21:53:45.883] <rbuckton>
+Its not difficult, its time consuming. You have to write scaffolding to handle that case for every single userland "abort" handler. Other implementations don't have this issue, because the ability to signal disinterest is baked in.
+
+[21:55:04.090] <bakkot>
+You're almost certainly going to want do that anyway because someone calling `.abort` after your thing is finished is a totally normal thing to happen
+
+[21:55:18.917] <rbuckton>
+Its far too easy to write code that doesn't handle "abort" well. That's not so much a concern if you can just drop the controller on the floor, but if `AbortController` aborts on dispose and every new StackOverflow example has `using controller = ...`, we've just made folks lives a lot harder.
+
+[21:57:40.355] <bakkot>
+Assuming cancel-on-dispose semantics, the only reason you'd see `using controller = ...` is if it's _useful_ to call `.abort`, so we haven't made anyone's lives harder
+
+[21:58:02.287] <bakkot>
+presumably if we had a `using _ = controller.cancelOnDipose` helper, instead of cancel-on-dispose semantics, then the stackoverflow example in question would have that line instead
+
+[21:58:27.633] <rbuckton>
+Here's an example: Someone writes a website that asynchronously requests a page of data from the server. They use `signal.addEventListener("abort", () => { someElement.innerHTML = "Request aborted" })`, and all is well and good because they only call `.abort()` when they need to.
+
+[21:59:29.059] <rbuckton>
+Now someone makes a change to this working code and switches `const` to `using`. Now, after the page of data is presented successfully, it is then replaced with a "Request aborted" message.
+
+[22:01:47.458] <rbuckton>
+Many users don't write extremely defensive code in event handlers (i.e., "click", "mousemove", etc.), and they haven't had to do so for `AbortController` up until now because you can simply just drop it on the floor. `using` and abort-on-dispose now creates this action-at-a-distance that can be hard to pin down.
+
+[22:02:27.764] <rbuckton>
+That, plus it doesn't make sense to abort a completed operation. 
+
+[22:03:52.381] <bakkot>
+yes, changing your code can cause it to have different behavior. presumably they switched `const` to `using` because they _wanted_ it to cancel at the end of the block. this does not really seem problematic  to me?
+
+[22:04:57.837] <bakkot>
+The whole design of AbortSignal is that it can be passed to multiple things, so that someone might reasonably want to cancel a different operation in a group even after a particular member of the group is done, so I definitely do not agree with "it doesn't make sense to abort a completed operation"
+
+[22:09:56.054] <Kris Kowal>
+I think we all agree that whomever calls `abort` is not in a position to know whether any or all of a tree of dependent operations have completed.
+
+[22:10:57.289] <Kris Kowal>
+And that calling `abort` should be a noöp for any part of the dependent operations that have already completed.
+
+[22:12:00.947] <Kris Kowal>
+(Yes, you saw technically correct but still insufferable use of diaeresis in noöp here first. Tell a friend.)
+
+[22:12:56.167] <bakkot>
+If we do in fact all agree on that then I don't know what we're disagreeing about
+
+[22:17:24.365] <bakkot>
+anyway like I said I don't yet have firm opinions on what we should do here. my only strongly-held opinions are a.) it would be nice if _something like_ my "cancel outstanding requests if any request fails" example were easy and b.) usability of that case should be prioritized above usability of the "I want to make things easier to GC" case
+
+[22:19:34.927] <bakkot>
+personally I am not yet convinced that it would be problematic to make AbortController disposal do cancelation but I am not dead set on that particular solution
+
+[22:22:24.995] <Kris Kowal>
+If we agree about all that, it’s possible that we also agree that EventTarget is a poor choice of base type for AbortSignal, since it’s up to the user to check whether the signal won or lost the completion race. My feeling is definitely that it’s a poor design. Cancellation tokens should _resemble_ and compose like promises, except that they can only fail, and their completion bit should be synchronously observable.
+
+[22:24:15.230] <Kris Kowal>
+And, at that, they should compose with promises such that `await Promise.race([cancelled, undefined])` is a sensible way to bail early if already cancelled.
+
+[22:37:55.428] <bakkot>
+well, given that AbortController already exists and is ubiquitous it's not all that useful to worry about ways its design could have been better
+
+[22:44:20.216] <rbuckton>
+with linking registrations and the ability to signal disinterest, we could have these capabilities in a single place rather than requiring every user roll their own defense mechanism to handle completion/disinterest.
+
+[22:46:23.953] <rbuckton>
+> <@bakkot:matrix.org> The whole design of AbortSignal is that it can be passed to multiple things, so that someone might reasonably want to cancel a different operation in a group even after a particular member of the group is done, so I definitely do not agree with "it doesn't make sense to abort a completed operation"
+
+Linking registrations (i.e., one or more AbortControllers linked to one or more other AbortControllers) specifically addresses this use case.
+
+[22:48:04.988] <rbuckton>
+Years ago when I proposed a `CancelToken` API, I expressly argued for linking registrations and the ability to signal disintrest/cleanup. Some of these things have been slowly making their way to AbortController, so there is hope.
+
+[22:54:16.583] <rbuckton>
+With an `AbortSignal.prototype.canBeAborted`, for example, you can write optimized code paths that avoid subscribing to the signal to begin with. With an `AbortController.prototype.close()` that sets `canBeAborted` to `false` and removes all registrations/abort handlers, you can free up swaths of memory related to abort callbacks that will never be executed. That _should_ exist and is, IMO, probably the single most important thing a cancellation system should do aside from actually signaling cancellation, and is exactly what I'd expect `Symbol.dispose` to do. All other features of a robust cancellation system (linking registrations, building cancellation graphs, etc.) can be built on subscribing to cancellation and signaling disinterest. You cannot efficiently write them (with good memory/GC) without the ability to signal disinterest and cleanup.
+
+[23:03:50.401] <littledan>
+Probably popular opinion which might not be so well-informed: We need to find a way to solve these issues without adding tons of switches 
+
+[23:10:31.727] <littledan>
+(Or at least, we should avoid adding switches. I don’t really understand the problem Ron is describing)
+
+[23:14:33.558] <Domenic>
+Lots of discussion here while I was sleeping, but I think my main belief that web platform integration without syntax is not valuable still stands. I hope you all work on the syntax for async disposes.
+
+[23:15:14.479] <rbuckton>
+Some of it is described in the original cancellation proposal: https://github.com/tc39/proposal-cancellation/tree/master/stage0, but I recall there were some open issues to add a linking registration mechanism (even if its just something like `AbortSignal.race()` or the like).
+
+
+2022-10-18
+[09:41:35.106] <Jack Works>
+is there a way to get a native function in ECMAScript that do the following thing: `(f) => f()`? `this` and `arguments` are not important in my use case
+
+[09:43:29.801] <Jack Works>
+oh I got it. `Function.prototype.call.bind(Function.prototype.call)`
+
+[17:47:12.760] <ljharb>
+`Function.call.bind(Function.call)` works too :-)
+
+[18:01:47.222] <TabAtkins>
+What's the reason for doing that rather than just writing `f=>f()`? This way is shorter, clearer, and safer since it's 100% syntax.
+
+[18:22:01.905] <littledan>
+pOiNtFrEe PrOgRaMmInG iS mOrE eLeGaNt
+
+[18:31:43.099] <ptomato>
+`Function.call.bind(Function.call)` has more `.` than `f=>f()`, so I don't get it
+
+[18:32:12.242] <littledan>
+this is the academic usage where "point" means a named variable
+
+[18:32:26.687] <ptomato>
+I know, just shitposting
+
+[18:36:40.991] <Jack Works>
+> <@tabatkins:matrix.org> What's the reason for doing that rather than just writing `f=>f()`? This way is shorter, clearer, and safer since it's 100% syntax.
+
+To make sure the debugger won't step in anything 
+
+[18:36:52.105] <Jack Works>
+It will bring better debug experience 
+
+[18:37:11.034] <TabAtkins>
+Ah I see, ok
+
+[18:38:03.342] <Jack Works>
+https://twitter.com/jackworks_asref/status/1567372760573440000
+
+[18:38:24.310] <Jack Works>
+Nowadays I write proxies in this way
+
+[20:44:59.570] <shu>
+should've called it pointless programming
+
+[20:56:08.234] <bakkot>
+need a directive which says "debuggers should not stop in this function"
+
+[21:11:31.730] <rbuckton>
+Like C#'s `[DebuggerStepThrough]` attribute. Maybe someday a `@debugger.StepThrough` meta decorator?
+
+
+2022-10-19
+[01:42:27.348] <Domenic>
+I'm pretty sure this is exactly what types-as-comments was designed for!
+
+
+2022-10-20
+[16:16:25.900] <Mathieu Hofman>
+> <@pchimento:igalia.com> `Function.call.bind(Function.call)` has more `.` than `f=>f()`, so I don't get it
+
+We've also noticed significant performance improvements with the latter for our `uncurryThis` when going from `fn => (thisArg, ...args) => apply(fn, thisArg, args);` to `bind.bind(bind.call);`
+
+[20:16:13.410] <TabAtkins>
+I mean it doesn't surprise me with that level of indirection and temporary object creation
+
+[20:27:16.675] <shu>
+bound functions have special representation that's cheaper, and also special calling stubs i think
+
+[20:32:44.057] <snek>
+nodejs's movement to primordials drove a lot of improvements in v8 there
+
+[20:32:50.927] <snek>
+cuz it uses lots of super ugly .bind hacks
+
+[20:32:58.368] <snek>
+and reflect.call/construct
+
+[20:33:31.432] <littledan>
+I think web uses of .bind were also part of what drove improvements
+
+[20:34:18.170] <littledan>
+there was a weird period of time when microbenchmarks showed you should switch from .bind to arrow functions, and then I guess the two constructs were racing for a time
+
+
+2022-10-25
+[17:10:39.077] <ptomato>
+is the notation _record_.[[<_nameOfField_>]] OK to use in ECMA-262? it's used plenty in ECMA-402, but there are no examples of it in 262 as far as I can see
+
+[17:12:03.342] <ryzokuken>
+"the field _name_ of _record_" was suggested
+
+[17:21:58.105] <ptomato>
+with angle brackets?
+
+[17:23:21.628] <ryzokuken>
+no, I just realized you meant it _with_ the brackets
+
+[17:23:47.822] <nicolo-ribaudo>
+Is _name_ a variable?
+
+[17:24:13.928] <ryzokuken>
+yeah
+
+[17:24:26.123] <ryzokuken>
+same as _nameOfField_
+
+[17:27:32.758] <bakkot>
+ecma262 does not use that notation currently, and we as editors would generally prefer to avoid it if at all possible
+
+[17:27:49.880] <bakkot>
+what's the context in which you need that?
+
+[17:32:53.136] <ptomato>
+just wondering about phrasing like https://github.com/tc39/proposal-temporal/pull/2429/files#diff-ceec2609082b71fe76df3f43d148b97d667dde310f51a514141886246bf3fc74R1058
+
+[17:34:31.470] <ptomato>
+"Set the field of _record_ whose name is _fieldName_ to _value_" seems like it could be better expressed, and indeed ECMA-402 consistently does "Set _record_.[[<_fieldName_>]] to _value_"
+
+[17:45:25.143] <bakkot>
+Personally I would just write out the fields, instead of trying to use a loop
+
+[17:45:58.970] <bakkot>
+cc shu ^
+
+[17:50:44.644] <ptomato>
+fair enough. perhaps this is a good reason to move https://github.com/tc39/how-we-work/pull/119 forward so we could stick that in there? 😇
+
+[17:55:12.801] <shu>
+i would strongly prefer to write out the fields instead of using a loop
+
+[17:56:28.783] <shu>
+using a loop over table has at least two major downsides for the reader. 1) the table is non-local, so i have to open another window or something to match up 2) it results in hard to understand state-keeping between iterations that are really just mystified ways to apply some logic to a particular field
+
+[17:56:39.562] <shu>
+both of which are directly avoided by just writing the fields out inline
+
+[19:15:45.623] <ptomato>
+shu: bakkot: so, [this](https://github.com/tc39/proposal-temporal/pull/2429/commits/50fef673293645db37945fb6084b1e91e59e44fd)?
+
+[19:18:35.890] <ptomato>
+that doesn't seem to me like an improvement for the reader, but that opinion is based on a survey of exactly one reader (me) 😄
+
+[19:59:37.457] <shu>
+yes
+
+[20:00:05.092] <shu>
+i consider that an improvement as a reviewer of temporal patches
+
+[20:43:21.892] <nicolo-ribaudo>
+As a first-time reader of the temporal spec, the new version looks more readable to me
+
+[20:47:33.562] <nicolo-ribaudo>
+There are more things to read, but they require less effort
+
+[20:52:57.947] <snek>
+wasm people say our spec is pretty good for automated mechanization (in comparison to the c++ one 😄)
+
+[20:53:23.137] <shu>
+lol suck it formalisms
+
+[20:54:08.006] <snek>
+webassembly is the easiest though because they have formal semantics in the spec for *every* operation :)
+
+[21:02:45.290] <bakkot>
+lol that screenshot is old
+
+[21:03:08.103] <bakkot>
+you can tell because we actually replaced the "result of evaluating |x|" thing with "Evaluation of |x|" so that it would be more consistent
+
+[21:03:20.317] <snek>
+can't win them all
+
+[21:03:35.134] <snek>
+but its still a lot better than c++ which is just a paragraph of vague requirements
+
+[21:03:59.386] <shu>
+yet c++ is faster. curious
+
+[21:04:21.838] <snek>
+maybe you're on to something here
+
+[21:04:34.714] <snek>
+kevin can you disable all the lint rules in ecmarkup
+
+[21:05:03.950] <bakkot>
+jugglinmike pointed me to the commonmark tspec the other day https://spec.commonmark.org/0.30/
+
+[21:05:14.668] <bakkot>
+which is similarly... difficult to mechanize, let us say
+
+[21:06:51.856] <bakkot>
+incidentally my dad contributed to the C++ spec; the very first paragraph of any specification I ever read was this one: https://timsong-cpp.github.io/cppwp/n4861/temp.expl.spec#8
+
+[21:07:07.346] <bakkot>
+which is, in fairness, deliberately opaque
+
+[21:07:17.694] <bakkot>
+it is deliberately opaque so that people won't read the last line, which is a limerick
+
+[21:07:19.657] <snek>
+oh my god
+
+[21:08:24.841] <shu>
+i am mostly appreciating that comments in code listings are in proportional serif?
+
+[21:11:08.371] <snek>
+i guess this technically is a proportion https://gc.gy/134437262.png
+
+
+2022-10-26
+[18:25:23.855] <nicolo-ribaudo>
+Why doesn't `reduce` take a `thisArg` parameter?
+
+[18:31:40.365] <bakkot>
+presumably because it already has a different optional parameter?
+
+[20:00:07.207] <Kris Kowal>
+Indeed, and `reduce` is arity sensitive so you can’t throw another optional argument after it.
+
+[20:01:29.035] <Kris Kowal>
+```
+> [].reduce(() => {})
+Uncaught TypeError: Reduce of empty array with no initial value
+    at Array.reduce (<anonymous>)
+> [].reduce(() => {}, undefined)
+undefined
+```
+
+[20:04:10.766] <Kris Kowal>
+In a parallel universe where Pepsi and Coke products coëxist in peace, the `basis` argument of `reduce` is required and `thisArg` is optional on the end.
+
+[20:05:15.603] <bakkot>
+it would not make sense to make the `basis` required; there are plenty of things which support some add/join/whatever operation but which do not have an identity 
+
+[20:08:12.807] <bakkot>
+(assuming by `basis` you mean the initial value, anyway)
+
+[20:08:46.887] <Kris Kowal>
+Yeah, as in `basis` and `recursive step`. `reduce` is induction with a funny name.
+
+[20:09:28.711] <Kris Kowal>
+Could be worse. Like, `fold`.
+
+[20:09:41.134] <bakkot>
+`fold` is at least physically evocative
+
+[20:10:03.457] <Kris Kowal>
+I’m speaking from a place of caffeine. Please take all above in jest.
+
+[20:37:12.904] <nicolo-ribaudo>
+Thanks to both of you!
+
+[20:38:02.167] <nicolo-ribaudo>
+I have another "why?" 😄
+
+Why do we need to disallow line terminators between `yield` and `*`? Just for consistency with non-`*` `yield`?
+
+[20:39:53.220] <bakkot>
+my guess - again just a guess - is to preserve the possibility of `*` as a prefix operator, as in `yield\n*x`
+
+[20:40:41.915] <bakkot>
+though actually that doesn't really make the situation better, come to think
+
+[20:40:43.370] <bakkot>
+yeah I dunno
+
+[20:41:03.860] <nicolo-ribaudo>
+That operator screams "ASI hazard" very loudly :P
+
+[20:42:27.597] <bakkot>
+eh, so does `+`
+
+[20:42:40.451] <bakkot>
+`+x === 1 && console.log('x is 1')`
+
+[20:42:48.056] <bakkot>
+I guess probably don't write that code though
+
+
+2022-10-27
+[02:20:57.802] <bakkot>
+what do people do if they want to take the maximum of an with like 200k items in it, such that `Math.max(...arr)` overflows
+
+[02:21:03.749] <bakkot>
+does this just not happen?
+
+[02:21:32.338] <bakkot>
+context: I am thinking about how `Math.sum` should work - it could take an iterable, which seems like the obvious thing, but then it wouldn't match `Math.max`
+
+[03:13:44.837] <ljharb>
+you’d probably slice it and max the slices? but i think it largely doesn’t happen
+
+[03:15:00.009] <ljharb>
+however I’d assume that it should be possible for engines to handle too-large arg arrays that are spread into a call to a builtin function?
+
+[03:24:31.090] <bakkot>
+it is possible in principle but difficult in practice; none of the major engines support passing an array of length 1e6 in my testing
+
+[03:31:13.221] <bakkot>
+I would if we could reasonably overload `Math.max` such that if you call it with exactly one argument, and that argument is an object, it does a lookup of `Symbol.iterator` on that object and then uses that
+
+[03:31:18.559] <bakkot>
+possibly this is a bad idea though
+
+[03:31:48.629] <bakkot>
+probably someone out there is somehow relying `Math.max([0, 1])` being NaN
+
+[03:36:08.200] <Kris Kowal>
+> <@bakkot:matrix.org> what do people do if they want to take the maximum of an with like 200k items in it, such that `Math.max(...arr)` overflows
+
+At some point, I ran into this with `splice`, because it was useful to funnel insertion and deletion operations through a single method. I ended up adding an `swap(index, count, replacements) => void` that was `splice` but not-variadic and also didn’t return a useless `slice`.
+
+[03:39:06.526] <Kris Kowal>
+I think the bigger concern with unadic overloads of `min` and `max` would be the behavior of `Math.min(...array)` for arrays that happen to only have one value.
+
+[03:40:33.525] <Kris Kowal>
+Perhaps it makes more sense to leave `Math` behind and `Number.min,max,sum`.
+
+[03:41:22.566] <Kris Kowal>
+Also `String.join(iterable)`
+
+[04:02:59.461] <bakkot>
+I would not want to have both `Math.max` and also `Number.max`, especially with different behaviors
+
+[04:03:48.939] <bakkot>
+> `Math.min(...array)` for arrays that happen to only have one value
+
+with my suggestion this would only be problematic if the first value in the array happened to be an object with a Symbol.iterator method (or such that accessing that property was side-effecting, I guess)
+
+[04:04:19.834] <bakkot>
+which seems unlikely, or at least unlikely-ish
+
+[04:45:44.754] <Richard Gibson>
+I for one don't support that kind of overloading. If such behavior is to be added to the standard library, it should be in the form of new functions that always read `Symbol.iterator`.
+
+[04:56:56.766] <bakkot>
+Richard Gibson do you think `Math.sum` should be such a new function, inconsistent with `Math.max`? or would you want like a `Math.maxList` and `Math.sumList` so they could be consistent?
+
+[05:00:09.259] <Richard Gibson>
+the latter. We've got precedent for Math functions that operate on an arbitrary number of values to accept each one as an argument, so new Math functions that accept an arbitrary number of values from an iterable should indicate that distinction by a common naming pattern.
+
+[05:11:32.844] <Richard Gibson>
+similar to how `Array.from` process its argument as an iterable but `Array` does not
+
+[05:41:24.659] <bakkot>
+python's `max` appears to be overloaded exactly as I suggested above, incidentally
+
+[05:41:41.653] <bakkot>
+and their `sum` only takes an iterable
+
+[05:42:35.641] <bakkot>
+I guess their `max` isn't _exactly_ as I suggested; if you pass it exactly one item it assumes it's iterable and throws if not
+
+[05:42:44.785] <bakkot>
+which, alas, we could not do at this point
+
+[05:46:26.716] <Jessidhia>
+was wondering about “what if you want to sum more than one iterable”, and the obvious answer is to spread them, but that’d be an eager operation that’d result in double iteration and extra GC garbage; perhaps that’s a use case for concat in iteratorhelpers, or perhaps I’m just overthinking
+
+[05:59:22.214] <bakkot>
+Jessidhia: yeah, concat in iterator helpers would work, though that's not in V1; flatmap serves the same purpose though
+
+[05:59:48.841] <bakkot>
+`Math.sumList(Iterator.from(arrayOfIterables).flatMap(x => x))`
+
+[06:00:30.591] <bakkot>
+`sumList` is a terrible name for this API though; hope someone can come up with a better one
+
+[06:16:39.806] <Richard Gibson>
+my bikeshed vote would be `sumFrom`, aligning with `Array.from`
+
+[06:20:49.422] <bakkot>
+I don't hate it
+
+[06:21:31.987] <bakkot>
+also if we do add `Math.sum` (the argument-list-taking version, by contrast to the iterable-taking version) can we make it throw if any of the things are not already numbers, instead of casting
+
+[06:22:09.364] <bakkot>
+I don't want `Math.sum([1])` to work; the fact that `Math.max([1])` works is horrifying
+
+[07:12:22.261] <Ashley Claymore>
+> <@bakkot:matrix.org> what do people do if they want to take the maximum of an with like 200k items in it, such that `Math.max(...arr)` overflows
+
+I use a for-loop instead if not confident on limit of array length 
+
+[21:44:16.163] <TabAtkins>
+yup, or that's simple enough that I feel okay doing an `arr.reduce((a,b)=>Math.max(a,b))`
+
+[21:44:34.052] <TabAtkins>
+(I don't use `reduce` if the operation is more than a single simple expression, but this qualifies)
+
+
+2022-10-28
+[02:55:34.401] <Jack Works>
+> <@tabatkins:matrix.org> yup, or that's simple enough that I feel okay doing an `arr.reduce((a,b)=>Math.max(a,b))`
+
+Isn't that a performance waste? You can split them into slices of thousands instead of one by one
+
+[03:00:57.508] <TabAtkins>
+In the rare cases I care about that, maybe
+
+[04:48:40.414] <Jack Works>
+An array with 2^32-1 (is that maximum argument count?) Is also rare case
+
+[04:55:19.043] <Jessidhia>
+2^32-1 is the maximum array size, but the problem here is arguments being capped at 2^20-ish in some engines
+
+[06:30:59.187] <bakkot>
+a lot less in some cases; safari tops out at 2^16, on my machine
+
+[13:41:22.488] <tolmasky>
+It is my understanding that the grammarkdown ( https://github.com/rbuckton/grammarkdown ) does not generate a parser for a provided grammar -- is that correct? Also, is the .grammar file in there ( https://github.com/rbuckton/grammarkdown/blob/main/spec/grammarkdown.grammar ) considered to be the official "spec" for the grammar used in the ECMAScript spec?
+
+[15:32:22.440] <rbuckton>
+Grammarkdown is not a parser generator, no. Also, the grammar files in the project are not authoritative
+

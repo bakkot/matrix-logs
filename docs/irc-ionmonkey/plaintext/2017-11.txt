@@ -1,0 +1,2470 @@
+2017-11-01
+[08:33:05.000] <ddmitry>
+Hi everybody. I have a question about exceptions in Ion compiler. Lets see that code for example: throw 42;
+
+[08:34:34.000] <ddmitry>
+When we return from C++ js::Throw we immediatly jump into HandleException(ResumeFromException* rfe)
+
+[08:35:17.000] <ddmitry>
+and then only for Ion we "Search each inlined frame for live iterator objects, and close them"
+
+[08:37:17.000] <ddmitry>
+What inlined frames are? It is a all materialized frames on stack? Or frame received by inlining? (joke).
+
+[08:43:03.000] <ddmitry>
+BTW, each inlined frame has SnapshotIterator. What is it? I've read this page (https://wiki.mozilla.org/IonMonkey/Bailouts#OSI_Point) but it's too short.
+
+[13:37:00.000] <tcampbell>
+When js throws and exception from Ion, we search for the outer catch block and and prepare to jump to it. In the process we leave Ion-compiled machine code and re-enter either baseline or interpreter for the catch block.
+
+[13:39:15.000] <tcampbell>
+When Ion has inlined calls, it doesn't build the normal call frames and so when we hit an exception or a bailout-to-baseline, we recreate the stack frames that would have existed if baseline were running instead of Ion.
+
+[13:40:09.000] <tcampbell>
+This allows us to catch exceptions in frames that have been inlined in Ion by pretending we were running in baseline all along with the stack layout baseline would use.
+
+[20:04:27.000] <evilpie>
+jandem: still around?
+
+[20:06:42.000] <jandem>
+evilpie: yep
+
+[20:07:58.000] <evilpie>
+so for bug 1412527 we unbox object/symbol/strings unchecked correct? https://dxr.mozilla.org/mozilla-central/source/js/src/jit/TypePolicy.cpp?q=%2Bfunction%3A%22js%3A%3Ajit%3A%3AComparePolicy%3A%3AadjustInputs%28js%3A%3Ajit%3A%3ATempAllocator+%26%2C+js%3A%3Ajit%3A%3AMInstruction+%2A%29%22&redirect_type=single#249
+
+[20:10:18.000] <jandem>
+evilpie: we should check that
+
+
+2017-11-02
+[05:51:59.000] <mano7onam>
+arai: why two for loops in guardObjectType? Are objects and groups of objects considered separately? And why do there need to see GC?
+
+[05:52:48.000] <arai>
+which loops?
+
+[05:52:54.000] <arai>
+can you please point to source?
+
+[06:03:56.000] <arai>
+mano7onam: ^
+
+[06:20:54.000] <arai>
+okay, I figured out the question. let me think
+
+[10:59:26.000] <jandem>
+evilpie: see http://searchfox.org/mozilla-central/rev/423b2522c48e1d654e30ffc337164d677f934ec3/js/src/frontend/BytecodeEmitter.cpp#7535
+
+[10:59:33.000] <jandem>
+iternext is only emitted for plain for-in
+
+[11:00:03.000] <evilpie>
+oh right you brought back iternext with different semantics
+
+[11:00:15.000] <jandem>
+yeah it's just a hint for Ion now
+
+[11:18:55.000] <arai>
+mano7onam: MacroAssembler::guardObjectType is checking 2 things.  if given object is one of known singletons, or if given object is included in one of known object groups
+
+[11:21:28.000] <arai>
+mano7onam: then, what do you mean by "see GC" ?
+
+[13:07:46.000] <mano77onam>
+arai: there is using ImmGCPtr(object) gc pointer to object (in movq operation with parameter ImmGCPtr there is something connected with relocations)
+
+[14:14:50.000] <arai>
+mano7onam: we should make sure the pointer value doesn't become invalid while compilation
+
+[14:15:16.000] <arai>
+that's my understanding for the reason why using ImmGCPtr
+
+[17:10:09.000] <bbouvier>
+time to dive in into cacheIR for me! my wip patch which should be making ion->wasm calls fast actually provokes baseline calls into wasm, it appears
+
+[17:26:16.000] <tcampbell>
+fun!
+
+
+2017-11-03
+[09:46:14.000] <bbouvier>
+please send help i'm drawn in baseline ic code
+
+[09:46:36.000] <bbouvier>
+somehow something is incorrect and it crashes at some point, but i haven't changed things in this code, so i suspect unbalanced stack or something
+
+[12:55:56.000] <bbouvier>
+jandem, ping
+
+[12:56:19.000] <bbouvier>
+jandem, planning to add a new JSFunction kind for wasm functions, since their storage needs to be slightly different for the purpose of the JITs, is it ok?
+
+[12:56:35.000] <bbouvier>
+see an excerpt from my patch, just the diff of jsfun.h: https://colle.delire.party/?82052a72ba7e0dbe#JntLd4WI1BAOSSN9NRsuPRdAtZQJKSNa1RbQBIHn/zo=
+
+[12:59:26.000] <jandem>
+bbouvier: wat is the Native in this case?
+
+[13:00:02.000] <jandem>
+bbouvier: fwiw WasmNative and Native could both store |native| at offset 0, then fun->native() could static_assert that and just do a load
+
+[13:00:31.000] <bbouvier>
+jandem, the native is the same as the previous one (WasmCall with 2 extended slots)
+
+[13:01:02.000] <bbouvier>
+jandem, the goal is to reuse the same code pattern that's used for most ion functions: load(JSFunction, offsetOfNativeOrScript), then loadBaselineOrIonRaw
+
+[13:01:27.000] <bbouvier>
+since this pattern is repeated almost everywhere, having it working for wasm implies minimal changes to have ion optimized calls into wasm
+
+[13:01:42.000] <jandem>
+bbouvier: ok that makes sense
+
+[13:01:56.000] <bbouvier>
+(i've got a patch that does that, but i'm afraid the approach is fragile, because in certain contexts we really want the native, in other ones we could have the optimized jit->wasm entry)
+
+[13:02:46.000] <bbouvier>
+i've spent half a day debugging an issue in baseline, because it was expecting the native in this case, not the optimized exit; then the stub was shared between wasm natives and regular natives, which took some debugging time too
+
+[13:03:30.000] <bbouvier>
+jandem, does this sound reasonable to you? for this one i'm planning to request a lot of fuzzing, because it might break in a million ways (patch is far from ready, but wanted to acknowledge the plan first)
+
+[13:05:08.000] <jandem>
+bbouvier: makes sense to me I think, but depends on the final patch :)
+
+[13:05:15.000] <jandem>
+but so far looks reasonable
+
+[13:05:49.000] <bbouvier>
+jandem, cool, thanks!
+
+[13:06:08.000] <jandem>
+np :)
+
+[13:06:09.000] <bbouvier>
+also, there are many places for improvement: wasm calls in ion seem to trigger a LCallGeneric all the time... (unless my patch changed that)
+
+[13:06:28.000] <bbouvier>
+also we create a This etc. but we don't need to; wasm doesn't use it
+
+[13:06:53.000] <jandem>
+we should only do that for JSOP_NEW
+
+[13:07:36.000] <bbouvier>
+let's see if it reproes before my patch
+
+[13:08:07.000] <bbouvier>
+also: now i understand much better baseline \o/
+
+[13:08:40.000] <bbouvier>
+call ICs haven't been migrated to cache ir, right?
+
+[13:09:20.000] <jandem>
+no 
+
+[13:09:34.000] <jandem>
+there are some CacheIR Call ICs for some natives
+
+[13:09:48.000] <jandem>
+but the main ones have to be migrated still
+
+[13:11:47.000] <tcampbell>
+My first worry for this stuff is bailout
+
+[13:12:20.000] <tcampbell>
+That's what broke hardest with super call and spread call
+
+[14:45:38.000] <bbouvier>
+what does ion do to check that a called function didn't fail? (i.e. throw or OOM)
+
+[14:45:59.000] <bbouvier>
+hmmm, i guess it just calls through HandleThrow somehow and this unwinds all the frames
+
+[14:55:50.000] <tcampbell>
+bbouvier: my understanding is that either you called throw a VM call for an invoke, or if you are calling a jit function it triggers the unwind itself at source of error
+
+[14:57:36.000] <tcampbell>
+https://searchfox.org/mozilla-central/source/js/src/jit/CodeGenerator.cpp#4316-4319
+
+[14:59:04.000] <bbouvier>
+tcampbell, yes, that's also my understanding
+
+[14:59:33.000] <tcampbell>
+how does wasm report fail?
+
+[15:00:08.000] <bbouvier>
+unwinds the entire stack first, then the entry stub jumps to an error reporting stub
+
+[15:00:20.000] <tcampbell>
+ah
+
+[15:00:29.000] <bbouvier>
+when wasm called into ion, then the wasm stack is unwound at the same time than the ion stack
+
+[15:00:48.000] <bbouvier>
+and now i'm looking at error recovering when ion called into wasm
+
+[15:01:17.000] <bbouvier>
+for this case, i think we can have the ion entry stub call into HandleThrow
+
+[15:01:36.000] <bbouvier>
+or maybe HandleBailout, not sure
+
+[15:03:33.000] <tcampbell>
+you've noticed the fun stuff about computing stub return addresses on bailout?
+
+[15:04:24.000] <tcampbell>
+things like https://searchfox.org/mozilla-central/source/js/src/jit/BaselineBailouts.cpp#1083-1095
+
+[15:04:50.000] <tcampbell>
+there are a few bits of magic I've been meaning to make more obvious
+
+[15:05:09.000] <nbp>
+bbouvier: "ion entry stub call into HandleThrow" sounds good to me.
+
+[15:05:35.000] <nbp>
+bbouvier: as long as this is only the ion->wasm trampoline.
+
+[15:09:09.000] <nbp>
+jandem: Do you think I should expect any issue at generating a fixup-block within IonBuilder?
+
+[15:09:45.000] <tcampbell>
+what do you mean by "fixup-block"
+
+[15:09:47.000] <nbp>
+jandem: currently we "disable" the compilation if we see an OSR block from part of the code which are not reachable, such as a break in a ctach block
+
+[15:10:17.000] <nbp>
+tcampbell: http://searchfox.org/mozilla-central/source/js/src/jit/ValueNumbering.cpp#426
+
+[15:10:31.000] <tcampbell>
+thanks
+
+[15:10:47.000] <tcampbell>
+I really need to study the valuenumbering pass one of these days
+
+[15:11:07.000] <jandem>
+nbp: hard to say..
+
+[15:11:07.000] <nbp>
+jandem: tcampbell: Removing branches from IonBuilder leads to the removal of branches needed to reach the loop, if we OSR the same loop in the Interpreter & Baseline without re-entering the function.
+
+[15:11:54.000] <jandem>
+how hard is it to not prune such branches?
+
+[15:11:55.000] <nbp>
+jandem: tcampbell: Thus causing the same issue, which would disable the Ion compilation, due to one optimization
+
+[15:12:56.000] <nbp>
+to not prune, implies that we should at least keep one path from the entry to the loop headers which has the OSR block.
+
+[15:13:28.000] <tcampbell>
+so this only applies if we've added an OSR first?
+
+[15:13:36.000] <nbp>
+yes
+
+[15:16:13.000] <nbp>
+our CFG does not have back-edges at the beginning, so retrieving the shortest path to the loop header might not be the most efficient thing to do.
+
+[15:35:29.000] <tcampbell>
+I was confused by your typemonitor patch jandem, until I realized it was the current system that was confusing and your new version makes way more sense
+
+[15:40:16.000] <jandem>
+tcampbell: \o/
+
+[17:20:49.000] <bbouvier>
+tcampbell, hopefully i should stay away from bailouts :} i think 1. either ion fails, and if we've called from wasm it's fine since we use jit::HandleException; 2. or wasm fails, unwinds its own frames, then from the ion->wasm entry frame, jump/call to jit::HandleException too
+
+[17:22:41.000] <nbp>
+bbouvier: There is worse than bailouts, there is what I would call that "bailout ahead-of-time".
+
+[17:23:06.000] <nbp>
+bbouvier: basically the question, is whether you support something such as f.arguments through the wasm frames.
+
+[17:23:33.000] <bbouvier>
+no
+
+[17:23:56.000] <nbp>
+bbouvier: and if you assign it to the proper activation.
+
+[17:24:11.000] <nbp>
+bbouvier: "f" is a JS function.
+
+[17:24:20.000] <nbp>
+bbouvier: not a wasm function
+
+[17:24:23.000] <bbouvier>
+nbp, i don't get what you're asking at all
+
+[17:24:32.000] <bbouvier>
+nbp, plus it's mfbt here and mfweekendt even, so
+
+[17:24:36.000] <bbouvier>
+nbp, have a great one ;)
+
+[17:25:15.000] <nbp>
+bbouvier: I was saying, there hard dark corner where you don't want to step in … Mwahahah …
+
+[17:25:23.000] <nbp>
+s/hard/are/
+
+
+2017-11-06
+[15:38:08.000] <jandem>
+bbouvier: should scheduling win64 jobs work on awfy?
+
+[15:38:12.000] <jandem>
+bbouvier: i get an error
+
+[15:38:19.000] <jandem>
+IOError: [Errno 2] No such file or directory: 'output/info.json'
+
+[15:38:35.000] <jandem>
+and also urllib2.HTTPError: HTTP Error 404: Not Found
+
+[15:38:39.000] <jandem>
+when downloading the build
+
+[15:50:00.000] <bbouvier>
+ha, let me have a look
+
+[16:36:33.000] <lth>
+/me doesn't know the last time he got to write a 7-deep 'for' loop
+
+[16:37:31.000] <tcampbell>
+/me pretends he didn't hear that
+
+[16:39:12.000] <lth>
+hey, it's O(1), all the arrays are short and fixed length :)
+
+[16:40:03.000] <bbouvier>
+7 deep levels of loops? you just lost an inliner friend ;)
+
+[16:40:51.000] <tcampbell>
+by the time I read down to layer 7 I would probably forget what layer 1 was trying to accomplish
+
+[16:56:47.000] <jandem>
+bbouvier: i'll see if I can spend some time profiling that this week
+
+[16:56:59.000] <jandem>
+probably some easy wins
+
+[16:57:20.000] <jandem>
+i guess some of these might be ES6
+
+[20:46:35.000] <evilpie>
+jandem: @bmeurer has been tweeting about it a bunch, maybe something relevant to us as well
+
+
+2017-11-07
+[05:26:12.000] <mano7onam>
+nbp: There is a questons about deoptimization: Where is machine state is writing in CodeGenerator? 
+
+[05:29:49.000] <mano7onam>
+nbp: And do I understand correctly that all that everything that was stored in the CompactBuffer then will became pointer to BailoutStack?
+
+[07:44:00.000] <mano7onam>
+nbp: and which difference between bailout with ins->recoversInput() and without: https://ibb.co/g5PZsb?
+
+[08:08:51.000] <mano7onam>
+nbp: About writing machine state I mean where in code generator in emitting snapshot is happens dumping machine state registers?
+
+[10:34:54.000] <nbp>
+mano7onam: This is not in the code generator but in the generic trampoline function which should call pushRegsInMask.
+
+[10:35:58.000] <nbp>
+mano7onam: bailout() / bailoutIf() would both generate out-of-line code which will push the snapshot offset and jump to the trampoline function.
+
+[10:36:53.000] <nbp>
+mano7onam: bailout() will encode a snapshot, and any snapshot can have recovered inputs.
+
+[11:37:32.000] <lth>
+bbouvier++
+
+[11:37:45.000] <lth>
+(rewritten test cases found a couple of bugs)
+
+[11:41:01.000] <jandem>
+nbp: "Have we ever added test cases under js/src/tests our-self?" - we do that all the time
+
+[12:59:53.000] <nbp>
+jandem: really, I never did.
+
+[13:00:04.000] <nbp>
+jandem: I only added tests to js/src/jit-test.tests
+
+[13:00:24.000] <jandem>
+me too mostly
+
+[13:00:41.000] <jandem>
+but i think we often add to js/src/tests for new features
+
+[13:42:19.000] <bbouvier>
+lth, yayy
+
+[13:42:48.000] <bbouvier>
+nbp, i did for SIMD.js, since it's a language feature
+
+[13:47:15.000] <nbp>
+bbouvier: ok, so we should remove them?
+
+[13:47:20.000] <nbp>
+:P
+
+[13:57:01.000] <bbouvier>
+nbp, when cretonne supports SIMD in wasm, yep
+
+[13:58:41.000] <nbp>
+/me don't see the relation between JS language features and Cretonne implementation.
+
+[13:59:13.000] <bbouvier>
+SIMD.js can be removed when there's an alternative to use SIMD
+
+[13:59:19.000] <bbouvier>
+in the web browser environment
+
+[13:59:26.000] <bbouvier>
+so in my opinion, it should be when cretonne implements it in wasm
+
+[13:59:39.000] <bbouvier>
+but that's open to discussion, of course
+
+[14:00:32.000] <bbouvier>
+nbp, which reminds me, you've got a great argument re: marketing and the new AWFY benchmark. I wish there was somebody in charge of making these kinds of decision, so far it's been distributed with no clear stakeholders, although AWFY could have impact on marketing, PR, etc 
+
+[14:07:23.000] <nbp>
+bbouvier: I guess PR would be the right person to ask, as they are trying to control our communication lately.
+
+[14:07:30.000] <nbp>
+s/person/persons/
+
+[14:07:46.000] <nbp>
+^ from what I undertsand of the last email from naveed
+
+[14:07:58.000] <nbp>
+(one of the last email)
+
+[14:12:41.000] <bbouvier>
+nbp, right, but there's more issues than just this one: there's no defined process for adding a benchmark, etc. Who should approve or reject, in general?
+
+[14:13:03.000] <bbouvier>
+i'll think about it and write something, because that's too much of my head space taken over by AWFY at the moment
+
+[14:14:23.000] <nbp>
+bbouvier: If you need a peer to proof read, comment, and improve this process document, feel free to CC me.
+
+[14:15:09.000] <nbp>
+bbouvier: and maybe we should discuss that with the team in mid-December, and delay new benchmarks until then.
+
+[15:30:56.000] <bbouvier>
+lth, around?
+
+[15:31:01.000] <lth>
+yeah
+
+[15:31:19.000] <bbouvier>
+lth, i'm thinking of killing wasm test mode (because it's in the way for implementing fast jit->wasm paths), any thoughts about it?
+
+[15:31:48.000] <lth>
+bbouvier: wasm test mode?
+
+[15:31:56.000] <lth>
+(i probably know what that is but nothing comes to mind this second)
+
+[15:31:59.000] <bbouvier>
+the assertions would be converted to wasm assertion functions (e.g. for i64, doing i64.const {expected}, call $func, i64.ne, if, unreachable, end)
+
+[15:32:14.000] <bbouvier>
+lth, the special mode used to test for int64 and custom NaN payloads
+
+[15:32:21.000] <lth>
+ah
+
+[15:32:28.000] <lth>
+aaaaah
+
+[15:32:33.000] <bbouvier>
+in this mode, one can pass an object in place of int64 arg to wasm, and wasm will return i64 / custom NaN values as objects
+
+[15:32:38.000] <lth>
+yes
+
+[15:32:41.000] <lth>
+i use that quite a lot
+
+[15:32:46.000] <lth>
+for i64
+
+[15:32:57.000] <lth>
+what will we do instead
+
+[15:33:12.000] <bbouvier>
+so i'm proposing to have a way to describe the assertions we expect to hold
+
+[15:33:19.000] <bbouvier>
+and then have the test function generate the assertion function and call it
+
+[15:33:33.000] <lth>
+well...
+
+[15:33:35.000] <bbouvier>
+the wasm spec suite does use in-wasm functions to do these assertions
+
+[15:35:12.000] <lth>
+that's ok i guess, but it needs to be better than assertEqI64, which makes assumptions I find did not hold in my tests
+
+[15:36:09.000] <bbouvier>
+which assumptions are you thinking about?
+
+[15:36:11.000] <lth>
+i suppose if i really need to get at the values i can go via a memory array
+
+[15:36:33.000] <lth>
+bbouvier: it can't handle arbitrary combinations of number x int64
+
+[15:36:52.000] <bbouvier>
+ha right
+
+[15:37:12.000] <bbouvier>
+lth, i think the new way would just write the expected value you pass it as a string, so everything that the wasm text->binary pass can handle will work
+
+[15:37:30.000] <lth>
+mkay
+
+[15:39:01.000] <bbouvier>
+i'm afraid that if the parser silently swallows a number, it will fail later and we'd spent a lot of time figuring out what the issue is...
+
+[15:39:45.000] <lth>
+/me needs to reboot, computer completely wonky. back on in five.
+
+[16:21:46.000] <jandem>
+bbouvier: did you have a chance to look at the awfy-try issue?
+
+[16:33:02.000] <bbouvier>
+jandem, oops no sorry :/ what was it again?
+
+[16:33:22.000] <bbouvier>
+lth, testing my approach on wasm NaNs makes wonders: 6 files changed, 129 insertions(+), 238 deletions(-)
+
+[16:33:39.000] <bbouvier>
+so much code supporting such a small testing feature
+
+[16:33:39.000] <lth>
+bbouvier: will you fix my pending patches too :)
+
+[16:33:42.000] <lth>
+yeah
+
+[16:34:29.000] <lth>
+bbouvier: was there some type of extra protocol for this that blocked fast calls?
+
+[16:35:11.000] <jandem>
+bbouvier: win64 try build didn't work
+
+[16:35:18.000] <bbouvier>
+lth, in the entry, if we were in wasm testing mode, we'd call through a function that reads the JS object attributes and packed them into the right byte patterns.
+
+[16:35:40.000] <jandem>
+bbouvier: https://pastebin.mozilla.org/9072211
+
+[16:35:58.000] <bbouvier>
+lth, while i could have done this for the jit path too (with an extra call in the entry), it seemed that this was adding a lot of harness to support a small feature, leading to over engineering
+
+[16:36:07.000] <lth>
+sure
+
+[16:42:42.000] <bbouvier>
+jandem, i'll open a bug and forward to the automation team, i see what's going on
+
+[16:43:12.000] <jandem>
+bbouvier: merci!
+
+[16:55:19.000] <bbouvier>
+lth, sneak peak in bug 1415224, if you want to comment the API (it's not pretty, but in most cases it would be hidden in a function that would generate the test on our behalf)
+
+
+2017-11-08
+[03:53:34.000] <mano7onam>
+nbp: Where Compact Buffer with set of recover instructions stored in memory? Snapshot iterator created from IonScript, just construct object from pointer to memory. But when compact buffer write all data to this piece of memory?
+
+[04:03:13.000] <mano7onam>
+nbp: In link in CodeGenerator.cpp ? copyBailoutTable, copyRecovers, copySnapshots?
+
+[04:11:13.000] <tcampbell>
+mano7onam: yeah in link code https://searchfox.org/mozilla-central/source/js/src/jit/CodeGenerator.cpp#9963-9964
+
+[04:34:16.000] <mano7onam>
+tcampbell: Thank you)
+
+[06:09:28.000] <ddmitry>
+Hi guys, what is the main purpose of out of line code? For example getNameCache, we jump into this OOL code and go to Native VM call. Then we can patch the entry of OOL code for this getNameCache and jump directly in specific stub for this cache that we previously found, right?
+
+[10:51:19.000] <nbp>
+mano7onam: just out of curiosity, what do you want to do with SpiderMonkey?
+
+[13:10:27.000] <nbp>
+tcampbell: jandem: djvj-ic: arai: evilpie: Jit meeting in 1 hour.
+
+[13:10:45.000] <arai>
+oops
+
+[13:10:57.000] <arai>
+I need to go back home
+
+[13:11:05.000] <arai>
+nbp: thanks :)
+
+[13:11:19.000] <nbp>
+arai: you don't have to be present every meeting ;)
+
+[13:11:59.000] <arai>
+yeah, but I have some progress
+
+[13:12:28.000] <nbp>
+arai: the time is also one hour earlier since the last times, since we switch to Winter time in Europe, and the meeting time is in UTC
+
+[13:17:28.000] <nbp>
+arai: already back home?
+
+[13:25:40.000] <arai-mobile>
+not yet
+
+[13:26:56.000] <arai-mobile>
+on train now
+
+[14:03:18.000] <arai>
+Jit meeting now
+
+[14:04:03.000] <tcampbell>
+arai: was there a bug number for your TI research? I can't remember
+
+[14:04:26.000] <nbp>
+jandem: ^ ?
+
+[14:04:30.000] <nbp>
+djvj-ic: ^ ?
+
+[14:04:44.000] <arai>
+tcampbell: bug 1375495
+
+[14:04:45.000] <djvj-ic>
+nbp: pong
+
+[14:04:56.000] <nbp>
+djvj-ic: https://public.etherpad-mozilla.org/p/jit-team-mtg
+
+[14:05:06.000] <djvj-ic>
+nbp: in an hour yes?
+
+[14:05:09.000] <nbp>
+djvj-ic: this is right now, you are going to miss it.
+
+[14:05:16.000] <nbp>
+djvj-ic: this is 14:00 UTC
+
+[14:05:23.000] <djvj-ic>
+ah crap, freaking DST
+
+[14:05:28.000] <nbp>
+yes
+
+[14:07:16.000] <nbp>
+djvj-ic: are you coming?
+
+[14:07:39.000] <djvj-ic>
+nbp: yeah, just powering up laptop
+
+[14:07:58.000] <nbp>
+djvj-ic: I bet you could do it from your phone ;)
+
+[14:31:09.000] <nbp>
+djvj-ic: arai: http://searchfox.org/mozilla-central/source/js/src/vm/NativeObject.h#913
+
+[14:33:42.000] <jandem>
+nbp: missed it. For me it's just perf work and removing legacy features (legacy generators, array/generator comprehensions, etc)
+
+[14:34:03.000] <nbp>
+jandem: we are finishing it…
+
+[14:34:21.000] <nbp>
+long standups today
+
+[14:34:32.000] <arai>
+bug 1410695
+
+[14:46:18.000] <nbp>
+/me runs towards the plug
+
+[14:48:01.000] <arai>
+there's a log about how many property accesses with same property/shape/result are done in each callstack  https://bugzilla.mozilla.org/show_bug.cgi?id=1410695#c8
+
+[14:48:36.000] <arai>
+actually, lookup, not property access itself
+
+[14:49:39.000] <nbp>
+djvj-ic: jandem: tcampbell: arai: Should we move it to 15:00 UTC?
+
+[14:49:50.000] <arai>
+I'm fine with the time
+
+[14:50:40.000] <jandem>
+me too, but I do think using Mountain View time might be more useful than UTC
+
+[14:51:04.000] <jandem>
+that way most of us don't have to switch twice a year
+
+[14:54:24.000] <nbp>
+switch twice a year, then it becomes 4 times a year for 3 persons, if we follow MTV time
+
+[14:55:35.000] <nbp>
+UTC is the best timezone, and it is a standard one, don't we love standards at Mozilla?
+
+[14:56:30.000] <nbp>
+Next JIT meeting: http://arewemeetingyet.com/UTC/2017-11-22/15:00
+
+[15:09:55.000] <tcampbell>
++1
+
+[15:17:58.000] <tcampbell>
+(to moving to 15:00 UTC or to MTV, that is)
+
+
+2017-11-09
+[11:32:14.000] <lth>
+hehe
+
+[14:31:19.000] <jandem>
+arai: ping
+
+[14:31:24.000] <arai>
+jandem: pong
+
+[14:32:02.000] <jandem>
+arai: hey did you have a chance to look at the DoSetPropFallback bug? I'm needinfod too :)
+
+[14:32:15.000] <jandem>
+if they have an rr trace we could try to replay it locally
+
+[14:32:26.000] <arai>
+yeah, I'm about to
+
+[14:32:43.000] <arai>
+maybe saturday
+
+[14:33:32.000] <jandem>
+ok I can also do it if you want, but we have to get the rr trace somehow
+
+[14:34:07.000] <jandem>
+/me looks at the stack
+
+[14:34:28.000] <arai>
+do you know if replay needs special hardware/OS support?
+
+[14:34:45.000] <arai>
+I think I didn't have them for record and I gave up last time
+
+[14:35:10.000] <jandem>
+yeah linux and intel cpu with hardware perf counters
+
+[14:35:14.000] <jandem>
+vmware might work
+
+[14:35:34.000] <arai>
+how about virtualbox?
+
+[14:36:23.000] <jandem>
+last i checked virtualbox didn't virtualize perf counters
+
+[14:36:29.000] <arai>
+hm
+
+[14:36:59.000] <arai>
+in that case maybe I cannot work on it
+
+[14:37:10.000] <jandem>
+do you have the trace already?
+
+[14:37:13.000] <arai>
+no
+
+[14:37:22.000] <jandem>
+okay. I'll ping them
+
+[14:38:30.000] <arai>
+thanks
+
+[14:38:33.000] <jandem>
+i wonder if it's a stack overflow
+
+[14:38:45.000] <jandem>
+because it's crashing at RootedScript script(cx, frame->script())
+
+[14:38:52.000] <jandem>
+in the Rooted constructor
+
+[14:40:01.000] <jandem>
+hm the crash address seems different
+
+[14:40:22.000] <arai>
+it's this line, right?  https://hg.mozilla.org/releases/mozilla-esr52/annotate/b3771e36a655/js/public/RootingAPI.h#l769
+
+[14:42:07.000] <jandem>
+comment 0 says line 788
+
+[14:42:27.000] <jandem>
+oh right, crash-stats has the other one
+
+[14:43:51.000] <arai>
+so, looks like they're different crash
+
+[14:44:03.000] <arai>
+the parent frames are also different
+
+[16:06:14.000] <nbp>
+jonco: Nice improvement on canvas!
+
+[16:06:32.000] <nbp>
+jonco: by fixing the JS engine :D
+
+[16:08:10.000] <jonco>
+nbp: this was entirely unexpected, but thanks :)
+
+
+2017-11-10
+[13:16:37.000] <lth>
+bbouvier: ping
+
+[14:55:51.000] <bbouvier>
+lth, public holiday in france today, sorry (if it's only a matter of a single quick question, i can answer now)
+
+[14:56:03.000] <lth>
+bbouvier: not urgent, i will email you
+
+
+2017-11-13
+[14:03:26.000] <nbp>
+\o/ reviewboard: [Errno 12] Cannot allocate memory
+
+[14:04:24.000] <bbouvier>
+⭐ achievement unlocked ⭐
+
+[14:18:42.000] <bbouvier>
+is there a supplementary cost to use an UTF8 reporting error function instead of ASCII, if the string is only ASCII? 
+
+[14:18:45.000] <bbouvier>
+jandem ^?
+
+[14:19:43.000] <jandem>
+bbouvier: perf cost? I can imagine it's a bit slower to inflate UTF8 to TwoByte than ascii -> TwoByte
+
+[14:19:51.000] <jandem>
+but error reporting is slow anyway
+
+[14:19:57.000] <jandem>
+so i doubt it matters
+
+[14:20:26.000] <bbouvier>
+okay, i was imagining we could eliminate a whole class of bugs by using JSReportErrorNumberUTF8 instead of the ASCII variant by default
+
+[14:20:36.000] <bbouvier>
+even maybe removing the ASCII variant, if error reporting is slow anyway
+
+[14:20:37.000] <jandem>
+arai: ^
+
+[14:20:50.000] <jandem>
+oh i see
+
+[14:20:54.000] <jandem>
+not sure
+
+[14:22:37.000] <arai>
+currently there's surely perf cost
+
+[14:23:06.000] <arai>
+err... maybe I'm mis-remembering
+
+[14:27:56.000] <arai>
+no.  I was wrong. there should be almost no perf cost
+
+[14:28:36.000] <arai>
+the difference is ArgumentsAreASCII vs ArgumentsAreUTF8
+
+[14:28:48.000] <arai>
+and currently they're treated samely
+
+[14:29:03.000] <bbouvier>
+right, i saw that in the code handling errors
+
+[14:29:32.000] <arai>
+so, the plan was, to use UTF8 everywhere
+
+[14:30:51.000] <arai>
+currently public API is using UTF-8 I thinik
+
+[14:30:53.000] <arai>
+think
+
+[14:31:54.000] <arai>
+there are several internal APIs that uses latin1
+
+[14:32:28.000] <arai>
+once written them to use UTF-8, we could remove Latin1 variant of most things
+
+[14:32:41.000] <arai>
+(actually unknown encoding, instead of Latin1
+
+[14:33:26.000] <arai>
+*re-written
+
+[14:33:46.000] <bbouvier>
+cool
+
+[14:35:28.000] <arai>
+but I don't remember the plan about ASCII vs UTF-8
+
+[14:36:06.000] <arai>
+/me reads bug 1289050
+
+[14:39:09.000] <arai>
+https://mozilla.logbot.info/jsapi/20160913
+
+[14:41:07.000] <arai>
+so, the plan at that point was, to have UTF-8, ASCII as final APIs, and Latin-1 as temporary
+
+[14:42:14.000] <arai>
+ASCII variant is actually same as UTF-8
+
+[14:43:24.000] <arai>
+(+ assertion about ASCII encoding
+
+[14:44:23.000] <arai>
+if it's confusing to have 2 equivalent APIs, we could reconsider
+
+[14:58:07.000] <arai>
+at least, I think I should explain the plan and expected usage in jsapi.h
+
+[14:58:44.000] <arai>
+above JS_ReportError*
+
+[14:58:58.000] <arai>
+otherwise I'll forget again :P
+
+[15:21:42.000] <arai>
+and... there was also UC variant.  I totally forgot that :P
+
+[15:22:00.000] <bbouvier>
+UC?
+
+[15:22:05.000] <arai>
+Unicod
+
+[15:22:06.000] <arai>
+Unicode
+
+[15:22:11.000] <arai>
+UTF-16
+
+[15:22:24.000] <bbouvier>
+ha right, this is confusing, since unicode designates two things
+
+[15:22:43.000] <arai>
+I'll add explanation in bug 1416781
+
+[15:23:36.000] <arai>
+I think, this can also be removed, by just moving the conversion to caller side
+
+[15:23:54.000] <arai>
+there's only a few consumers
+
+[15:24:27.000] <arai>
+https://dxr.mozilla.org/mozilla-central/search?q=JS_ReportErrorNumberUC(&case=true&=mozilla-central and https://dxr.mozilla.org/mozilla-central/search?q=JS_ReportErrorNumberUCArray(&case=true&=mozilla-central
+
+
+2017-11-14
+[08:06:46.000] <lth>
+/me looks on with dismay as the first snow falls quietly and sinisterly
+
+[08:47:04.000] <jandem>
+here it's getting colder but sunny today
+
+[08:47:09.000] <jandem>
+/me rubs it in
+
+[09:40:58.000] <evilpie>
+Same in Munich
+
+[09:41:15.000] <evilpie>
+At least no hailstorm
+
+[09:50:33.000] <lth>
+hah
+
+[09:55:16.000] <bbouvier>
+haha it's 7 degrees celsius in lyon, i feel like i'm a southern person compared to you all :)
+
+[12:33:35.000] <nbp>
+tcampbell: FYI, I am investigating an issue which implies that I have to change a bit of the bailout code.
+
+[12:33:46.000] <nbp>
+tcampbell: about frame recovery.
+
+[12:33:57.000] <nbp>
+tcampbell: I will later ask you for review.
+
+[12:40:06.000] <tcampbell>
+Sure
+
+[12:48:11.000] <nbp>
+This is definitely stacking tons of corner cases.
+
+[12:49:22.000] <nbp>
+tcampbell: FYI, currently we have RResumePoint::recover functions which are no-op.
+
+[12:50:19.000] <nbp>
+tcampbell: one thing we could do, is move the logic into the RResumePoint and make different ROuterResumePointer, ROuterFunApplyResumePoint, and so on…
+
+[12:50:51.000] <nbp>
+tcampbell: such that we would no longer have the branchy mess that we have today.
+
+[12:51:08.000] <tcampbell>
+heh
+
+[12:51:15.000] <tcampbell>
+is this as a result of a fuzzbug?
+
+[12:52:20.000] <nbp>
+yes.
+
+[12:58:45.000] <jandem>
+nbp: i have a few more VMFunction/exitFrame patches, sorry for picking on you
+
+[12:59:02.000] <nbp>
+jandem: no problem, they are fast reviews anyway
+
+[13:02:47.000] <jandem>
+:)
+
+[13:33:34.000] <nbp>
+tcampbell: Are you working on refactoring the the baseline frame reconstruction?
+
+[13:33:41.000] <nbp>
+tcampbell: or not yet?
+
+[13:35:45.000] <tcampbell>
+Nah, that's still backlog :/
+
+[13:44:43.000] <nbp>
+tcampbell: ok, I think I finally got the underlying issue of my problem, and I would just have to work-around it to the bailout.
+
+[13:45:18.000] <tcampbell>
+Heh
+
+[14:17:34.000] <lth>
+bbouvier: thanks for the review
+
+[14:17:40.000] <lth>
+bbouvier: i have a question
+
+[14:17:42.000] <bbouvier>
+lth, yw
+
+[14:18:05.000] <lth>
+bbouvier: if i have a second patch for that bug and i want to push it too with mozreview, what do i do to avoid it overwriting the one that's already there?
+
+[14:18:47.000] <bbouvier>
+lth, good question, but i'm afraid i don't know. Can you include the first patch in the push to mozreview?
+
+[14:19:01.000] <lth>
+yeah, i think that's what i was going to do
+
+[14:19:10.000] <lth>
+that works ok since i'll address your remarks anyhow
+
+[14:19:27.000] <lth>
+(on the first patch)
+
+[15:16:59.000] <jandem>
+nbp: what do you think about moving the other trampolines into the same JitCode*?
+
+[15:50:47.000] <nbp>
+jandem: Sounds good to me, this would improve locality, and I do not think this would be much of a security issue either.
+
+[16:10:44.000] <jandem>
+nbp: it's also nice because the trampolines/wrappers can use a Label to jump directly to the exception tail stub
+
+[16:11:48.000] <nbp>
+jandem: The next question is when we would be able to unify these wrappers.
+
+[16:13:21.000] <jandem>
+nbp: unify in what sense?
+
+[16:13:50.000] <nbp>
+jandem: avoiding unnecessary duplication of code, such as enterJit, VMWrappers, and others.
+
+[16:14:11.000] <nbp>
+jandem: in the sense of having a Trampoline-shared.cpp
+
+[16:14:35.000] <jandem>
+nbp: yeah that would be nice too
+
+[16:19:30.000] <jandem>
+nbp: because i have this almost working for x64 but now i need to copy it 5 times
+
+
+2017-11-15
+[08:30:30.000] <mano7onam>
+nbp: How do we go to baseline from bailout? First we jump to trampoline bailout handler where do native call to Bailout function where recover baseline frames
+
+[08:31:24.000] <mano7onam>
+nbp: After that we go to the trampoline again in the tail and what happens there? How do we return to baseline?
+
+[10:03:47.000] <jandem>
+mano7onam: here: https://searchfox.org/mozilla-central/rev/bab833ebeef6b2202e71f81d225b968283521fd6/js/src/jit/MacroAssembler.cpp#1533
+
+[10:46:53.000] <evilpie>
+nbp: last week I started working on adding super for scalar replacing NewArrayCopyOnWrite
+
+[17:05:24.000] <nbp>
+Whoa, I never noticed that we could run the parser while running IonBuilder.
+
+[17:07:46.000] <tcampbell>
+nbp: does that cause concerns?
+
+[17:08:13.000] <nbp>
+tcampbell: maybe, I am not sure yet.
+
+[17:08:40.000] <nbp>
+tcampbell: but this is something that sounds too hairy to keep it around anyway
+
+[17:09:27.000] <tcampbell>
+they way we approach synchronization for any of the off-thread stuff feels a little adhoc to me / I have trouble understanding it
+
+[19:32:26.000] <jandem>
+bbouvier: ah our patches are conflicting again, https://bugzilla.mozilla.org/show_bug.cgi?id=1415853 :)
+
+[19:32:55.000] <jandem>
+bbouvier: this renames baselineOrIonRaw to jitEntryPoint
+
+[19:33:33.000] <bbouvier>
+jandem, right, i'm even cc'd on your bug since i found the idea interesting :)
+
+[19:33:44.000] <bbouvier>
+jandem, happy to rename to jitEntryPoint in my patch, if this can help
+
+[19:34:09.000] <jandem>
+bbouvier: your patch calls it jitCodeRaw or something?
+
+[19:34:17.000] <jandem>
+that's probably fine too
+
+[19:35:23.000] <bbouvier>
+yes, jitCodeRaw/jitCodeNoArgCheck
+
+[19:35:42.000] <jandem>
+ok that should work
+
+[19:35:52.000] <jandem>
+i need to rebase my patch anyway on top of trampoline changes I'm making
+
+[19:36:04.000] <jandem>
+so we should probably land yours first, then that one will be simpler too
+
+[19:37:28.000] <bbouvier>
+thanks! happy to change the name if you prefer jitEntryPoint
+
+[19:40:14.000] <jandem>
+nah this is fine
+
+[19:40:26.000] <jandem>
+baselineOrIon didn't make sense
+
+[19:40:35.000] <jandem>
+for the new trampoline
+
+[19:40:41.000] <jandem>
+but jitCode is fine
+
+[19:59:02.000] <bbouvier>
+cool
+
+
+2017-11-16
+[08:09:36.000] <mano7onam>
+jandem: thank you. But can not understand where to runtime go. What mean return to baseline if for each method we choose how to compile it or just interpret it
+
+[08:11:04.000] <mano7onam>
+jandem: runtime go to the state where we choose compile method or to BaselineCompiler::compile()
+
+[08:23:57.000] <mano7onam>
+jandem: There are 2 cases where execution can return
+
+[08:25:09.000] <mano7onam>
+jandem: Both of these cases are on the stack and it's not obvious where to the jump will be
+
+[08:32:52.000] <mano7onam>
+jandem: jump(Address(ICStubReg, ICStub::offsetOfStubCode())); jump to stub
+
+[08:33:27.000] <mano7onam>
+jandem: jump(jitcodeReg); jump to main jitcode 
+
+[08:33:44.000] <mano7onam>
+jandem: Where are these places located?
+
+[09:35:04.000] <jandem>
+mano7onam: for the latter it's here: https://searchfox.org/mozilla-central/rev/550148ab69b2879bfb82ffa698720ede1fa626f2/js/src/jit/BaselineCompiler.cpp#1001
+
+[09:35:16.000] <jandem>
+mano7onam: for the former it's a type monitor stub
+
+[10:56:31.000] <nbp>
+jandem: Should I wait until the rebase for making the trampoline reviews?
+
+[10:57:01.000] <jandem>
+nbp: no it was about https://bugzilla.mozilla.org/show_bug.cgi?id=1415853
+
+[10:57:07.000] <jandem>
+nbp: the other patch is unrelated
+
+[10:57:12.000] <nbp>
+ok
+
+[10:57:12.000] <jandem>
+nbp: sorry for the large size btw :/
+
+[10:57:46.000] <nbp>
+I will start revewing it today
+
+[13:32:38.000] <jandem>
+sstangl: feedback? ping
+
+[14:03:05.000] <nbp>
+jandem: Thanks for adding the TrampolinePtr :)
+
+[14:03:30.000] <jandem>
+nbp: yeah it seemed like a good idea after all
+
+[14:39:30.000] <nbp>
+jandem: How do we keep alive CacheIR ICs when they are on the stack?
+
+[14:40:01.000] <nbp>
+jandem: do we have an equivalent of psuhStubCode?
+
+[14:40:19.000] <jandem>
+nbp: yeah, https://searchfox.org/mozilla-central/source/js/src/jit/IonCacheIRCompiler.cpp#147
+
+[14:41:01.000] <nbp>
+jandem: ok.
+
+[14:41:08.000] <jandem>
+and we don't purge Baseline stubs that can make calls
+
+[14:41:18.000] <nbp>
+I saw the removal, and started wondering how this was possible.
+
+[15:51:29.000] <jandem>
+nbp: did you see https://bugzilla.mozilla.org/show_bug.cgi?id=1417399 ?
+
+[15:51:43.000] <jandem>
+nbp: a few days ago i added a MOZ_CRASH and it didn't hit on jit-tests
+
+[15:51:56.000] <jandem>
+nbp: and i think the return address there is never in the link stub...
+
+[15:52:04.000] <jandem>
+but i would have to check more
+
+[16:06:41.000] <nbp>
+I saw the comment, but I honestly do not recall why we added it.
+
+[16:08:24.000] <nbp>
+jandem: I would thought that this might happen when we sync TI during the CodeGen with what happened on the main thread, and invalidate the result of the compilation, or if the compilation causes a full gc due to the amount of memory allocated.
+
+[16:09:17.000] <jandem>
+nbp: but the link stub only pushes an exit frame, it's not an IonJS frame
+
+[16:09:50.000] <nbp>
+jandem: the lazyLinkStub is called with a JS Jit frame
+
+[16:10:50.000] <jandem>
+but there's not a JIT frame that corresponds to the lazy link frame
+
+[16:10:51.000] <nbp>
+jandem: [args] [argc] [calleeToken] [descriptor] [retAddr] …lazylink… [Lazylink exit frame]
+
+[16:10:56.000] <jandem>
+I can do some digging to see why it was added
+
+[16:11:31.000] <nbp>
+jandem: so the lazy link exit frame is called in-place of the Ion script.
+
+[16:11:38.000] <nbp>
+^ s/exit frame/stub/
+
+[16:11:49.000] <jandem>
+nbp: yeah but it does not push an IonJS frame descriptor
+
+[16:12:10.000] <jandem>
+so we should never have frame.isScripted() && <is lazy link stub> AFAIK
+
+[16:13:08.000] <nbp>
+jandem: I think this is possible, Iff we gc under the lazylink function (called by the stub)
+
+[16:13:46.000] <jandem>
+but how? in that case the first frame that has frame.isScripted() is the *caller* of the lazy link stub
+
+[16:13:53.000] <nbp>
+jandem: but we might have remove these, with the removal of the Devtools introspection method for reporting the compilation results.
+
+[16:15:00.000] <nbp>
+jandem: yes, this would only be the innermost frame of the activation.
+
+[16:15:22.000] <jandem>
+i think the lazy link stub used to be more complicated and maybe push a JS frame then
+
+[16:15:28.000] <jandem>
+*pushed
+
+[16:15:31.000] <jandem>
+I'll check later
+
+[16:16:15.000] <nbp>
+the function used to be able to GC, as it was calling the devtools, and that might have been the motivation.
+
+[16:16:45.000] <nbp>
+which we removed due to a lack of usage / usefulness.
+
+[16:18:36.000] <nbp>
+/me is not sure we should address MIR.h size issue.
+
+[16:18:42.000] <jandem>
+nbp: when we added the lazy link stub, it did this: https://searchfox.org/mozilla-central/diff/2757090497902173f0e92351095e89a2a98f80cc/js/src/jit/CodeGenerator.cpp#5512
+
+[16:19:14.000] <jandem>
+but now it's just an exit frame: https://searchfox.org/mozilla-central/source/js/src/jit/CodeGenerator.cpp#8051
+
+[16:20:19.000] <nbp>
+jandem: whoa, that's weird.
+
+[16:20:47.000] <nbp>
+jandem: so yes, we no longer have this issue.
+
+[16:21:05.000] <jandem>
+nbp: ok cool
+
+[16:21:36.000] <jandem>
+nbp: I agree about MIR.h, unless we can #include MIR.h a lot less if we split it up
+
+[16:32:41.000] <lth>
+bbouvier: is there a meeting tonight?
+
+[16:50:23.000] <nbp>
+hum … apparently they did not like the fact that I commented on the number of assembly lines: https://v8project.blogspot.fr/2017/11/csa.html
+
+[16:53:04.000] <nbp>
+“Because of the advantages of hand-written assembly, V8 accumulated literally tens of thousands of lines of hand-written assembly code for builtins over the years… per platform.”
+
+[17:02:01.000] <bbouvier>
+lth, yes
+
+[17:04:56.000] <nbp>
+/me trolls the giants
+
+[17:05:45.000] <nbp>
+https://twitter.com/nbpname/status/931206047049633792
+
+[18:07:16.000] <bbouvier>
+first jit-world problems: trying to make a test that fails, but the jit is smart enough to always bail out before the issue shows up
+
+[18:23:43.000] <nbp>
+bbouvier: have a look at assertRecoveredOnBailout
+
+[19:09:13.000] <evilpie>
+nbp: for NewArrayCopyOnWrite, do we need to use the correct initialHeap?
+
+[19:09:49.000] <nbp>
+evilpie: it is better if we can.
+
+[19:09:57.000] <evilpie>
+so we need to encode it
+
+[19:10:15.000] <nbp>
+evilpie: otherwise this would add extra work to the gc, or logically leak memory
+
+[19:10:45.000] <nbp>
+evilpie: I do not think I did that for the other though, because this is only on bailout
+
+[19:10:54.000] <evilpie>
+right
+
+
+2017-11-17
+[08:26:58.000] <jandem>
+lth: i think our JITs rely on the stack growing down in a lot of places already
+
+[08:27:32.000] <jandem>
+if we ever add a JIT backend for a platform with stack growing up we would have to change a lot of things
+
+[08:27:48.000] <jandem>
+but i think not having a JIT backend for these platforms saves us now
+
+[08:33:35.000] <lth>
+jandem: ok
+
+[08:38:41.000] <mano7onam>
+jandem: when runtime return to emitBody it return to C++ code to some place in while loop?
+
+[08:40:18.000] <jandem>
+mano7onam: not sure I understand the question
+
+[08:43:48.000] <mano7onam>
+jandem: from bailoutTailStub there is jump to jitcodeReg
+
+[08:44:24.000] <jandem>
+mano7onam: oh this jumps to some address in the jit code in the Baseline script
+
+[08:44:26.000] <mano7onam>
+jandem: it's place in emitBody() function in BaselineCompiler.cpp
+
+[08:44:35.000] <jandem>
+mano7onam: emitBody records these points 
+
+[08:44:45.000] <jandem>
+it maps jsbytecode to native code address
+
+[08:44:48.000] <mano7onam>
+jandem: point to native C++ code?
+
+[08:45:01.000] <jandem>
+and then when we bail out we can map the bytecode op to the JIT code address
+
+[08:47:38.000] <jandem>
+mano7onam: hm?
+
+[08:47:57.000] <mano7onam>
+jandem: Ok, I'll try to ask a little differently after this jump to this pointer immediately begins to compile bytecodes (that haven't been executed in Ion) in BaselineCompier ?
+
+[08:48:32.000] <jandem>
+mano7onam: it doesn't jump to the BaselineCompiler or compile things
+
+[08:48:46.000] <jandem>
+mano7onam: it just jumps to the code Baseline *already compiled*
+
+[08:49:09.000] <mano7onam>
+jandem: Okay, it means I misunderstood)
+
+[08:49:45.000] <mano7onam>
+jandem: But why baseline compile method that Ion should to compile?
+
+[08:50:11.000] <jandem>
+mano7onam: you mean why baseline compile when we also Ion compile?
+
+[08:50:22.000] <mano7onam>
+yes)
+
+[08:50:47.000] <mano7onam>
+why baseline compiled it yet
+
+[08:50:56.000] <jandem>
+(1) Ion is much slower, so we only Ion compile when scripts get really hot
+
+[08:51:03.000] <jandem>
+(2) Baseline collects type information for Ion
+
+[08:51:17.000] <jandem>
+(3) Baseline supports more features than Ion
+
+[08:51:48.000] <mano7onam>
+i.e. all that compiled in Ion also required to compile in baseline?)
+
+[08:52:09.000] <jandem>
+yep
+
+[08:52:23.000] <jandem>
+we can't Ion compile a script that doesn't have baseline code
+
+[08:55:02.000] <mano7onam>
+jandem: Ok thank you) I just got confused by the method js::RunScript(JSContext* cx, RunState& state) where the execution type of the method is selected
+
+[08:55:26.000] <jandem>
+mano7onam: oh i see :)
+
+[08:55:37.000] <mano7onam>
+I thought that there was a decision made - to compile the Ion method or in baseline
+
+[09:21:45.000] <mano7onam>
+jandem: Now I tried to go to the bailout on the test, after the jump it went to the native code DoTypeMonitorFallback(JSContext* cx, void* payload, ICTypeMonitor_Fallback* stub,                       HandleValue value, MutableHandleValue res)
+
+[09:21:58.000] <mano7onam>
+in gdb
+
+[09:22:32.000] <jandem>
+that's possible.. it shouldn't jump directly to that, but via some other jit code
+
+[09:23:20.000] <mano7onam>
+Yes, I just wanted to ask via what
+
+[09:24:22.000] <mano7onam>
+There should not be a call somewhere?
+
+[17:07:18.000] <bbouvier>
+jandem, happy to do the review! is that ok if that waits on  monday, though?
+
+[17:07:28.000] <jandem>
+bbouvier: sure!
+
+[17:08:28.000] <bbouvier>
+jandem, great work btw, you did eliminate one load in the jit2wasm fast path before this code actually shipped ;)
+
+[17:08:44.000] <bbouvier>
+yayyy i got the fast path to work for asm.js as well
+
+[17:09:37.000] <jandem>
+bbouvier: nice!
+
+[18:28:13.000] <jandem>
+djvj-ic: review ping
+
+
+2017-11-19
+[15:52:59.000] <bbouvier>
+anybody planning to give a talk at Fosdem to talk about the JS engine this year?
+
+[16:06:56.000] <evilpie>
+bbouvier: I am not
+
+[16:07:07.000] <evilpie>
+but it would be super nice to have somebody speak at jsconf as well
+
+[16:07:39.000] <evilpie>
+bbouvier: can you translate the first sentence here? https://addons.mozilla.org/en-US/firefox/addon/404-bookmarks/reviews/967420/
+
+[16:07:46.000] <evilpie>
+is it really saying I have malware?
+
+[16:07:47.000] <bbouvier>
+i thought doing the hannes's style talk "what's new in spidermonkey this year" would be nice
+
+[16:08:15.000] <evilpie>
+at Fosdem? that would be nice
+
+[16:08:28.000] <evilpie>
+for jsconf something a bit more technical would be interesting I think
+
+[16:09:05.000] <bbouvier>
+evilpie, here it is: redirecting to a virus-infected web site which spawns a malware download prompt, according to kaspersky, on first use. Too bad because it works fine, just missing a "remove by batch" feature
+
+[16:09:20.000] <evilpie>
+wow I wonder how that happens
+
+[16:09:23.000] <evilpie>
+thanks!
+
+[16:10:28.000] <evilpie>
+my add-on obviously doesn't contain malware
+
+[16:11:29.000] <bbouvier>
+maybe the person had one bookmark that would open a new tab redirecting to this page the user saw?
+
+[16:11:55.000] <bbouvier>
+used domain name getting bought after expiration by malware people
+
+[16:12:13.000] <evilpie>
+yeah I guess that is possible if he accidentally clicked on of those links
+
+
+2017-11-20
+[07:19:57.000] <ddmitry>
+npb: Hi, how can I disable or enable Ion for particular functions? I see IonCompile(JSContext*, JSScript*, BaselineFrame*, jsbytecode*, bool, OptimizationLevel) but in that function I only can disable Ion by script-filename but not by function name.
+
+[10:26:57.000] <bbouvier>
+jandem, ping; does it make sense that i use the wording "optimizedNative" for a native that has a Native c++ entry and a struct { raw/noArgCheck } of jit entries?
+
+[10:27:13.000] <bbouvier>
+maybe there are other opportunities for optimized natives, other than wasm ones
+
+[10:29:51.000] <jandem>
+bbouvier: it's not unreasonable, but we also inline some natives in Ion and there's also the JitInfo stuff for natives, so it could confuse some people
+
+[10:30:51.000] <bbouvier>
+jandem, okay, will keep the most simple naming "wasmNative" then
+
+[10:31:26.000] <bbouvier>
+but it was weird to have accessors like isWasmNative() to indicate that it has a jit entry, vs !isWasmNative() which i called "isCallableNative" but the name is pretty bad
+
+[10:31:27.000] <jandem>
+bbouvier: ok makes sense
+
+[10:31:50.000] <jandem>
+hm
+
+[10:33:16.000] <bbouvier>
+i then thought of isNativeWithCppEntry / isNativeWithJitEntry
+
+[10:33:30.000] <bbouvier>
+and then came the idea of nativeWithJitEntry as a generalizaiton of wasm entries
+
+[10:33:47.000] <bbouvier>
+but that'd be the same as callVM, i guess
+
+[16:10:31.000] <nbp>
+tcampbell: the idea was to always call XDRState::fail(…), and otherwise add it.
+
+[16:10:51.000] <tcampbell>
+nbp: I have a Result-ified patch on my queue
+
+[16:10:55.000] <tcampbell>
+there are 35 missing instances
+
+[16:11:07.000] <nbp>
+tcampbell: oh, cool :)
+
+[16:11:27.000] <nbp>
+tcampbell: You will face the furry of the mozjs rust crate, but cool!
+
+[16:11:39.000] <tcampbell>
+nah, internal only
+
+[16:11:50.000] <tcampbell>
+the ops still return TranscodeResult
+
+[16:12:00.000] <tcampbell>
+I just messed with XDRState and freinds
+
+[16:12:04.000] <tcampbell>
+;)
+
+[16:12:29.000] <tcampbell>
+I'll post up a WIP for you to look at. I don't want to land it until we finish more uplifts for stability
+
+[16:13:00.000] <nbp>
+tcampbell: FYI, we expect to have encoding failure when we have asm.js sources.
+
+[16:13:17.000] <tcampbell>
+nbp: oh, right
+
+[16:13:21.000] <nbp>
+tcampbell: and we do not intent to support these, because they would likely be converted into wasm
+
+[16:13:45.000] <tcampbell>
+makes sense
+
+[16:13:56.000] <tcampbell>
+nbp: Bug 1390856 is my only lead so far.
+
+[16:14:32.000] <tcampbell>
+I think the XDR sanity check will go a long way though
+
+[17:32:26.000] <bbouvier>
+why is https://searchfox.org/mozilla-central/source/js/src/jit/x86-shared/MacroAssembler-x86-shared.h#1203-1208 correct
+
+[17:41:03.000] <bbouvier>
+oh i totally misread that code (and i happened to pass ScratchDoubleReg, so this will never fail, quite obviously)
+
+[17:41:56.000] <tcampbell>
+I realize there is some underlying pattern to those instruction names, but also whyyyy
+
+[17:47:12.000] <bbouvier>
+which instructions?
+
+[18:01:04.000] <tcampbell>
+vcvttsd2si
+
+[18:03:40.000] <bbouvier>
+something like Vectorized ConVerT and Truncate Single Double 2 (to) Single Integer
+
+[18:04:28.000] <tcampbell>
+heh
+
+
+2017-11-21
+[01:06:34.000] <ddmitry>
+nbp: Hi, how can I disable or enable Ion for particular functions?
+
+[09:04:29.000] <jandem>
+they keep doing that, asking a question and then leaving 10 seconds later
+
+[09:04:36.000] <jandem>
+maybe they check the logs.. i don't know
+
+[12:00:28.000] <bbouvier>
+jandem, btw, shell lines are back on AWFY
+
+[12:01:02.000] <jandem>
+bbouvier: great
+
+[12:01:03.000] <bbouvier>
+i just noticed we're using clang 3.9 to build spidermonkey on AWFY, i wonder if the automation uses the same or more recent (more likely)
+
+[12:14:06.000] <nbp>
+gcc 4.9.4
+
+[12:26:15.000] <jandem>
+bbouvier: i thought we used a newer version, but about:buildconfig on OS X says 3.9.0
+
+[17:40:13.000] <bbouvier>
+just wanted to confirm: is the difference between jitCodeRaw and jitCodeNoArgCheck that the first one will bailout if the arguments types aren't what we expect?
+
+[17:40:18.000] <bbouvier>
+jandem tcampbell or nbp?
+
+[17:41:28.000] <jandem>
+bbouvier: right
+
+[17:41:55.000] <nbp>
+bbouvier: yes: https://searchfox.org/mozilla-central/source/js/src/jsscript.cpp#4476
+
+[17:42:20.000] <bbouvier>
+nbp, how does this line justify it?
+
+[17:42:42.000] <nbp>
+bbouvier: 2 different entry points, and the name saying "skip-arg-check"
+
+[17:42:56.000] <nbp>
+bbouvier: I meant to select 2 lines :/
+
+[17:43:20.000] <bbouvier>
+nbp, my question was rather to tell the difference between the twos ;)
+
+[17:43:54.000] <nbp>
+bbouvier: https://searchfox.org/mozilla-central/source/js/src/jit/CodeGenerator.cpp#9524-9525,9527
+
+[17:44:41.000] <bbouvier>
+https://searchfox.org/mozilla-central/source/js/src/jit/CodeGenerator.cpp#4864 even, but thanks
+
+[22:59:51.000] <sstangl>
+djvj-ic: luke told me that you moved parsing to off-main-thread, is that accurate?
+
+
+2017-11-22
+[04:42:42.000] <ddmitry>
+jandem: I'm checking logs, keep calm)
+
+[07:17:04.000] <mano7onam>
+nbp: Hello) How is it possible to add some more new information into snapshot? For example can I add new part in snapshot that will be store all live registers in current moment?
+
+[11:03:20.000] <nbp>
+mano7onam: We already have safepoints for capturing all live registers.
+
+[11:03:34.000] <nbp>
+mano7onam: maybe you should look at encoding a safepoint.
+
+[11:04:02.000] <nbp>
+mano7onam: snapshots are made to capture the state of the "interpreter" stack, such that we can restore it.
+
+[11:04:43.000] <nbp>
+mano7onam: safepoints are made to capture the "state" needed for GC & snapshots, which basically today is summarized as all live registers.
+
+[11:12:10.000] <jandem>
+tcampbell: the startup crash theory is interesting
+
+[11:12:49.000] <jandem>
+tcampbell: and should be possible to simulate this..
+
+[12:48:43.000] <lth>
+bbouvier: no rush on the review i just sent you, next week will be just fine
+
+[12:53:07.000] <decoder>
+lth: shared memory for webassembly sounds like something that needs testing?
+
+[12:53:23.000] <lth>
+decoder: if you like :)
+
+[12:53:29.000] <lth>
+decoder: absolutely
+
+[12:53:46.000] <decoder>
+it unfortunately doesnt matter if I "like" or not ;D
+
+[12:53:57.000] <decoder>
+ill look into it, probably only next week though because im on pto
+
+[12:54:31.000] <lth>
+decoder: sure, let's chat next week about details
+
+[13:01:01.000] <nbp>
+ddmitry (log): You cannot enable Ion for particular functions.  On the other hand, I have used deliberately non-implemented JS features to disable Ion in test cases, such as " with({}) {}; ", but if we see that too often, we might as well decide to compile it.
+
+[13:34:40.000] <bbouvier>
+lth, sounds good!
+
+[15:00:55.000] <djvj-ic>
+nbp: jit team meeting happening?
+
+[15:02:06.000] <nbp>
+yes
+
+[15:04:56.000] <tcampbell>
+oops.. joining
+
+[15:16:39.000] <nbp>
+jandem: arai: evilpie: ping? Jit meeting
+
+[15:16:49.000] <arai>
+oh
+
+[15:17:08.000] <tcampbell>
+jandem: have any updates? (irc is fine)
+
+[15:18:28.000] <jandem>
+tcampbell: fixing a number of perf bugs  - we now allocate all JitRuntime trampolines in 1 JitCode* - added an interpreter stub to make calls faster - now profiling Google's web tooling benchmark
+
+[15:18:35.000] <tcampbell>
+thanks :)
+
+[15:39:48.000] <nbp>
+djvj-ic: inline cache are a jit-thing, not a language feature?
+
+[15:41:02.000] <nbp>
+/me go run plug his laptop …
+
+[15:41:09.000] <djvj-ic>
+arai: https://github.com/jorendorff/cell-gc
+
+[15:41:30.000] <arai>
+djvj-ic: thanks :)
+
+[15:42:17.000] <djvj-ic>
+arai: np.  The lisp impl is in the "lisp" subproject.  The top-level project is the gc library.
+
+[16:05:16.000] <nbp>
+Next JIT meeting: http://arewemeetingyet.com/UTC/2018-01-03/15:00
+
+
+2017-11-23
+[07:46:31.000] <mano7onam>
+nbp: Thank you) And can the information in the machine state array (in snapshot iterator) change? For example 
+
+[07:47:51.000] <mano7onam>
+nbp: For example if recover instruction clculate sum of two values in (for example x86) registers rcx and r8 and store it to r9?
+
+[07:48:22.000] <mano7onam>
+nbp: Then it should to change value in machine state at the r9 offset
+
+[07:48:48.000] <mano7onam>
+nbp: Or recover instruction write their results to another array
+
+[07:50:18.000] <mano7onam>
+nbp: And there is an special type of allocation - take information from this array?
+
+[09:49:37.000] <lth>
+bbouvier: yt>
+
+[09:49:47.000] <lth>
+/me sighs
+
+[09:50:07.000] <lth>
+"ping"
+
+[09:50:28.000] <lth>
+bbouvier: re bug 1333018
+
+[09:50:51.000] <lth>
+bbouvier: i'm wondering where to draw the line here.  Consider the method initControl() in WasmBaselineCompiler.cpp
+
+[09:51:09.000] <lth>
+bbouvier: it takes a Control&
+
+[09:51:24.000] <lth>
+bbouvier: the item in question has been default-initialized with sentinel values but here we basically set all fields
+
+[09:51:49.000] <lth>
+bbouvier: so should this be a by-pointer or by-ref signature?
+
+[12:50:08.000] <nbp>
+mano7onam: no the machine state values are not supposed to change.  The Recover instructions results are stored in a vector which is reserved by the snapshot iterator.
+
+[13:17:57.000] <bbouvier>
+lth, sorry for latency, i'm at a job fair today
+
+[13:18:05.000] <lth>
+bbouvier: no problem whatsoever
+
+[13:18:25.000] <bbouvier>
+lth, can you ni? me on the bug, please?
+
+[13:18:32.000] <lth>
+bbouvier: sure thing
+
+[13:19:01.000] <bbouvier>
+(that being said, for signatures, i prefer by-pointer arguments if they're modified, const ref if they're not)
+
+[13:21:30.000] <lth>
+i will await your answer when you've had time to look at code
+
+[13:21:40.000] <nbp>
+bbouvier: you are looking for a new job?
+
+[13:22:08.000] <bbouvier>
+nbp, i'm advertising mozilla internships ;)
+
+
+2017-11-27
+[10:40:06.000] <bbouvier>
+jandem, hi! are/could template objects be shared in the baseline stubs?
+
+[10:42:08.000] <jandem>
+bbouvier: for the |new Foo| ones there could be a HashMap or something based on the callee yeah. I think we could also create them less eagerly or create them in IonBuilder
+
+[10:42:39.000] <jandem>
+bbouvier: but I just want to try the most minimal fix first to get the sheriffs off my back :)
+
+[10:42:50.000] <bbouvier>
+jandem, sure, makes sense (re: sheriffs)
+
+[10:43:18.000] <bbouvier>
+probably we should thank them more often for monitoring regressions, it's an ungrateful job
+
+[11:14:27.000] <jandem>
+bbouvier: yeah
+
+
+2017-11-28
+[11:15:26.000] <bbouvier>
+lth, hi!
+
+[11:16:13.000] <bbouvier>
+lth, i found out that the wasm ion backend would add a WasmAddOffset sometimes when the offset is 0, would you rubberstamp returning early in computeEffectiveAddress if the offset is 0?
+
+[11:19:05.000] <bbouvier>
+lth, nevermind, will post in the bug
+
+[11:40:31.000] <lth>
+bbouvier: i was lunching, sorry
+
+[11:40:38.000] <lth>
+bbouvier: i'll check out the patch
+
+[11:41:54.000] <lth>
+bbouvier: ship it
+
+[11:42:03.000] <bbouvier>
+\o/
+
+[11:42:04.000] <bbouvier>
+lth, thanks
+
+[12:38:39.000] <bbouvier>
+lth, aouch, atomics on ARM may cause a callout and they don't want non-null offsets
+
+[12:38:49.000] <lth>
+ah, so
+
+[12:38:58.000] <lth>
+the callout path we should strongly consider removing
+
+[12:39:00.000] <bbouvier>
+i wonder what's the best guard for this optimization is
+
+[12:39:22.000] <lth>
+the callout path was for armv6
+
+[12:39:23.000] <bbouvier>
+https://treeherder.mozilla.org/#/jobs?repo=mozilla-inbound&revision=2bc67b22c0f4efc55a9855b6a00741867f4d5cbf&selectedJob=148131999
+
+[12:39:48.000] <lth>
+that is an indication that testing is not set up correctly
+
+[12:39:56.000] <lth>
+we should not be testing this configuration at all
+
+[12:40:02.000] <lth>
+(tier-3)
+
+[12:40:06.000] <bbouvier>
+lth, aha!
+
+[12:40:16.000] <bbouvier>
+maybe that's one of the default flags for ARM
+
+[12:40:26.000] <lth>
+yes, the flags are a constant headache
+
+[12:40:35.000] <lth>
+i thought i had changed the defaults but i may not have changed them enough
+
+[12:42:38.000] <bbouvier>
+lth, the strange thing is that the assertion triggers only on asm.js test, not on wasm/atomic tests
+
+[12:42:47.000] <bbouvier>
+so we might miss test coverage in wasm/atomic
+
+[12:43:03.000] <lth>
+the wasm atomics don't use the callout paths ever
+
+[12:44:43.000] <bbouvier>
+how so? the test when lowering cmpxch says that if byteSize(access type) != 4, we do the callout
+
+[12:45:04.000] <lth>
+where?
+
+[12:45:08.000] <bbouvier>
+does wasm only operate with cmpxchg on int32 or float32?
+
+[12:45:15.000] <lth>
+no
+
+[12:45:27.000] <lth>
+but wasm assumes hardware support for load/store exclusive for all sizes
+
+[12:45:31.000] <lth>
+so the logic may be in the code
+
+[12:45:32.000] <bbouvier>
+https://searchfox.org/mozilla-central/source/js/src/jit/arm/Lowering-arm.cpp#936
+
+[12:45:42.000] <lth>
+but in that case wasm compilation simply does not happen
+
+[12:46:50.000] <lth>
+(or should not happen)
+
+[12:48:41.000] <lth>
+wasm availability is gated on AtomicOperations::isLockfree8()
+
+[12:49:05.000] <lth>
+that is only true if HasLDSTREXBHD() is true
+
+[12:49:11.000] <lth>
+and in that case we should not do the callout
+
+[12:49:23.000] <bbouvier>
+ok, makes se
+
+[12:49:25.000] <bbouvier>
+nse
+
+[12:49:45.000] <bbouvier>
+so how could we solve the issue for asm.js? gate it with isLockfree8 too?
+
+[12:50:36.000] <lth>
+the curious thing is that asm.js uses the same gating mechanism as wasm
+
+[12:50:43.000] <lth>
+so why is asm.js a problem here?
+
+[12:50:55.000] <lth>
+it may be because odin is not invoked and we fall back to js?
+
+[12:51:19.000] <lth>
+hm
+
+[12:52:07.000] <bbouvier>
+let me chck
+
+[12:52:44.000] <lth>
+hm, the assert is really in the code generator for wasm/asm though
+
+[12:53:09.000] <lth>
+oh, simulator!
+
+[12:53:37.000] <lth>
+so the simulator runs on x86
+
+[12:53:50.000] <lth>
+on this hardware the predicate in the AtomicOperations will think lockfree8
+
+[12:54:05.000] <lth>
+but because the flags of the simulator say something else we get into this weird state
+
+[12:54:17.000] <lth>
+so we do get asm/wasm compilation
+
+[12:54:29.000] <lth>
+but then we fail because we get to the callout path
+
+[12:54:33.000] <lth>
+bbouvier: ^
+
+[12:54:49.000] <lth>
+this is a logic bug in asm/wasm gating, most likely
+
+[12:55:08.000] <lth>
+on simulator we have to not just check lockfree8, but also/instead the HasLDSTREXBHD primitive
+
+[12:56:11.000] <lth>
+in HasCompilerSupport
+
+[12:56:18.000] <lth>
+in the case for ENABLE_WASM_THREAD_OPS
+
+[12:56:23.000] <lth>
+if it's the arm simulator
+
+[12:56:31.000] <lth>
+then check the flags, not isLockfree8
+
+[12:56:57.000] <lth>
+(and then fix how we run tests)
+
+[12:58:00.000] <bbouvier>
+ok, will open a bug for this
+
+[13:01:28.000] <bbouvier>
+lth, i think another way is to have the isLockFree8 in the MacroAssembler/Assembler
+
+[13:01:35.000] <bbouvier>
+this is the way we generally check for features
+
+[13:01:41.000] <bbouvier>
+so it depends upon the platform
+
+[13:01:49.000] <bbouvier>
+even if it's a bit annoying to implement it for each platform
+
+[13:03:39.000] <bbouvier>
+lth, does it sound acceptable to you?
+
+[13:03:43.000] <lth>
+bbouvier: i'd have to see a patch
+
+[13:03:48.000] <lth>
+bbouvier: i'm doubtful
+
+[13:04:13.000] <lth>
+bbouvier: the point is that on simulator you *will* get the isLockFree for x86, which is wrong in this case
+
+[13:04:27.000] <lth>
+bbouvier: but that's by design
+
+[13:04:50.000] <bbouvier>
+lth, why is it like this by design?
+
+[13:05:03.000] <lth>
+bbouvier: because the simulator needs to know something about the hardware it's running on
+
+[13:05:05.000] <bbouvier>
+shouldn't this depend on the platform JS_CODEGEN macros?
+
+[13:05:11.000] <lth>
+bbouvier: no
+
+[13:05:23.000] <lth>
+bbouvier: it specifically depends on the hardware we're running on
+
+[13:05:33.000] <lth>
+bbouvier: this was a long fought battle...
+
+[13:05:39.000] <lth>
+let me find you a reference
+
+[13:06:38.000] <bbouvier>
+okay, will get lunch in the meanwhile :)
+
+[13:06:44.000] <lth>
+bbouvier: https://searchfox.org/mozilla-central/source/js/src/jit/AtomicOperations.h#367
+
+[13:08:02.000] <bbouvier>
+so there would be two things to do: 1. change the default ARM simulator flags so it's ARMv7, maybe? 2. ifdef JS_SIMULATOR, add a per simulated platform test in the gating?
+
+[13:08:20.000] <lth>
+yes, i think those are both right
+
+[13:09:09.000] <lth>
+the default flags look right to me
+
+[13:09:12.000] <bbouvier>
+do we have information in the hardware report about ARM CPU versions? that'd be neat to justify passing testing to armv7
+
+[13:09:16.000] <lth>
+so it's possible the test sets up wrong flags
+
+[13:09:25.000] <lth>
+sadly, no data
+
+[13:09:42.000] <lth>
+(very unfortunate)
+
+[13:10:00.000] <bbouvier>
+https://searchfox.org/mozilla-central/source/js/src/jit-test/tests/asm.js/testAtomics.js#1870
+
+[13:10:27.000] <lth>
+there's this: https://developer.android.com/about/dashboards/index.html
+
+[13:10:34.000] <lth>
+which says that most android are 4.4 or better
+
+[13:10:47.000] <lth>
+which probably indicates something about hardware but it's not revealed
+
+[13:11:16.000] <lth>
+bbouvier: nice find!
+
+[13:11:33.000] <bbouvier>
+lth, just the test that was failing :)
+
+[13:12:07.000] <bbouvier>
+lth, if we gate on availability, then we could just remove the callouts path in lowering/codegen, right?
+
+[13:12:13.000] <lth>
+like i said, we really should disable the callout paths altogether, though i'm not 100% sure what the consequences are
+
+[13:12:16.000] <bbouvier>
+gate availability on instructions*
+
+[13:12:35.000] <bbouvier>
+that means no more asm.js/wasm for ARMv6
+
+[13:12:41.000] <lth>
+that's ok
+
+[13:12:44.000] <lth>
+i'm more worried about js
+
+[13:13:49.000] <lth>
+but for the asm/wasm specific primitives it should be fine to do it
+
+[13:13:56.000] <lth>
+s/primitives/lowering+codegen/
+
+[13:14:19.000] <lth>
+ah
+
+[13:14:20.000] <lth>
+so
+
+[13:14:22.000] <lth>
+mips32
+
+[13:14:35.000] <bbouvier>
+http://store.steampowered.com/hwsurvey/ (no ARM in there, but other interesting data)
+
+[13:14:36.000] <lth>
+not an issue for arm codegen
+
+[13:14:41.000] <bbouvier>
+(biased towards gamers, tho)
+
+[13:14:43.000] <lth>
+but for the support in the runtime
+
+[15:15:03.000] <tcampbell>
+bbouvier: did you check with data team about the hardware report? They helped me with custom queries to drill on CPU data
+
+[15:16:07.000] <tcampbell>
+looking at my phones telemetry, I see hasARMv7 flag etc can be queried
+
+[15:17:18.000] <bbouvier>
+tcampbell, interesting, i could try this
+
+[15:17:35.000] <bbouvier>
+tcampbell, what's this phones telemetry you're talking about? 
+
+[15:17:43.000] <tcampbell>
+about:telemetry
+
+[15:17:50.000] <bbouvier>
+oh really
+
+[15:17:53.000] <tcampbell>
+go to Environment, scroll down to CPU info
+
+[15:19:08.000] <tcampbell>
+formulate a question and the data team can do the query and interpret the results for you
+
+[15:19:52.000] <tcampbell>
+(I don't fully understand our sample population stuff)
+
+[15:21:04.000] <bbouvier>
+i found a redash query \o/
+
+[15:21:40.000] <tcampbell>
+\o/
+
+[15:37:22.000] <bbouvier>
+tcampbell, the redash query is probably wrong, i get some ultra low results, will just ping the data team. Do you know who'd be a right candidate to ask?
+
+[15:37:35.000] <bbouvier>
+lth, thanks for the recap in the gating bug
+
+[15:41:16.000] <tcampbell>
+bbouvier: looking for their IRC...
+
+[15:43:30.000] <tcampbell>
+bbouvier: #fx-metrics on slack is where I've found answers (I know, I know..)
+
+[15:44:06.000] <tcampbell>
+bbouvier: Try #telemetry
+
+[15:44:32.000] <bbouvier>
+tcampbell, thanks
+
+
+2017-11-29
+[07:21:51.000] <mano7onam>
+nbp: After the runtime returns to the baseline from the ion through the trampoline, there will be no returning? In order to start executing an ion code, a call is made? When we leave in the baseline just by hands the ion frame is removed from the stack?
+
+[09:54:32.000] <bbouvier>
+lth, ping -- do you agree that solving bug 1421244 will make the callouts unused, thus we can remove them?
+
+[09:54:40.000] <bbouvier>
+wasm/asm.js callouts* to be precise
+
+[10:04:00.000] <lth>
+bbouvier: i think that's right
+
+[10:04:55.000] <lth>
+bbouvier: although we do have the option of allowing asm.js to not be gated on lock freedom
+
+[10:05:21.000] <lth>
+bbouvier: personally i think we should gate, and we should remove the callout code
+
+[10:05:39.000] <lth>
+/me is around today, but intermittent until lunchtime or so
+
+[10:08:11.000] <bbouvier>
+lth, considering the low number of ARMv6 users, i agree with you; maybe we can flag luke in the review too so he confirms this ~product decision
+
+[13:48:56.000] <lth>
+bbouvier: any hope of some reviews from you this week?  it would be nice to try to land all this cleanup soonish, both to unblock other work and to avoid bitrot
+
+[13:49:03.000] <lth>
+bbouvier: i know there are a lot of patches...
+
+[13:51:02.000] <bbouvier>
+lth, sure, will do this afternoon
+
+[13:51:09.000] <lth>
+ah, excellent
+
+
+2017-11-30
+[05:06:57.000] <mano7onam>
+nbp: What lies on the stack after BailoutStack* structure when Bailout function start? BailoutStack structure have field frameSize - size of this but whitch structure have this frame?
+
+[08:12:46.000] <mano7onam>
+nbp: And when this frame is put on the stack?
+
+[09:53:21.000] <bbouvier>
+lth, good morning! did mips people answer your last email about calloutS?
+
+[10:55:42.000] <nbp>
+mano7onam: the BailoutStack is the stack layout, and it is pushed by the generateBailoutTail, see https://searchfox.org/mozilla-central/source/js/src/jit/x64/Bailouts-x64.cpp#19 and https://searchfox.org/mozilla-central/source/js/src/jit/MacroAssembler.cpp#1504 
+
+[11:04:21.000] <lth>
+bbouvier: they did not
+
+[11:07:53.000] <lth>
+bbouvier: we could still go ahead and remove the armv6 code if we want but we'd need to leave the rest of the code in the runtime, for the time being
+
+[11:08:02.000] <lth>
+(in case you're anxious to land the fix)
+
+[11:08:22.000] <lth>
+(actually i even question if we could remove armv6 support since nobody seems to know if that's important or not)
+
+[11:08:24.000] <lth>
+(sigh)
+
+[11:09:28.000] <bbouvier>
+(sigh too)
+
+[11:20:32.000] <bbouvier>
+lth, fwiw the sr=luke sounds like an official approval to me
+
+[11:20:47.000] <bbouvier>
+happy to let the atomics callout code in a MIPS cpp file
+
+[11:20:51.000] <bbouvier>
+if needed
+
+[11:20:57.000] <lth>
+bbouvier: how about we discuss it at the meeting tonight?  just to be sure?
+
+[11:20:58.000] <bbouvier>
+but i can wait for the MIPS people to answer
+
+[11:21:03.000] <bbouvier>
+lth, yup sounds good
+
+[11:21:27.000] <lth>
+bbouvier: thanks for the reviews!
+
+[11:21:37.000] <lth>
+bbouvier: have another one for you, but just a crash fix, pretty easy
+
+[11:21:45.000] <bbouvier>
+lth happy to do it
+
+[11:21:46.000] <lth>
+(you'll like this one)
+
+[11:22:12.000] <bbouvier>
+lth, yw for the reviews, after the monstrous one yesterday, today's feel sweeter
+
+[11:22:22.000] <lth>
+hehe
+
+[11:39:18.000] <bbouvier>
+lth, so this last email suggests we can remove the arm callouts, right?
+
+[11:39:37.000] <lth>
+bbouvier: at least we are clearly not blocked on mips needing it
+
+[11:39:50.000] <lth>
+bbouvier: we still should worry about our users, but...
+
+[11:39:50.000] <bbouvier>
+right, will re-ask tonight during meeting
+
+[11:39:54.000] <lth>
+right
+
+[11:40:42.000] <lth>
+bbouvier: as dragan wrote, for byte and halfword we can do some masking tricks on armv6, and for doubleword we can have a global spinlock, so if we believe now that armv6 is not an issue and remove the code, and later find out we were wrong, we would not put the code back in, we would instead fix it properly.
+
+[11:44:32.000] <bbouvier>
+lth, right the code points to bug 1077318 for generating compareXchg on ARMv6 for less-than-word sized atomic operations
+
+[11:44:53.000] <bbouvier>
+funnily, this bug is marked resolved fixed but the code still has a TODO with this bug number and a MOZ_CRASH NYI below
+
+[11:44:59.000] <lth>
+heh
+
+[11:45:26.000] <lth>
+one of these years i will get to work on bugs that don't have 20+ patches to coordinate and land
+
+[11:45:35.000] <bbouvier>
+:)
+
+[11:45:56.000] <bbouvier>
+what am i going to do when i don't get 10 patches to review on mondays
+
+[11:47:01.000] <lth>
+oh, we'll find something for you to do
+
+[11:47:10.000] <lth>
+/me examines his arm64 queue and sees about 10 patches
+
+[11:47:28.000] <bbouvier>
+maybe i can... write code!
+
+[12:10:06.000] <bbouvier>
+lth, also bug 1420894 makes sense, want to take it? or mentor it maybe? the first part should be straightforward, the second needs some benchmarking on real hardware i guess
+
+[12:10:21.000] <lth>
+/me looking
+
+[12:13:28.000] <lth>
+bbouvier: another thing we should really check there is whether it's not fastest to use FP compares before the conversion since on ARM we can branch on condition-or-unordered, and that will take care of both range checking and NaN in two compares, regardless.  but the cost is the FP constant operand, so it's not obvious.
+
+[12:14:52.000] <lth>
+bbouvier: i'll sign up to mentor it and if nothing happens by the time i have more time, then i'll fix it myself
+
+[12:17:05.000] <bbouvier>
+lth, yeah, also maybe we should consider this for cretonne and not care too much about ion, since this is a wasm only operator
+
+[12:17:23.000] <lth>
+righto
+
+[12:17:33.000] <lth>
+bbouvier: i added some guidance in the bug
+
+[12:18:03.000] <bbouvier>
+lth++
+
+[12:18:09.000] <bbouvier>
+it's great to have some good first bugs in the JS engine
+

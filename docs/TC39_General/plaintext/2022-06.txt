@@ -1,0 +1,588 @@
+2022-06-03
+[14:54:09.038] <Domenic>
+What wording did TC39 end up with for "icky" features?
+
+[15:24:59.613] <bakkot>
+Domenic: 
+> A conforming implementation of ECMAScript must implement Legacy subclauses, unless they are also marked as Normative Optional. All of the language features and behaviours specified within Legacy subclauses have one or more undesirable characteristics. However, their continued usage in existing applications prevents their removal from this specification. These features are not considered part of the core ECMAScript language. Programmers should not use or assume the existence of these features and behaviours when writing new ECMAScript code.
+
+[15:35:08.294] <Richard Gibson>
+> <@bakkot:matrix.org> Domenic: 
+> > A conforming implementation of ECMAScript must implement Legacy subclauses, unless they are also marked as Normative Optional. All of the language features and behaviours specified within Legacy subclauses have one or more undesirable characteristics. However, their continued usage in existing applications prevents their removal from this specification. These features are not considered part of the core ECMAScript language. Programmers should not use or assume the existence of these features and behaviours when writing new ECMAScript code.
+
+"legacy", as seen at https://tc39.es/ecma262/multipage/fundamental-objects.html#sec-object.prototype.__proto__ and defined at the bottom of https://tc39.es/ecma262/multipage/conformance.html#sec-conformance
+
+
+2022-06-11
+[20:40:36.027] <bakkot>
+I have been writing lots of promises lately and keep getting annoyed by awkwardness of extracting the handlers from the promise constructor. kind of want to add a helper for this. thoughts?
+
+```
+Promise.create = () => {
+  let resolve, reject;
+  let promise = new Promise((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { resolve, reject, promise };
+};
+
+let { resolve, reject, promise } = Promise.create();
+resolve(42);
+promise; // Promise {<fulfilled>: 42}
+```
+
+[20:41:10.676] <bakkot>
+I _could_ just copy that helper to every project but it comes up often enough for me that it seems maybe worth adding. don't know if this is something other people run into though.
+
+[20:43:03.636] <nicolo-ribaudo>
+There is some popular prior art: jQuery's `$.deferred()` exposes the reject/resolve methods, and a `.promise()` method to get the internal promise.
+
+[21:32:18.206] <joepie91 🏳️‍🌈>
+bakkot: the problem with deferreds like that is that, while there is a nonzero amount of cases where it's the correct solution (particularly queues), when people use it it is *almost* always because they are using promises wrong
+
+[21:33:02.923] <joepie91 🏳️‍🌈>
+and aren't following the principle of "your `new Promise` should only contain the conversion logic necessary for a specific obsolete asynchronous API, nothing more, nothing less"
+
+[21:33:10.614] <joepie91 🏳️‍🌈>
+and it often leads to race conditions and other reliability issues
+
+[21:33:47.009] <joepie91 🏳️‍🌈>
+so I'd say that if you find yourself needing them in 'every project', that's probably a red flag, and it's also not something that should be too easy to do precisely because of its misuse potential :)
+
+[21:34:15.872] <joepie91 🏳️‍🌈>
+(afaik this is basically *why* most modern Promise implementations ended up not implementing a deferred API)
+
+[22:07:44.097] <bakkot>
+I certainly can believe that many people would use it wrong, and that's maybe a reason not to do this, though I don't agree that you should always be trying to shove your conversion logic inside of the call to the promise constructor
+
+[22:07:59.997] <bakkot>
+also I guess I do write a lot of queues, which is probably unusual
+
+[22:54:18.456] <joepie91 🏳️‍🌈>
+> <@bakkot:matrix.org> I certainly can believe that many people would use it wrong, and that's maybe a reason not to do this, though I don't agree that you should always be trying to shove your conversion logic inside of the call to the promise constructor
+
+the primary reason for doing so, aside from the self-contained nature of the resulting promise, is that it will also capture synchronously thrown errors in the conversion code and propagate them as promise rejections
+
+[22:54:42.750] <joepie91 🏳️‍🌈>
+otherwise you run the risk of ending up with a half-async-half-sync API
+
+[22:55:40.156] <joepie91 🏳️‍🌈>
+(this doesn't apply for queues where this is generally not reasonably possible at all; I'm *just* talking about conversions from weird async-cb APIs to promises here)
+
+[23:15:41.706] <bakkot>
+I don't usually want to capture synchronously thrown errors in the conversion code, personally, because that means that I messed up _registering_ the callback rather than that the thing I was registering it to threw
+
+[23:16:16.789] <bakkot>
+like if I'm doing `thing.on('finished', resolve(val))`, but `thing` is accidentally null at that point, that's a synchronous error and I don't want it to be wrapped up in a promise
+
+[23:16:34.861] <bakkot>
+this is what I mean about it not making sense to try to shove all of your conversion logic inside the call to the promise constructor
+
+[23:17:31.699] <bakkot>
+I only want an error if `thing` _itself_ produced an error, rather than if my conversion code failed
+
+
+2022-06-12
+[01:59:09.849] <ljharb>
+The spec used to have a proposed Promise.defer that did this, and Chrome shipped it for years until they finally caved and removed it. I think the potential for misuse and endorsement is far greater than the pain of writing that code/abstraction
+
+[03:20:40.144] <Jack Works>
+Finally we got cryptocurrency spam on Matrix 
+
+[18:17:34.162] <littledan>
+Bakkot, I agree that we should add a built-in Promise.defer function to do exactly that. It just keeps coming up for everyone.
+
+[18:17:55.295] <littledan>
+(I actually removed exactly this function from V8 since it wasn’t in the standard)
+
+
+2022-06-13
+[01:10:20.999] <Justin Ridgewell>
+> <@joepie91:pixie.town> the primary reason for doing so, aside from the self-contained nature of the resulting promise, is that it will also capture synchronously thrown errors in the conversion code and propagate them as promise rejections
+
+We already lost that battle when we added `Promise.resolve`.
+
+[01:11:19.766] <Justin Ridgewell>
+I’ve hit the queueing usecase enough times that it seems like a deferred struct is a good addition.
+
+[01:16:59.828] <bakkot>
+ljharb: I lack experience here; what does misuse look like?
+
+[03:00:26.113] <ljharb>
+I’ve seen tons of people use the pattern when it’s not needed; the number of times those legit use cases come up are very rare ime
+
+[03:15:03.048] <littledan>
+I’ve seen this pattern often be needed when adapting a callback-based API to promises
+
+[03:15:53.301] <littledan>
+Otoh I think people overused it back when promises were just coming out, async await was not yet standard, and people didn’t really understand .then
+
+[03:16:17.408] <littledan>
+I think now would probably be a good time to add Promise.defer given the improved environment and continued need
+
+[03:17:04.760] <littledan>
+I don’t think the legit use case is rare. It is just that, before async await, everyone was very confused all the time 
+
+[03:21:58.494] <Kris Kowal>
+> <@nicolo-ribaudo:matrix.org> There is some popular prior art: jQuery's `$.deferred()` exposes the reject/resolve methods, and a `.promise()` method to get the internal promise.
+
+The chain of prior art continues. jQuery’s deferred() comes from the bad chain, because it conflated promise and resolver, allowing people to optionally separate them. jQuery took its cues from Python Twisted Deferred, which in turn took some of its cues from E promises. Whereas, Promise.defer() (from an early draft of the Promises proposal) takes its cues from Q.defer() is more like what @bakkot proposes, which in turn came from MarkM’s proposal for promises back in 2010, then from Tyler Close’s Waterken, which in turn took its cues from E.
+
+[03:23:53.913] <Kris Kowal>
+That is to say, Promise.defer() => {promise, resolve, reject} is sound design (since by default promise and resolve should be held by different parties for POLA purposes), and while I named it “defer” originally as a nod to “Deferreds” in Python’s Twisted, it doesn’t suffer the same design error.
+
+[03:24:11.060] <littledan>
+Yeah it is important that the callbacks returned close over the capability related to the individual promise (this was an issue in V8’s weird defer)
+
+[03:25:23.095] <littledan>
+I was skeptical of defer at some point due to making all the callbacks but that was too much of a microoptimization I think 
+
+[03:28:01.594] <Kris Kowal>
+I find myself using Promise.defer() for async queues too, but it’s stuffed in a library and only gets used that way once. But I also get a lot of use of Promise.defer() for 1. broadcasting a drain event 2. broadcasting a fast moving state change to a slow consumer (replace the deferred when the consumer observes the current state) 3. chaining mutual exclusion for stateful protocols or “baton passing”
+
+[03:29:13.191] <Kris Kowal>
+Async queue https://github.com/endojs/endo/blob/master/packages/stream/index.js#L31-L50
+
+[03:30:12.397] <Kris Kowal>
+(At Agoric, we’re calling Promise.defer() makePromiseKit() but Promise.defer() is definitely the right name.)
+
+[03:34:40.383] <Kris Kowal>
+I think we ended up where we were because the Promise constructor needed to have *some* behavior and Promise.defer() was duplicative, so it could be punted indefinitely. It’s trivial to make a defer() from Promise(), so it was a disappointing concession but easy to recover from.
+
+[03:36:11.080] <bakkot>
+yeah, it makes sense how we ended up here. it's not that it's hard to do the thing given the Promise constructor, just annoying.
+
+[03:40:10.860] <Kris Kowal>
+I for one thing it would be worth the cost to add Promise.defer() => {promise, resolve, reject} to the language.
+
+[03:41:43.145] <Kris Kowal>
+Also noting that I’d also enjoy `Promise.defer() => {promise, resolve}` since `resolve(Promise.reject(error))` recovers the absent `reject`.
+
+[06:24:10.437] <Ashley Claymore>
+> <@kriskowal:matrix.org> Also noting that I’d also enjoy `Promise.defer() => {promise, resolve}` since `resolve(Promise.reject(error))` recovers the absent `reject`.
+
+seems like a _safe_ optimisation, Whenever I’ve used this pattern I’ve only ever needed to expose resolve
+
+[06:48:42.332] <bakkot>
+i have definitely needed reject, and it seems odd to make you write `resolve(Promise.reject(error))` in that case
+
+[09:26:31.295] <joepie91 🏳️‍🌈>
+> <@jridgewell:matrix.org> We already lost that battle when we added `Promise.resolve`.
+
+huh? `Promise.resolve` does not do the same kind of thing - it produces an immediately-settled Promise. the problem with deferred Promises is that they produce *pending* Promises and expect some outside call to settle it
+
+[09:27:53.887] <joepie91 🏳️‍🌈>
+and keep in mind that adding something like defer to the language spec doesn't just "make it available", it also expresses a strong endorsement of *using* it, and over the years I've repeatedly found "it's defined by the language" to be a stronger-weighing argument for people than "is this tool appropriate for the usecase".
+
+[15:35:30.622] <Justin Ridgewell>
+How do you get the value you pass to `Promise.resolve`?
+
+[15:35:40.477] <Justin Ridgewell>
+Likely it’s a function call.
+
+[15:36:22.300] <littledan>
+you await it?
+
+[15:36:40.858] <Justin Ridgewell>
+```
+const value = fn();
+Promise.resolve(value);
+```
+
+[15:36:57.216] <Justin Ridgewell>
+That `fn()` isn’t being caught on anything
+
+[15:37:20.371] <Justin Ridgewell>
+So we’ve arrived at the same problem of not properly catching the rejection in your promise
+
+[15:37:39.384] <littledan>
+well, this is something that the Promise constructor does
+
+[15:37:49.578] <littledan>
+(or maybe I misunderstand what you are asking)
+
+[15:38:22.762] <Justin Ridgewell>
+Exposing a deferred just makes the queue case easier, and it’s impossible to express in any other way.
+
+[15:38:44.305] <littledan>
+(it's clearly already possible)
+
+[15:39:04.583] <Justin Ridgewell>
+People don’t use the constructor, they use `Promise.resolve` when the value is simple. We already opened that door for them.
+
+[15:39:41.132] <Justin Ridgewell>
+> <@littledan:matrix.org> (it's clearly already possible)
+
+How? How else besides storing a deferred and resolving it later?
+
+[15:40:30.067] <littledan>
+right, I mean, it's possible with the Promise constructor. We're not talking about adding a new capability
+
+[15:40:47.685] <Justin Ridgewell>
+Dan, we’re talking about two separate things.
+
+[15:40:53.702] <littledan>
+sorry for my confusion
+
+[15:41:34.069] <Justin Ridgewell>
+The promise constructor vs `Promise.resolve`. Then whether deferred allow you to not capture a thrown error.
+
+[15:42:02.823] <Justin Ridgewell>
+The first is already there, and people prefer `Promise.resolve`.
+
+[15:42:07.386] <littledan>
+well, deferred is more powerful than Promise.resolve, because... it's not resolved immediately. I think that's the difference.
+
+[15:42:28.053] <Justin Ridgewell>
+Because of that, adding deferred isn’t opening up anything g that we haven’t already opened.
+
+[15:43:22.688] <Justin Ridgewell>
+https://matrix.to/#/!wbACpffbfxANskIFZq%3Amatrix.org/%24ucmxi_iERR-4n8X_rOaL_yKvlbNpxiaWawsRESJDwcc
+
+[15:45:50.445] <joepie91 🏳️‍🌈>
+I find "we already have a misuse-prone thing, so we might as well add another misuse-prone thing" to not be a terribly convincing argument, personally
+
+[15:46:22.971] <littledan>
+(I'm not free for a call right now if this is what you're suggesting, but I'm happy to drop this subject until we can do so)
+
+[15:47:13.440] <littledan>
+if you're arguing, adding Promise.defer would not be a huge change and would be aligned with what we already have, I agree
+
+[15:47:31.298] <Justin Ridgewell>
+Yes.
+
+[15:48:06.176] <Justin Ridgewell>
+I also don’t think many would reach for it, except those that explicitly need the queueing case.
+
+[15:48:27.111] <littledan>
+you don't think adapting callback-based APIs is also a big use case?
+
+[15:48:54.211] <Justin Ridgewell>
+Can you explain?
+
+[15:50:07.515] <James M Snell>
+Just as a datapoint, I think we'd end up using `Promise.defer()` fairly extensively on the Node.js internals. We have about 40 or so cases where we currently use that pattern internally, and we have a `createDeferredPromise()` utility to accomplish this
+
+[15:50:09.489] <littledan>
+like, if you want to make a Promise-based setTimeout, you can do something like `let {promise, resolve} = Promise.defer(); setTimeout(resolve, 1000)`. IMO this is cleaner than using the Promise constructor
+
+[15:50:37.685] <littledan>
+(this is where I've wanted it in the past)
+
+[15:51:57.617] <joepie91 🏳️‍🌈>
+aside from "cleaner" being an ambiguous term, I disagree that it is more readable; you lose the visual grouping indicating that the setTimeout is internal logic for the Promise.
+
+[15:52:54.595] <joepie91 🏳️‍🌈>
+more crucially, it is *already* possible to write precisely such a `createDeferredPromise` utility function today, trivially so, and there are several implementations of it in library form. this is not something that *needs* to be part of the language spec from a functionality perspective
+
+[15:53:59.090] <joepie91 🏳️‍🌈>
+adding something to the language has serious implications and outsized ecosystem costs compared to shipping something in library form, and to be honest it's concerning to me how easily people gloss over the "encourages misuse" problem for something that's ultimately of extremely questionable value to have in the language to begin with
+
+[15:54:09.493] <James M Snell>
+I would argue that the prevalence of utility functions to accomplish it are an argument in *favor* of adding the mechanism to the language. It would be nice to eliminate a dependency 
+
+[15:54:32.824] <joepie91 🏳️‍🌈>
+"a lot of people do this" is, in and of itself, not a good argument to add something to the language
+
+[15:54:47.613] <joepie91 🏳️‍🌈>
+that's how you end up with, say, Python's standard library
+
+[15:55:40.721] <James M Snell>
+well, just offering my opinion on it. I think it would be a useful addition to the language. Not really wanting to argue it beyond that. 
+
+[15:56:48.191] <joepie91 🏳️‍🌈>
+lots of things are 'useful additions to the language', though; but usefulness is just one of many factors that should be considered, considering the high costs of language/core additions
+
+[16:23:18.790] <bakkot>
+joepie91 🏳️‍🌈: if you have thoughts on what misuse looks like here, I'm interested to hear
+
+[16:24:09.255] <bakkot>
+the only example so far was just using it when not needed, which, while unfortunate, isn't the sort of misuse I'd be most concerned about, assuming it's similarly performant to the promise constructor
+
+[16:27:22.492] <bakkot>
+> <@joepie91:pixie.town> "a lot of people do this" is, in and of itself, not a good argument to add something to the language
+
+I definitely agree with this, but it's a necessary-but-not-sufficient sort of thing. if it's something a lot of people do _and_ it's a reasonable thing to do _and_ it's awkward to do with the current mechanisms _and_ we don't think it's going to lead to a lot of confusion or bad patterns, that is a good reason to add it. here I think that might be the case, though with low confidence at the moment.
+
+[16:33:07.492] <joepie91 🏳️‍🌈>
+bakkot: the problem I'm concerned about is one of maintainability rather than performance. for the "making something non-promisey work with promises" usecase, the optimal implementation from a maintainability perspective is one that is a) self-contained and b) minimal; that is, you'd be using `new Promise`, and its body would contain only the minimal wiring necessary to convert some other non-standard async API into a Promise. that way, the conversion itself can be entirely agnostic to the business logic, and all the actual business logic would exist in a 'safe' Promise-y context (ie. benefiting from the Promise error handling behaviour such as automatic propagation)
+
+this *already* gets done wrong a lot due to lacking documentation on working with Promises, in that a lot of people tend to put additional business logic within the `new Promise`, sometimes nesting several levels of (unsafe) async callbacks before eventually resolving/rejecting something, or adding needless complexity by eg. having promise chains nested *within* a `new Promise`. but in this case, at least the design of the API encourages keeping resolve/reject logic *within* that callback - so the problem is usually contained to just the contents of the `new Promise` callback, which makes it easier to fix.
+
+the problem with a defer API, then, is that the pattern it encourages is "pass your promise to one place, and your resolve/reject functions to another", which I've already seen lead to people passing resolve/reject functions through sometimes multiple layers of indirection (all of them using 'unsafe' async patterns), ending up with a huge pile of spaghetti async code that's nearly impossible to reason about or untangle even when you want to fix it. unlike with the `new Promise` API, there's nothing that 'nudges' people towards keeping it contained within a single place.
+
+(note: I'm currently sick and someone down the street seems to have just decided to start hammering something again, so I hope that all makes sense, and I don't know how long I can keep being engaged in this discussion for)
+
+[17:01:37.254] <bakkot>
+> for the "making something non-promisey work with promises" usecase, the optimal implementation from a maintainability perspective is one that is a) self-contained and b) minimal; that is, you'd be using `new Promise`, and its body would contain only the minimal wiring necessary to convert some other non-standard async API into a Promise
+
+hm, I think I do not agree with this, or rather I agree in theory if the wiring happens to be cleanly expressed that way (say your sync API is in the `((val, err) => body` callback style) but that in many cases the wiring does happen to work out cleanly that way (say an event emitter style, where only certain events or events under particular conditions should be the trigger for the promise settling, and the other cases you're doing something else). this is kind of what your next paragraph gets at:
+
+> this already gets done wrong a lot due to lacking documentation on working with Promises, in that a lot of people tend to put additional business logic within the `new Promise`
+
+I think this is actually encouraged by the design of the Promise constructor, and part of the point of this proposal would be to make it easier to not do that. in my experience the business logic is often pretty entangled with the wiring, and can't be cleanly separated - if you only want to settle after a certain number of events, say, then the current design means that the "business" logic which counts the events _has_ to go inside of the callback to the Promise constructor (or you have to a `Promise.defer`-style helper), so that it has access to `resolve`.
+
+> which I've already seen lead to people passing resolve/reject functions through sometimes multiple layers of indirection (all of them using 'unsafe' async patterns), ending up with a huge pile of spaghetti async code that's nearly impossible to reason about or untangle even when you want to fix it
+
+that does seem like a bad outcome, thanks for the example.
+
+> note: I'm currently sick and someone down the street seems to have just decided to start hammering something again, so I hope that all makes sense, and I don't know how long I can keep being engaged in this discussion for
+
+yeah, no worries, if this does become a proposal there will be plenty of time to comment at that point
+
+[17:08:18.904] <joepie91 🏳️‍🌈>
+> I think this is actually encouraged by the design of the Promise constructor, and part of the point of this proposal would be to make it easier to not do that. in my experience the business logic is often pretty entangled with the wiring, and can't be cleanly separated - if you only want to settle after a certain number of events, say, then the current design means that the "business" logic which counts the events has to go inside of the callback to the Promise constructor (or you have to a Promise.defer-style helper), so that it has access to resolve.
+
+to clarify, I would consider "counting the events" in that example to be part of the wiring logic, not the business logic, as it is necessary for the wiring the function - and therefore it belongs within the `new Promise` constructor. with "business logic" I am really referring to things that have nothing to do with the wiring, eg. subsequent transformations of the resolved value, multiple underlying asynchronous operations, that sort of thing.
+
+this is not the greatest example, but it happens to be from yesterday so I still have it in my history: https://bpa.st/RZVQ#1L41 -- neither the `Promise.all` nor the `JSON.parse`/`IrcBookState.FromJson` logic really belongs inside of that `new Promise`, as both are business logic unrelated to wiring up non-Promise async APIs into a Promise. now in this specific case, there *is* no useful wiring within the `new Promise` callback and that shouldn't have been used at all, hence why it's not a great example :)
+
+[17:10:24.603] <joepie91 🏳️‍🌈>
+but I regularly see basically the same error being made within code that _does_ use `new Promise` for a legitimate reason, but just puts entirely too much stuff within it that doesn't need to be there
+
+[17:23:23.169] <bakkot>
+joepie91 🏳️‍🌈: yeah, so, I feel like again the "there is too much stuff inside of `new Promise`" thing is a consequence of the design of the Promise constructor, and would be improved by `Promise.defer` in many cases.
+
+like, to talk a little more concretely, consider the case of an event emitter which emits a series of chunks and then a `done` event. you could promise-ify it in a few different ways:
+
+```
+let emitter = makeChunkEmitter();
+let chunks = [];
+emitter.on('chunk', chunk => chunks.push(chunk));
+return new Promise(resolve => emitter.on('done', () => resolve(chunks)));
+```
+which has the problem that the two `on` calls are weirdly separated, which makes it hard to follow, or
+```
+let emitter = makeChunkEmitter();
+return new Promise(resolve => {
+  let chunks = [];
+  emitter.on('chunk', chunk => chunks.push(chunk));
+  emitter.on('done', () => resolve(chunks))
+});
+```
+which has the problem that there is logic unrelated to promise resolution inside of the call to the Promise constructor, and that if `emitter` is null it will incorrectly put the error inside of the Promise even though the problem wasn't inside of the emitter itself at all, or
+```
+let emitter = makeChunkEmitter();
+let { resolve, promise } = Promise.defer();
+let chunks = [];
+emitter.on('chunk', chunk => chunks.push(chunk));
+emitter.on('done', () => resolve(chunks));
+return promise;
+```
+which I think is the cleanest, but which has the problem that `Promise.defer` does not exist.
+
+[19:12:41.870] <ljharb>
+Justin Ridgewell: Promise.try handles that resolve case :-) https://github.com/tc39/proposal-promise-try
+
+
+2022-06-14
+[08:59:36.843] <Ashley Claymore>
+the topic of checking web compatibility of new proposals came up recently. Am I right in thinking some browsers in the past tried to track this at runtime by placing a hidden 'hook' that could see if certain props were accessed? Or was that something from a dream?
+
+[09:16:04.074] <nicolo-ribaudo>
+That was not a dream, if I recall correctly Firefox calls them "Use Counters"
+
+[09:17:51.696] <nicolo-ribaudo>
+https://firefox-source-docs.mozilla.org/toolkit/components/telemetry/collection/use-counters.html
+
+[09:18:30.291] <Luca Casonato>
+An example of a recent CL adding a use counter to Chromium: https://chromium-review.googlesource.com/c/chromium/src/+/3423793
+
+[10:22:20.196] <Ashley Claymore>
+thanks both! Much appreciated
+
+
+2022-06-16
+[00:54:00.937] <sideshowbarker>
+FYI https://git-pulse.github.io/reports/tc39-ecma262-2022-06-15-pulse.html
+
+[00:55:12.164] <sideshowbarker>
+that’s some output of a general tool I wrote recently for gathering useful metrics/stats from GH repos
+
+[00:56:23.837] <sideshowbarker>
+reports for some other repos/projects are at https://git-pulse.github.io/reports/
+
+
+2022-06-22
+[14:48:59.921] <nicolo-ribaudo>
+JavaScript question. This code should log `FAIL 1` in the first part, but is it true that the second part is host-defined?
+
+```js
+await deleteFileIfExists("./mod.js");
+
+try {
+  await import("./mod.js");
+  console.log("OK 1");
+} catch {
+  console.log("FAIL 1");
+}
+
+await createFile("./mod.js", "export const x = 1");
+
+try {
+  await import("./mod.js");
+  console.log("OK 2");
+} catch {
+  console.log("FAIL 2");
+}
+```
+
+[14:50:38.048] <nicolo-ribaudo>
+(node logs `OK 2`, Deno and Firefox log `FAIL 2`)
+
+[14:50:40.690] <Kris Kowal>
+In my opinion, the promises returned by import should be memoized, but I do not know where the spec stands.
+
+[14:51:15.930] <Kris Kowal>
+At least, the eventual settlements should be memoized.
+
+[14:51:36.153] <Ashley Claymore>
+yeah, so fresh promise. consistent settle? To avoid global mutable state
+
+[14:52:21.002] <Kris Kowal>
+That would be satisfactory in my opinion, but I do not know where the spec stands.
+
+[14:55:55.149] <Ashley Claymore>
+do Node, Deno and Firefox module systems support query params as a way to force a fresh module?
+
+```
+import(`./mod.js?n=${i++}`);
+```
+
+[14:56:51.000] <guybedford>
+This behaviour was allowed to be host-defined in https://github.com/tc39/ecma262/pull/1645 I believe.
+
+[14:57:18.310] <guybedford>
+HTML had plans to add support for enabling these sorts of retries, but as far as I know it hasn't been implemented in any browser
+
+[14:57:28.406] <nicolo-ribaudo>
+Oh thank you!
+
+[15:28:52.629] <nicolo-ribaudo>
+Yes, they all consider them as different modules
+
+[15:37:07.347] <Kris Kowal>
+From a compartment-as-module-loader perspective, this would necessarily be host-defined, since the resolveHook produces the memo-key and would be in a position to either keep or truncate the query and hash.
+
+
+2022-06-23
+[12:00:10.192] <sideshowbarker>
+I see the “Change Array by copy“ proposal https://tc39.es/proposal-change-array-by-copy/ seems to have been implemented (and shipped?) in Firefox — https://bugzilla.mozilla.org/show_bug.cgi?id=1729563. Has it been implemented in any other browser engines yet?
+
+[12:09:58.133] <Ashley Claymore>
+I think it is still behind a compile time flag in Firefox.
+It has started to ship in Safari tech preview. But the spec has changed (and could change again) since it was implemented there
+
+[12:13:25.486] <sideshowbarker>
+OK, thanks — then I’m going to suggest we close https://github.com/mdn/content/pull/9940 for now — rather than keeping it open indefinitely — and revisit it if/when things level out later.
+
+That PR’s been hanging open for more than 7 months now, and in general I don’t think it’s so great to keep PRs open that long.
+
+[12:30:35.021] <nicolo-ribaudo>
+I'm reading the `HostResolveImportedModule` description (https://tc39.es/ecma262/#sec-hostresolveimportedmodule), and I'm confused about what happens when _referencingScriptOrModule_ is `null`.
+
+If I have two iframes containing `<button type="button" onclick="import('./foo.mjs')">Click me</button>`, does `import('./foo.mjs')` have to return the same module instantiation both times (third bullet point) and thus leak an iframe's Realm to the other?
+
+[12:32:35.942] <littledan>
+the referencing script or module is more about fetch options or the base URL/referrer; it doesn't control which realm things happen in
+
+[12:33:30.976] <nicolo-ribaudo>
+But if it's the same referencing script/module both times (and in this case it's both times `null`), they cannot be executed in two different realms (because it can only be executed once)
+
+[12:37:50.157] <littledan>
+How so? Are you referencing the HTML spec in your analysis, or is this based on JS more generally?
+
+[12:38:12.115] <nicolo-ribaudo>
+I'm just reading the requirements and note of https://tc39.es/ecma262/#sec-hostresolveimportedmodule in ecma262
+
+[12:39:39.673] <littledan>
+it seems totally possible that we need to add more requirements or change the existing one. I have trouble making sense of the module import hooks without referencing HTML concretely, tbh
+
+[12:40:01.977] <nicolo-ribaudo>
+I'll check the HTML spec to see what it does
+
+[12:41:02.037] <littledan>
+just curious, are you looking into this in relation to the current ShadowRealm controversy about using a null referrer?
+
+[12:41:30.042] <nicolo-ribaudo>
+Nope, I was reading it to understand how to properly describe module blocks caching
+
+[12:42:21.700] <littledan>
+interesting, hopefully the referrer doesn't matter much in that case!
+
+[12:42:51.982] <littledan>
+we might have an HTML PR for that feature, or maybe we didn't get around to it, I don't remember
+
+[12:42:57.630] <nicolo-ribaudo>
+Agree! But I wanted to fully understand how caching is speified
+
+[12:48:56.542] <nicolo-ribaudo>
+Ok, I believe that HTML violates the requirements for that host hook, but HTML does the only sensible thing and we should relax the requirement in 262. I'll open an issue with a proper description of what I think we currently do and what we should do.
+
+    [thread: 1 message, see threads/2022-06-23-01.txt]
+
+[12:50:00.649] <nicolo-ribaudo>
+(or maybe I'm just wrong, and I'll relize it when writing it down 😂)
+
+
+2022-06-24
+[06:38:53.585] <yulia>
+The html spec isn't violating the idempotency requirement
+
+[06:39:46.425] <yulia>
+The ECMA262 spec note only applies if there is a referencing script
+
+    [thread: 5 messages, see threads/2022-06-24-01.txt]
+
+[06:40:04.815] <yulia>
+We are explicitly creating a case where we are passing null
+
+[13:42:40.550] <littledan>
+PSA: Ecma is hiring a new Secretary General. Please share this announcement and encourage qualified candidates who can work in Geneva to send in their CVs before August 1st. You can find details at https://www.ecma-international.org/news/recruitment-of-a-new-secretary-general-for-ecma-international/
+
+
+2022-06-28
+[01:47:45.820] <Jack Works>
+https://twitter.com/nicoloribaudo/status/1541480513055371264
+
+[01:47:57.674] <Jack Works>
+Oh no!! 
+
+[04:12:53.700] <Kris Kowal>
+We are become emoji.
+
+[04:19:50.634] <snek>
+took me so long to realize this is because `*️⃣` is just `*` and `⃣` joined with \uFE0F
+
+[04:45:39.546] <guybedford>
+very good troll! had me sweating
+
+[05:25:57.385] <nicolo-ribaudo>
+I discovered it with regexps, which was even more confusing 😂 I was trying to understand why this doesn't work:
+
+/0️⃣|*️⃣/u
+
+[05:46:20.013] <ljharb>
+you forgot `--> single line`
+
+[05:59:37.807] <nicolo-ribaudo>
+I fear touching it, it's ever more cursed 
+
+[06:00:00.432] <nicolo-ribaudo>
+It only works if there is no other code in the same line
+
+
+2022-06-29
+[10:33:41.265] <nicolo-ribaudo>
+Do we have a list of places to look at to see how host hooks are used, or is the HTML spec the only host with a clearly defined ecma262 integration? I'm curious to see what hosts save in a Module Record's [[HostDefined]] slot.
+
+[11:46:23.786] <littledan>
+HTML is the only JS embedder that I know of that has a fully textual spec for how the hooks are used, but other JS embedders make explicit efforts to have behavior which could've been based on hooks.
+
+[11:49:02.351] <littledan>
+I feel like constructs like [[HostDefined]] are really just there for the fully textual spec crowd; if you're just thinking about following the JS spec in a hand-wavy way, it's enough to say that each thing X in JS has a set of fields Y which are vaguely associated with it (and indeed web specs sometimes talk this way, at least historically, and that wouldn't even be so bad if we thought of "vaguely associated" as being via, e.g., a WeakMap)
+
+[11:49:57.261] <littledan>
+WeakMap modulo, you know, the category error that spec objects and JS objects must never meet
+

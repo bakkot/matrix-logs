@@ -1,0 +1,4084 @@
+2018-06-04
+[09:47:01.000] <sewardj>
+lth: our code contains a "static const unsigned MaxTableInitialLength"
+
+[09:47:35.000] <sewardj>
+lth: whereas the test program has kJSEmbeddingMaxTableSize and kJSEmbeddingMaxTableEntries 
+
+[09:47:46.000] <lth>
+sewardj: ah yes
+
+[09:47:54.000] <sewardj>
+lth: which of those is MaxTableInitialLength meant to refer to?
+
+[09:48:28.000] <lth>
+sewardj: i would probably say neither
+
+[09:48:50.000] <lth>
+sewardj: it's an artifact of our implementation that GetLimits needs a "maxInitial" constraint and a "maxMax" constraint
+
+[09:49:08.000] <lth>
+in this case, we should probably have two constants for the table
+
+[09:49:12.000] <lth>
+and their values should be the same
+
+[09:49:39.000] <lth>
+and the "maxInitial" would be our thing, not something exposed in the spec
+
+[09:55:05.000] <sewardj>
+lth: so the set of limits in WasmBinaryConstants.h, starting around line 622 .. can these be split into two groups, those pertaining to the spec and those pertaining to our implementation?
+
+[09:56:45.000] <lth>
+sewardj: that would probably be reasonable, with a suitable comment block for the second group
+
+[09:57:38.000] <sewardj>
+ok
+
+[09:58:04.000] <sewardj>
+lth: also .. what is the meaning of Size vs Entries in kJSEmbeddingMaxTable{Size,Entries} ?
+
+[09:58:58.000] <sewardj>
+is that .. size in bytes?
+
+[09:59:02.000] <lth>
+sewardj: that mystified me too
+
+[10:00:17.000] <lth>
+sewardj: it looks like ...Entries is not what we think it is
+
+[10:00:39.000] <lth>
+it looks like Entries has to do with the table element initializers, ie the Elem things
+
+[10:00:57.000] <sewardj>
+where are you looking, to infer that?
+
+[10:00:58.000] <lth>
+whereas Size is the length of the table
+
+[10:01:14.000] <lth>
+https://github.com/WebAssembly/spec/blob/embedding_limits/test/js-api/limits.js#L306
+
+[10:01:30.000] <lth>
+and ... 314
+
+[10:02:01.000] <sewardj>
+ok
+
+[10:04:10.000] <sewardj>
+lth: I did actually manage to fix one of the failing tests, relating to max number of table entries
+
+[10:04:24.000] <lth>
+sewardj++
+
+[10:04:41.000] <sewardj>
+lth: but this is pretty confusing, for various reasons.
+
+[10:04:51.000] <sewardj>
+I will nuke my current patch and start over.
+
+[15:09:04.000] <sewardj>
+lth: I finally got all the limit tests to run.  What I found matches exactly what Ben says: https://pastebin.mozilla.org/9086942   
+
+[15:09:11.000] <sewardj>
+I fixed the second of those.
+
+[15:09:30.000] <lth>
+sewardj: right, makes sense
+
+[15:09:58.000] <sewardj>
+lth: so -- at least with that test file -- I can't reproduce your bug 1423952. 
+
+[15:09:59.000] <firebot>
+https://bugzil.la/1423952 — NEW, nobody⊙mo — Wasm: Misinterpretation of limit on local variables during verification?
+
+[15:10:09.000] <sewardj>
+What I'm unclear about is whether the test file actually tests that
+
+[15:11:31.000] <lth>
+hm
+
+[15:11:32.000] <lth>
+looking
+
+[15:11:59.000] <sewardj>
+lth: in particular, the test "function params+locals" passes
+
+[15:12:03.000] <lth>
+right
+
+[15:12:21.000] <lth>
+sewardj: i think what happened here was that our interpretation was deemed correct, and v8 got fixed at some point
+
+[15:12:34.000] <lth>
+sewardj: so now the test case from titzer should test what we do
+
+[15:13:01.000] <sewardj>
+lth: ok, so the implication of that is that 1423952 is effectively a no-op now
+
+[15:13:03.000] <sewardj>
+yes?
+
+[15:13:17.000] <lth>
+sewardj: yes
+
+[15:13:23.000] <lth>
+sewardj: i will double check, and then close
+
+[15:13:32.000] <lth>
+(trying to make sense of titzer's test case now)
+
+[15:13:40.000] <sewardj>
+:-)
+
+[15:14:34.000] <lth>
+errr...
+
+[15:14:39.000] <lth>
+not sure it tests this properly
+
+[15:15:08.000] <lth>
+ah wait
+
+[15:17:25.000] <lth>
+ok, so it takes the limit (50K) and subtracts two, because it will add two parameters
+
+[15:17:40.000] <lth>
+then it tests that it can add 50K-2 locals and it'll pass
+
+[15:17:50.000] <lth>
+and then it tests that it cannot add 50K-1 locals
+
+[15:18:04.000] <lth>
+this is inadequate
+
+[15:18:29.000] <lth>
+what if instead of adding one local i add one parameter?
+
+[15:19:03.000] <lth>
+then JSC will say yes and we will say no
+
+[15:19:16.000] <sewardj>
+lth: ok.  I'll study it
+
+[15:19:21.000] <lth>
+hm
+
+[15:19:34.000] <lth>
+on the other hand
+
+[15:19:49.000] <sewardj>
+lth: one other meta-thing is that this makes it clear that we need to update the harness .js.  
+
+[15:19:59.000] <lth>
+suppose we had subtracted one to begin with
+
+[15:20:02.000] <sewardj>
+lth: a lot of todays failures, I tracked down to differences 
+
+[15:20:06.000] <lth>
+then we would be able to add 50K-1 locals
+
+[15:20:14.000] <lth>
+but not 50K locals
+
+[15:20:25.000] <lth>
+and then the test is like it is adding a second parameter
+
+[15:21:10.000] <sewardj>
+If it's this hard to figure out whether the test is right, maybe we need additional tests?
+
+[15:21:12.000] <lth>
+sewardj: yes, go for it, i think whatever system we have for keeping in sync is not working well
+
+[15:21:21.000] <lth>
+sewardj: possibly
+
+[15:21:41.000] <sewardj>
+lth: ok.  I'll try and assemble my hacks into a coherent bunch of patches.
+
+[15:22:04.000] <lth>
+indeed, the test checks that the sum of parameters and locals cannot exceed 50K
+
+[15:22:13.000] <lth>
+it only checks it at that one point, so it's a little weak
+
+[15:22:16.000] <lth>
+but probably good enough
+
+[15:22:29.000] <lth>
+/me will close that bug
+
+[15:23:04.000] <sewardj>
+lth: am not around all tomorrow (more dentistry unfortunately)
+
+[15:23:09.000] <sewardj>
+but will continue on Weds
+
+[15:23:19.000] <lth>
+sewardj: noted
+
+
+2018-06-05
+[10:36:01.000] <jonco>
+anyone know what 'TLB conflict abort' is on ARM?
+
+[10:51:23.000] <lth>
+jonco: i don't, but i'm dead curious to know...
+
+[10:52:47.000] <jonco>
+it's mentioned in TRMs on the ARM site but not defined
+
+[10:53:09.000] <jonco>
+I can't seem to find the ARM ARM which should say
+
+[10:53:19.000] <jonco>
+oh, and decoder is seeing this on hardware, hence the question
+
+[10:56:11.000] <lth>
+yes, i saw decoder's mention
+
+[11:28:52.000] <jandem>
+/me is also curious
+
+[11:39:11.000] <decoder>
+i read up on it a bit, and far as I understand, it means that during TLB reorganizing/cleanup, conflicting entries in the TLB were detected
+
+[11:40:28.000] <decoder>
+https://irccloud.mozilla.com/pastebin/LWY24OtO/
+
+[11:46:51.000] <decoder>
+im not sure if this is possible to happen from within userspace
+
+[11:52:39.000] <decoder>
+it is also hard to tell if this is just symptom or cause
+
+[11:52:53.000] <decoder>
+and i dont have any other type of hardware available to compare
+
+[11:55:10.000] <jonco>
+decoder: it sounds like the kind of thing that should not be possible to trigger from userspace
+
+[12:02:47.000] <decoder>
+jonco: yea, though Id like to have that confirmed somehow by some ARM experts maybe
+
+[12:03:04.000] <decoder>
+it would really be good if we had a second hardware to test on
+
+[12:03:08.000] <decoder>
+as in, second hardware type
+
+[12:03:10.000] <jonco>
+yes
+
+[12:03:19.000] <decoder>
+i have 4 of these systems but they are all identical
+
+[12:31:13.000] <decoder>
+I also just read that the Cavium ThunderX CPUs that these machines use, do not have out-of-order execution
+
+[12:32:04.000] <decoder>
+the ones on packet.net also dont have it
+
+[12:32:08.000] <decoder>
+same cpu actually
+
+[12:36:43.000] <decoder>
+lth: what box do you have?
+
+[12:37:24.000] <lth>
+decoder: i have a quad cortex-a57 (out-of-order)
+
+[12:37:47.000] <lth>
+decoder: https://softiron.com/development-tools/overdrive-1000/
+
+[12:38:07.000] <decoder>
+8 GB memory?
+
+[12:38:16.000] <lth>
+decoder: i believe so
+
+[12:38:26.000] <lth>
+(it's turned off at the moment)
+
+[12:38:34.000] <decoder>
+can we try to run langfuzz on that, to see if we hit the same GC crashes?
+
+[12:38:56.000] <lth>
+maybe...
+
+[12:39:20.000] <lth>
+this week is not good for distractions
+
+[12:39:48.000] <decoder>
+i can do it with ssh access so you dont have to do a lot. but we can do this at the all hands as well, or even after it (though im on pto for another week after all hands)
+
+[12:41:44.000] <lth>
+i understand that but it's not on any kind of public network atm
+
+[12:41:52.000] <lth>
+plus i really don't like leaving it on when i'm not working
+
+[12:43:39.000] <decoder>
+yea, I understand that
+
+[12:44:23.000] <lth>
+decoder: i'm on pto in july but we overlap the last week of june, we could try to get something going then
+
+[12:54:48.000] <decoder>
+lth: that sounds good!
+
+[13:13:27.000] <nbp>
+tcampbell: Do you mind trying to reproduce a try failure for me? I failed to reproduce the issue in a VM so far :/
+
+[13:30:28.000] <tcampbell>
+nbp: sure
+
+[13:46:43.000] <nbp>
+tcampbell: ok, I will needinfo you on the bug.
+
+[13:47:37.000] <nbp>
+tcampbell: Bug 1437600
+
+[13:47:39.000] <firebot>
+Bug https://bugzil.la/1437600 is not accessible
+
+[13:50:54.000] <tcampbell>
+nbp: will take a look once I find myself some coffee
+
+[13:57:07.000] <nbp>
+tcampbell: Thanks :)
+
+[14:35:36.000] <tcampbell>
+nbp: I can repro!
+
+[14:36:04.000] <tcampbell>
+nbp: stack overflow in SplayTree::checkCoherency
+
+[14:36:21.000] <tcampbell>
+*infinite recursion
+
+[14:51:31.000] <nbp>
+/me looking
+
+[14:52:46.000] <nbp>
+tcampbell: under the MemoryProtectionHandler?
+
+[14:54:28.000] <tcampbell>
+nbp: visual studio isn't showing me that many frames back.. hmm
+
+[14:55:09.000] <tcampbell>
+nbp: |minimum| is null
+
+[14:55:15.000] <tcampbell>
+is that a problem?
+
+[14:57:54.000] <tcampbell>
+node->right is always null too
+
+[14:59:15.000] <nbp>
+tcampbell: This is likely to be an issue within the patch, as it adds more pressure on the memory protection handler mechanism.
+
+[15:00:27.000] <tcampbell>
+nbp: it kind of seems like a defect in the tree balancing
+
+[15:00:57.000] <tcampbell>
+all the |right| pointers are null
+
+[15:01:07.000] <tcampbell>
+so this is a giant linked list that we hit recursively
+
+[15:01:15.000] <nbp>
+/me in a meeting
+
+[15:01:22.000] <tcampbell>
+k
+
+[16:40:05.000] <nbp>
+tcampbell: Ok, I built one version locally with --enable-debug and --disable-optimize and got an assertion, but the assertion seems unrelated so far. (and I thought I had removed it before)
+
+[16:40:29.000] <tcampbell>
+I was  using --enable-debug --enable-optimize
+
+[16:41:00.000] <tcampbell>
+nbp: try setting a break point in the splay tree stuff and see if it balances?
+
+[16:44:49.000] <nbp>
+tcampbell: so far I got an assertion, but the assertion did not trigger VS … :/
+
+[16:47:45.000] <nbp>
+tcampbell: oh … I get this assertion even when calling the JS shell without any arguments :/
+
+[16:47:50.000] <tcampbell>
+lol
+
+[16:48:01.000] <tcampbell>
+I'll take another look after lunch
+
+[16:49:10.000] <nbp>
+I think I checked out the wrong branch, which still had the assertion that I had removed ;)
+
+[16:49:41.000] <nbp>
+(not helping my-self with sub-topic branches)
+
+[17:02:58.000] <nbp>
+tcampbell: |minimum| being null sounds like the function is visiting the left-most branch of the tree, and loops in this left-most branch.
+
+[17:16:11.000] <nbp>
+oh … great "This version of MSVC is not supported due to compiler bugs" :( and it does not tell me how to update…
+
+[18:03:06.000] <tcampbell>
+nbp: I think checkConsistency needs a rewrite
+
+[18:03:47.000] <tcampbell>
+Splay tree linear behave seems expected for the algorithm.
+
+
+2018-06-06
+[06:39:52.000] <sewardj>
+lth: quick sanity check?
+
+[06:53:32.000] <lth>
+hi
+
+[06:53:45.000] <sewardj>
+lth: hi
+
+[06:54:13.000] <sewardj>
+lth: after fixing a missing table max size limit check (and other stuff) the new limits.js test passes, however ..
+
+[06:54:28.000] <sewardj>
+lth: jsapi.js contains this:
+
+[06:54:36.000] <sewardj>
+assert_equals(new Table({initial:1, maximum:Math.pow(2,32)-1, element:"anyfunc"}) instanceof Table, true);
+
+[06:54:49.000] <sewardj>
+which now fails (as I expect).  Does that sound OK to you?
+
+[06:56:17.000] <lth>
+it seems reasonable that it fails
+
+[06:57:14.000] <sewardj>
+lth: ok.  what puzzles me is that that test exists in the jsapi.js in the "limits" repo branch
+
+[06:57:43.000] <sewardj>
+lth: so either I misunderstood something, or titzer didn't rerun all the spec tests on the branch, or something
+
+[06:58:00.000] <sewardj>
+/me somewhat mystified
+
+[06:58:38.000] <lth>
+sewardj: one could just ask him, he might even be up by now
+
+[06:58:57.000] <sewardj>
+lth: indeedy; I was going to ask if he exists on irc anywhere?
+
+[06:59:42.000] <lth>
+sewardj: not to my knowledge, i would just use github, the matter could use some publicity anyway
+
+[06:59:49.000] <sewardj>
+k
+
+[06:59:52.000] <lth>
+ditto for the matter of the max-number-of-element-segments
+
+[09:42:50.000] <sewardj>
+lth: I filed a new bug 1467071 for the embedding limits stuff.
+
+[09:42:51.000] <firebot>
+https://bugzil.la/1467071 — NEW, nobody⊙mo — Wasm: import embedding_limits "limits.js" test and fix any resulting failures
+
+[09:43:20.000] <sewardj>
+lth: It's 3 logical pieces: the C++ fixes (tiny), the new test case, and the required harness changes
+
+[09:43:54.000] <sewardj>
+lth: Q: how many patches would you prefer that it get split into?
+
+[09:58:39.000] <lth>
+sewardj: a single piece is probably fine
+
+[09:58:45.000] <lth>
+sewardj: your call though :)
+
+[10:00:07.000] <sewardj>
+lth: yeah, it's all pretty small, after tidying up.
+
+[10:01:10.000] <sewardj>
+lth: the un-scaled-down limits.js test takes more than an hour to run, on a fast machine.  I think almost all the time is going into Array.prototype.push, for huge arrays
+
+[10:01:27.000] <sewardj>
+lth: could that be quadratic in the length of the array?  where is it defined?
+
+[10:02:00.000] <lth>
+you mean Array.prototype.push?
+
+[10:02:56.000] <sewardj>
+lth: well, I dnno .. I mean, wasm_module_builder.js has stuff like: this.types = [];  
+
+[10:03:06.000] <sewardj>
+and then adds 100k types with this.types.push(t)
+
+[10:03:20.000] <sewardj>
+lth: so .. whatever is really getting called there.
+
+[10:03:33.000] <lth>
+builtin/Array.cpp line 2294
+
+[10:04:16.000] <lth>
+(unless inlined by the jit i guess)
+
+[10:04:36.000] <sewardj>
+lth: well, indeed .. I profiled it a couple days back and all the time is in unlabelled machine code
+
+[10:04:42.000] <sewardj>
+(viz, jit generated)
+
+[10:05:22.000] <sewardj>
+lth: no immediate issue; but I do think that limits.js is so slow as to be impractical in the long term
+
+[10:05:25.000] <lth>
+MCallOptimize.cpp, look for inlineArrayPush
+
+[10:06:11.000] <lth>
+sewardj: no easy hacks to pre-allocate space either?
+
+[10:08:32.000] <sewardj>
+lth: hmm, maybe worth investigating, yes
+
+[10:35:18.000] <sewardj>
+lth: In our implementation, if I have an empty array, and then do   arr.length = 100000;   do you know if that will preallocate the entire space?  Or is there a sparse representation?
+
+[10:35:32.000] <lth>
+sewardj: i don't know
+
+[10:35:38.000] <lth>
+jandem: ^ maybe you know
+
+[10:35:41.000] <sewardj>
+lth: ok, i'll give it a spin
+
+[10:36:04.000] <lth>
+sewardj: there's possibly a difference between setting the length and using new Array(10000)
+
+[10:37:06.000] <sewardj>
+lth: hmm, good point.  thx.
+
+[10:37:18.000] <jandem>
+sewardj: iiirc 10000 never pre-allocates
+
+[10:37:23.000] <jandem>
+new Array(2000) should pre-allocate
+
+[10:37:31.000] <sewardj>
+k, good
+
+[10:37:36.000] <jandem>
+https://searchfox.org/mozilla-central/source/js/src/vm/ArrayObject.h#22
+
+[10:37:40.000] <sewardj>
+lth: I'll deal with this in a followup, anyway
+
+[10:39:15.000] <sewardj>
+jandem: that says " EagerAllocationMaxLength = 2048 - ObjectElements::VALUES_PER_HEADER" though
+
+[10:40:04.000] <jandem>
+I know
+
+[10:40:12.000] <jandem>
+but 2000 is less than that
+
+[10:40:24.000] <sewardj>
+/me needs new glasses
+
+[10:40:55.000] <sewardj>
+jandem: ach.  ok.  Is there a way to get preallocation for sizes in the range 100k to 10 million?
+
+[10:42:18.000] <jandem>
+not really, it would be a footgun
+
+[10:42:21.000] <jandem>
+why do you need preallocation?
+
+[10:42:33.000] <lth>
+sewardj: maybe consider not using an Array?   Use a reasonable linked list instead?
+
+[10:42:44.000] <lth>
+(yeah, surgery)
+
+[10:45:33.000] <sewardj>
+lth: jandem: yeah, I could do.  But that would require more hacking around of wasm-module-builder.js and hence more deviation from the spec repo.
+
+[10:48:50.000] <lth>
+sewardj: or if you're successful in reducing the running time, you could upstream the fix
+
+[10:49:02.000] <sewardj>
+lth: yes.
+
+[11:36:12.000] <lth>
+sewardj: does the change from ...section to for ... of section ... make a big performance difference?
+
+[11:37:08.000] <sewardj>
+lth: the change came from the repo.  The original version fails with a RangeError; I assume a stack overflow(?)
+
+[11:37:17.000] <lth>
+ah ok
+
+[11:37:31.000] <lth>
+are all the changes to the module builder from the repo?
+
+[11:37:34.000] <sewardj>
+lth: so it's the difference between not working at all, and working.  I assume titzer fell across this
+
+[11:37:36.000] <sewardj>
+Yes
+
+[11:37:56.000] <sewardj>
+There are still more differences, but this is the minimal set needed to make the test work
+
+[11:37:57.000] <lth>
+/me actually reads the commit msg
+
+[11:38:19.000] <sewardj>
+I should try to import as much as possible of the rest of the harness changes
+
+[11:45:03.000] <quest>
+Could somebody shed some light on .LfromXX and .LlabelXX labels typically found in the 'IONFLAGS=codegen' output. My output contains references like "jmp .Lfrom5", but ".Lfrom5" isn't resolved anywhere. How do I know what this points to?
+
+[11:46:49.000] <sewardj>
+quest: can you pastebin an example?
+
+[11:47:15.000] <sewardj>
+quest: I had the vague impression that the .LfromXX labels are later given definition as the value of some other label (or something like that)
+
+[11:47:33.000] <lth>
+quest: somewhere nearby there is a label with the name "5", ignore the "from"
+
+[11:47:49.000] <lth>
+quest: personally i find this pretty confusing but one gets used to it
+
+[11:50:39.000] <lth>
+actually to be concrete:
+
+[11:50:43.000] <lth>
+[Codegen] testb      $0xf, %spl
+
+[11:50:43.000] <lth>
+[Codegen] je         .Lfrom72
+
+[11:50:43.000] <lth>
+[Codegen] int3
+
+[11:50:43.000] <lth>
+[Codegen] .set .Llabel73, .
+
+[11:50:43.000] <lth>
+[Codegen] .set .Lfrom72, .Llabel73
+
+[11:50:43.000] <lth>
+[Codegen] call       .Lfrom78
+
+[11:51:12.000] <lth>
+the .set Lfrom72, .Llabel73 says that when somebody references ".Lfrom72" it really means .Llabel73
+
+[11:51:54.000] <lth>
+so the branch on the second line is a branch to Llabel73
+
+[11:52:02.000] <lth>
+quest ^
+
+[12:05:01.000] <sewardj>
+quest: you missed the important bit
+
+[12:05:11.000] <sewardj>
+[13:51] <lth> the .set Lfrom72, .Llabel73 says that when somebody references ".Lfrom72" it really means .Llabel73
+
+[12:05:12.000] <sewardj>
+[13:51] <lth> so the branch on the second line is a branch to Llabel73
+
+[12:05:14.000] <sewardj>
+[13:52] <lth> quest ^
+
+[12:05:28.000] <quest>
+Oh thx, my connection dropped
+
+[12:08:32.000] <quest>
+but, for example, please consider .Lfrom386 in my paste. It's only found in one line, namely "[Codegen] call       .Lfrom386"
+
+[12:11:34.000] <sewardj>
+quest: where's your paste? I don't see it
+
+[12:11:46.000] <quest>
+https://privatebin.net/?d7b4072db3ecef00#Ag2Sj69VVwme3ZQ5fsmetYKcmQJJdO+0nHG/+oxr72I=
+
+[12:13:53.000] <sewardj>
+quest: it seems like there's a whole family of related Lfrom386* labels there
+
+[12:14:28.000] <sewardj>
+but no Lfrom386 itself.  Are you sure there isn't more IONFLAGS=codegen that mentions it?
+
+[12:15:16.000] <quest>
+sewardj, this is all the output it gave me. Are the Lfrom386* somewhat related to Lfrom386?
+
+[12:15:35.000] <sewardj>
+quest: I don't know; you'd have to ask lth
+
+[12:16:13.000] <sewardj>
+quest: but it seems to me likely that there are a bunch of labels of the form L*386* that are related
+
+[12:21:37.000] <lth>
+quest: in this case i'm as mystified as you are
+
+[12:21:51.000] <quest>
+:D
+
+[12:24:00.000] <quest>
+for the record, this is the source js: https://pastebin.mozilla.org/9087111
+
+[14:21:08.000] <sewardj>
+lth: thanks for the 1467071 f+.  Are you happy to upgrade it to r+ if I fix the two review comments?
+
+[15:30:18.000] <nbp>
+jandem: tcampbell: decoder: https://github.com/llvm-mirror/compiler-rt/blob/57470fcc23ff27e2dbbcc2a04254a3879977d9ce/lib/asan/asan_interface_internal.h   I guess this is something we might use (or redefine similar symbols) to make use of it in the JIT.
+
+[15:31:26.000] <tcampbell>
+I thought we had a bug tracking this, but I can't seem to find it
+
+[15:33:42.000] <tcampbell>
+I think one super hacky idea was to use the ARM simulator builds under ASAN
+
+[15:42:24.000] <jandem>
+yeah we were talking about that for MSan
+
+[16:29:17.000] <decoder>
+nbp: weh ave this interface already in mfbt
+
+[16:30:22.000] <decoder>
+nbp: https://searchfox.org/mozilla-central/source/mfbt/MemoryChecking.h
+
+[16:30:45.000] <decoder>
+use these instead :)
+
+[16:31:41.000] <decoder>
+ARM simulator will only work for 64 bit, at least with msan
+
+[16:38:17.000] <nbp>
+decoder: Note, this is the internal API, which could be used by the JIT for following ASan instrumentation.
+
+[16:38:53.000] <decoder>
+nbp: oh you mean you want to add instrumentation yourself? I see
+
+[16:39:30.000] <decoder>
+we should maybe ask kcc how stable he thinks these APIs are
+
+[16:39:32.000] <nbp>
+decoder: such that the memory manipulated by the JIT can still be accounted for.
+
+[16:39:46.000] <nbp>
+s/still//
+
+
+2018-06-07
+[07:08:39.000] <lth>
+sewardj: that should be fine
+
+[07:09:07.000] <lth>
+sewardj: can you try to find out (may have to ask somebody) if a test that is marked slow will be run at least occasionally?
+
+[07:09:37.000] <sewardj>
+lth: yes, I will.  was wondering about that myself
+
+[07:10:52.000] <sewardj>
+lth: re 1467071, can you upgrade the f+ to an r+, then?
+
+[07:11:17.000] <lth>
+done
+
+[07:12:20.000] <sewardj>
+lth: I guess that importing/synchronisation with spec tests, is something that Benjamin/you/me should discuss in SF
+
+[07:12:50.000] <sewardj>
+/me was looking at importing all the spec harness updates earlier on
+
+[07:13:34.000] <lth>
+sewardj: yes
+
+[07:13:45.000] <lth>
+sewardj: and luke, because i think luke was trying to get a contractor to do this
+
+[07:13:53.000] <lth>
+(on a regular basis)
+
+[07:13:59.000] <sewardj>
+yeah, would be good
+
+[07:14:24.000] <sewardj>
+there have been quite a lot of changes in wasm-module-builder.js in particular
+
+[07:17:18.000] <lth>
+/me is out for a while
+
+[08:42:57.000] <sewardj>
+lth: globals+GVN: at least for a trivial test case, the Ion code looks already maximally CSE'd to me
+
+[08:49:02.000] <lth>
+sewardj: what's the test case?
+
+[08:49:49.000] <lth>
+sewardj: the idea is that for accessing several mutable (probably) globals, there are intermediate steps that could be CSE'd
+
+[08:50:21.000] <sewardj>
+lth: https://pastebin.mozilla.org/9087189
+
+[08:50:28.000] <lth>
+sorry, for accessing the same mutable global several times in a row
+
+[08:50:49.000] <lth>
+ahg
+
+[08:50:52.000] <lth>
+ah
+
+[08:51:00.000] <lth>
+so more like x += 1
+
+[08:51:16.000] <sewardj>
+/me tries
+
+[08:51:25.000] <lth>
+(set_global k (i32.add (get_global k (i32.const 1))))
+
+[08:52:06.000] <lth>
+or multiple close-by reads from the same mutable global, often some global resource like the stack pointer
+
+[08:52:34.000] <lth>
+(i32.add (i32.load (get_global 0)) (i32.load (get_global 0)))
+
+[08:54:01.000] <sewardj>
+lth: no deal: https://pastebin.mozilla.org/9087190
+
+[08:54:24.000] <sewardj>
+lth: unless you were hoping for   addl $1, 0x48(%r14)
+
+[08:54:33.000] <sewardj>
+which strikes me as unlikely
+
+[08:54:57.000] <lth>
+not with the current masm, no...
+
+[08:55:12.000] <sewardj>
+lth: are you sure this stuff isn't being CSEd as-is later in the pipeline?
+
+[08:55:20.000] <sewardj>
+I could dump the MIR and check, i guess
+
+[08:55:40.000] <lth>
+well that's the thing, it is being cse'd later, but not all the intermediate forms should be amenable to cse, really
+
+[08:55:43.000] <lth>
+/me checks the bug
+
+[08:56:22.000] <lth>
+globals must be exported, of course
+
+[09:04:32.000] <lth>
+sewardj: added a note to the bug
+
+[09:05:16.000] <sewardj>
+/me looks
+
+[09:09:57.000] <lth>
+/me biab
+
+[09:23:30.000] <sewardj>
+lth: I see.  IIUC then, the representation is: non-exported globals live at $offset(%r14).  But for exported globals, $offset(%r14) contains a pointer to where the value really lives
+
+[09:24:34.000] <lth>
+yes
+
+[09:25:15.000] <lth>
+ion appears to do proper alias analysis on wasm globals too; storing to one does not affect an already-loaded value from another
+
+[09:25:44.000] <sewardj>
+and for whatever reason, in the exported case, the value hauled out of $offset(%r14) is not CSEd
+
+[09:27:53.000] <lth>
+sewardj: yes
+
+[09:28:07.000] <lth>
+sewardj: the reason is that that hauling is baked into a single MIR node that loads the global value
+
+[09:28:23.000] <lth>
+sewardj: if we're going to CSE it we will need to split that node, i believe
+
+[09:28:43.000] <lth>
+/me wonders if he didn't just find a bug in the alias analysis...
+
+[09:28:43.000] <sewardj>
+lth: yeah, i see that
+
+[09:29:35.000] <sewardj>
+lth: so I'm looking at CodeGenerator::visitWasmLoadGlobalVar().  This current creates the indirection if needed.  But IIUC, it's already too late by then, because it takes the single MIR node and creates two loads
+
+[09:31:55.000] <lth>
+yes
+
+[09:32:08.000] <sewardj>
+/me looks at MDefinition* {load,store}GlobalVar in WasmIonCompile.cpp and wonders if that is the right place to split it
+
+[09:32:36.000] <lth>
+i don't discount the possibility that this job is a little tricky
+
+[09:33:32.000] <lth>
+and it's possible it will have negative ramifications on the rest of the compiler if we split MIR nodes, since existing analyses may stop working
+
+[09:34:04.000] <sewardj>
+lth: am I right to think that the exported-vs-non-exported distinction makes naming like MWasmLoadGlobalVar ambiguous?  
+
+[09:34:48.000] <lth>
+sewardj: not sure what you mean by ambiguous, but there's something there...
+
+[09:35:02.000] <sewardj>
+because it's no longer clear just from the name, whether the last load in the sequence, is from the r14-based array, or from some other arbitrary address
+
+[09:35:53.000] <lth>
+yes
+
+[09:36:21.000] <sewardj>
+I am wondering about (kind of) 'LoadGlobalVarNonExported'
+
+[09:36:55.000] <sewardj>
+plus a second node kind which reads from ... whatever place the indirections point to.
+
+[09:36:57.000] <lth>
+'LoadPrivateGlobalVar'
+
+[09:36:59.000] <lth>
+yes
+
+[09:37:00.000] <sewardj>
+What is the name of that place?
+
+[09:37:18.000] <lth>
+there is the globals area stored in Tls
+
+[09:37:21.000] <sewardj>
+The point is, if we are to specify alias, GVN, whatever, properties on a per-node basis ..
+
+[09:37:32.000] <sewardj>
+.. then we need to have a consistent story for each node kind
+
+[09:37:34.000] <lth>
+and then the globals area may have a pointer into the global cell, for /some/ imported/exported globals
+
+[09:38:03.000] <lth>
+yes, looking into some aliasing stuff now, a little worried that import/export of mutable globals violate existing assumptions
+
+[09:38:09.000] <lth>
+but first: coffee!
+
+[09:38:09.000] <sewardj>
+meh
+
+[09:38:12.000] <sewardj>
+k
+
+[09:38:13.000] <lth>
+(back in 10)
+
+[09:44:50.000] <sewardj>
+lth: (post coffee) here is what I am thinking of: https://pastebin.mozilla.org/9087194
+
+[09:52:37.000] <lth>
+sewardj: yes
+
+[09:52:47.000] <sewardj>
+/me wonders if the aliasing problems you're referring to exist exactly because, at some time in the past, MWasmLoadGlobalVar did only mean "r14+offset access", but at some point aquired this optional-indirect feature, and the alias stuff didn't get updated
+
+[09:52:47.000] <lth>
+wasmtlsload is a bad name but otherwise this seems like a reasonable approach
+
+[09:53:12.000] <sewardj>
+lth: ok.  what's a better name?
+
+[09:53:21.000] <sewardj>
+/me stickler for good naming
+
+[09:53:27.000] <lth>
+well it's not like it's loading from the tls
+
+[09:53:45.000] <lth>
+it's loading from (or storing to) the global cell
+
+[09:53:51.000] <sewardj>
+ok
+
+[09:54:00.000] <sewardj>
+MWasmGlobalCell{Load,Store} ?
+
+[09:54:01.000] <lth>
+so perhaps wasmLoadFrom/StoreToGlobalCell or something
+
+[09:54:03.000] <lth>
+y
+
+[09:54:10.000] <sewardj>
+k
+
+[09:55:40.000] <sewardj>
+lth: is there some way (later) that we can tell Ion that GlobalCell accesses don't alias with any other kind of accesses
+
+[09:56:12.000] <sewardj>
+? so as to give alias analysis, GVN, etc, maximum advantage?
+
+[09:56:14.000] <sewardj>
+/me assumes to
+
+[09:56:17.000] <sewardj>
+so
+
+[09:57:09.000] <lth>
+yes
+
+[09:57:23.000] <lth>
+we can create an alias group for this (if i remember the name correctly)
+
+[09:57:45.000] <sewardj>
+/me looks in cupboard for chains^Hscalpel
+
+[10:00:12.000] <lth>
+careful with that jar, igor
+
+[10:11:19.000] <lth>
+sewardj: found a bug in alias analysis, bug 1467415
+
+[10:11:21.000] <firebot>
+https://bugzil.la/1467415 — ASSIGNED, lhansen⊙mc — Importable mutable globals break alias analysis
+
+[10:11:37.000] <lth>
+if you're bored feel free; it's assigned to me only because it must be dealt with, but i won't get to it this week probably
+
+[10:14:54.000] <sewardj>
+lth: would that be fixed if we did the above-discussed splitting, and gave a correct do-these-alias? predicate for the proposed MWasm{Load,Store}GlobalCell ?
+
+[10:15:20.000] <lth>
+sewardj: don't know
+
+[10:15:29.000] <sewardj>
+ok.  anyway, noted.
+
+[10:16:18.000] <sewardj>
+oh, that's fun (re test case) 
+
+[10:30:22.000] <sewardj>
+lth: briefly, what's the meaning of MWasmLoadGlobalVar::isConstant_ ?
+
+[10:30:41.000] <lth>
+looking
+
+[10:31:15.000] <sewardj>
+/me wonders if MWasmLoadGlobalVar::getAliasSet should ignore isConstant_ in the case where isIndirect_ is true
+
+[10:31:55.000] <sewardj>
+because we'd then have a const pointer to a GlobalCell, so we must declare that it might alias
+
+[10:32:05.000] <lth>
+it means immutable
+
+[10:32:18.000] <lth>
+note that immutable globals are never accessed through indirection
+
+[10:32:34.000] <lth>
+they are copied into the tls's globals area when the tls is created
+
+[10:32:53.000] <lth>
+at least that's the intent
+
+[10:33:26.000] <lth>
+there may be a wrinkle for pointer-valued globals, which have not landed yet
+
+[10:34:33.000] <sewardj>
+lth: so currently the state isConstant == true && isIndirect == true is impossible, right?
+
+[10:34:35.000] <lth>
+but it is not the case that !isConstant_ => isIndirect_ since private globals are stored directly in the array
+
+[10:34:47.000] <lth>
+sewardj: i think so
+
+[10:35:13.000] <lth>
+sewardj: but again, it is possible that the situation for pointer values is different, because of gc
+
+[10:35:27.000] <lth>
+not 100% sure what benjamin has pending
+
+[10:35:35.000] <sewardj>
+I assume that changing MWasmLoadGlobalVar::getAliasSet to just return AliasSet::WasmGlobalVar would fix it, but that sounds like a bit of a hack
+
+[10:35:42.000] <sewardj>
+hack/overkill
+
+[11:15:37.000] <sewardj>
+/me returns to original problem
+
+[15:56:34.000] <sewardj>
+lth: is there a way in the s-expression language, to convert an i64 on the stack to i32 ?
+
+[15:56:42.000] <sewardj>
+I tried   i32.wrap_i64
+
+[15:56:45.000] <lth>
+yes
+
+[15:56:56.000] <sewardj>
+but that was denounced as a syntax error
+
+[15:57:02.000] <lth>
+i think it is i32.wrap/i64
+
+[15:57:23.000] <lth>
+yes
+
+[15:57:46.000] <lth>
+generally for type transfers it's targettype.op/sourcetype
+
+[15:58:07.000] <sewardj>
+lth: thanks.  That works
+
+[15:58:12.000] <lth>
+np
+
+[15:58:17.000] <lth>
+/me calls it a day
+
+[15:58:24.000] <sewardj>
+I had the load-side splitting working earlier
+
+[15:58:38.000] <sewardj>
+Now staggering through the 32-vs-64-bit swamp
+
+[18:21:09.000] <nbp>
+from `perf list`: https://pastebin.mozilla.org/9087224
+
+[20:37:22.000] <sstangl>
+Oh, geez... I just realized that the PCMappingEntry logic is very wrong
+
+[20:38:19.000] <sstangl>
+it hardcodes the masm.currentOffset(), but that isn't valid on ARM/ARM64/MIPS/MIPS64, since a constant pool can be inserted. Instead, those architectures track the "BufferOffset" and then later convert that to a pointer offset.
+
+[20:39:29.000] <sstangl>
+Those architectures probably shouldn't expose a masm.currentOffset() since it's probably wrong everywhere you'd want to use it
+
+[20:39:35.000] <sstangl>
+/me wanders off to file a bug
+
+
+2018-06-08
+[10:20:31.000] <sewardj>
+lth: bwaha: https://pastebin.mozilla.org/9087264
+
+[10:20:50.000] <sewardj>
+That was what you were after, right?
+
+[10:20:50.000] <lth>
+nice!
+
+[10:21:27.000] <sewardj>
+lth: basically the cargo-cult/donkey-work bit is done.  I need to ask you a bunch of questions about alias analysis, but that can wait till SF
+
+[10:21:37.000] <lth>
+ok
+
+
+2018-06-14
+[17:28:33.000] <lth>
+bbouvier: ping
+
+[17:36:49.000] <bbouvier>
+lth, pong
+
+[22:18:44.000] <nbp>
+tcampbell:can you send me the link?
+
+
+2018-06-19
+[13:52:29.000] <tcampbell>
+mgaudet: so am I reading this right?.. The two argument form of x86 mul has a single-word/truncated output but no register restrictions, and the single argument version has two-word output but clobbers EAX/EDX?
+
+[13:55:37.000] <mgaudet>
+I believe that was how I read the table in the intel manual
+
+[13:55:50.000] <mgaudet>
+(was just looking at it again) 
+
+[13:56:09.000] <tcampbell>
+so, Part 8 doesn't need CacheRegisterAllocator::useFixedRegister anymore?
+
+[13:56:53.000] <mgaudet>
+... Correct! 
+
+[13:57:14.000] <mgaudet>
+In fact,  that can all go away now it appears.
+
+[13:57:22.000] <tcampbell>
+:)
+
+[13:58:53.000] <tcampbell>
+after Part 7, I think rabaldr can remove its register restrictions too
+
+[14:00:16.000] <mgaudet>
+(It's looking like I had a stroke at some point during this process and didn't run a try run after some of my refactoring from feedback, wherein I broke arm. So, you may want to skip arm stuff for now until I figure out what i did)
+
+[14:00:33.000] <mgaudet>
+rabaldr register restriction? 
+
+[14:01:27.000] <tcampbell>
+wasm baseline does a dance to get things in eax/edx even though they end up using the two operand form and don't need high word
+
+[14:01:57.000] <mgaudet>
+Huh. Good to know. I can add it to my list of followup bugs to open
+
+[14:02:11.000] <tcampbell>
+https://searchfox.org/mozilla-central/source/js/src/wasm/WasmBaselineCompile.cpp#6015
+
+[14:03:22.000] <tcampbell>
+I'll keep reviewing the whole thing to page it into my head. Once you get the rebase together I'll go over it again to add r+'s
+
+[14:09:07.000] <mgaudet>
+Ok. Sounds good. I hopefully will get through this arm issue in not too long :) 
+
+[14:14:26.000] <evilpie>
+mgaudet: out of curiosity which bug is this about?
+
+[14:14:49.000] <tcampbell>
+evilpie: https://bugzilla.mozilla.org/show_bug.cgi?id=1438727
+
+[14:14:53.000] <firebot>
+Bug 1438727 — ASSIGNED, mgaudet⊙mc — Convert BinaryArith Shared Inline Cache to CacheIR
+
+[14:15:57.000] <evilpie>
+oh of course that includes MUL as well
+
+[14:23:08.000] <tcampbell>
+mgaudet: question..
+
+[14:23:32.000] <tcampbell>
+Are FloatReg0/1 always available in Ion?
+
+[14:23:54.000] <tcampbell>
+I'm not following how emitDoubleMulResult interacts with regalloc
+
+[14:24:18.000] <mgaudet>
+so, the LIR LBinaryCache has two 'temp' registers assigned to it
+
+[14:24:26.000] <mgaudet>
+(FloatReg0 and FloatReg1) 
+
+[14:24:49.000] <mgaudet>
+then the magic of Ion register allocation takes care of the save restore. 
+
+[14:28:23.000] <tcampbell>
+ah, tempFixed
+
+[14:29:34.000] <mgaudet>
+Yes. Sorry, that would have been the key phrase to help
+
+[16:25:49.000] <tcampbell>
+mgaudet: I'm wondering if your MacroAssembler APIs should be reorganized to better handle shift count truncation
+
+[16:26:26.000] <tcampbell>
+since wasm and JS both explicitly use the x86 truncation
+
+[16:26:59.000] <tcampbell>
+I see in wasm we have https://searchfox.org/mozilla-central/source/js/src/wasm/WasmBaselineCompile.cpp#4114-4118
+
+[16:27:41.000] <tcampbell>
+(which itself should probably have it's macros reworked so MIPS and stuff aren't broken)
+
+[16:28:24.000] <mgaudet>
+Maybe a follow up bug?
+
+[16:28:42.000] <tcampbell>
+sure
+
+[16:30:49.000] <tcampbell>
+It kind of looks wrong for ARM64 =S
+
+[16:30:56.000] <tcampbell>
+(the wasm, not yours)
+
+
+2018-06-20
+[02:15:47.000] <arai>
+what's the status of arm64 JIT ?
+
+[02:16:03.000] <arai>
+is there meta bug ?
+
+[02:16:24.000] <arai>
+especially Ion
+
+[02:16:58.000] <arai>
+I'm wondering what to do about bug 1469549
+
+[02:17:00.000] <firebot>
+https://bugzil.la/1469549 — UNCONFIRMED, nobody⊙mo — Test case sunspider-1.0.2/string-unpack-code.js  javascript interpreter execute performace decline
+
+[03:58:15.000] <lth>
+arai: metabug for arm64 js things is bug 1334963
+
+[03:58:16.000] <firebot>
+https://bugzil.la/1334963 — NEW, nobody⊙mo — [meta] Port Fennec to Android/aarch64
+
+[03:58:35.000] <arai>
+lth: thanks :D
+
+[03:58:46.000] <lth>
+perhaps also bug 1380129
+
+[03:58:48.000] <firebot>
+https://bugzil.la/1380129 — NEW, nobody⊙mo — Support AArch64 in ion
+
+[03:58:51.000] <lth>
+arai: np
+
+[05:09:08.000] <sewardj>
+lth: around?
+
+[05:17:59.000] <lth>
+sewardj: yes, but only intermittently for the next 30m or so, after that more reliably
+
+[05:23:11.000] <sewardj>
+lth: no hurry.  Talk a bit later.  I'll get breakfast.
+
+[06:30:16.000] <sewardj>
+lth: ping
+
+[06:30:24.000] <lth>
+sewardj: here
+
+[06:30:43.000] <sewardj>
+lth: Hi.  I assume you got back ok ..
+
+[06:30:58.000] <lth>
+sewardj: well, jet lag... but i'm functional :)
+
+[06:31:13.000] <sewardj>
+lth: regarding next-work items, I had a couple of questions: https://pastebin.mozilla.org/9088012
+
+[06:31:24.000] <sewardj>
+(yes, I felt pretty dysfunctional on Monday :-)
+
+[06:31:57.000] <sewardj>
+lth: the pastebin is what I remember us discussing briefly on (?) Friday
+
+[06:32:01.000] <lth>
+sewardj: right
+
+[06:32:12.000] <lth>
+sewardj: the limit we still need info on is the number of element segments
+
+[06:32:29.000] <lth>
+sewardj: it looked to me like the test case does not test that and the limit set does not have a limit
+
+[06:32:39.000] <lth>
+sewardj: for us, i think we use the same value as for the number of data segments
+
+[06:33:03.000] <lth>
+sewardj: littledan said he would be interested in creating a test case but there's no real reason to wait for him
+
+[06:33:12.000] <sewardj>
+lth: so IIUC, there's no specification/agreement on this limit?
+
+[06:33:25.000] <lth>
+sewardj: i think it's just an oversight on Ben Titzer's part
+
+[06:33:33.000] <sewardj>
+lth: ok
+
+[06:33:38.000] <lth>
+(iirc titzer wrote the test cases)
+
+[06:33:48.000] <sewardj>
+I can follow up on those.  Yes, titzer wrote the test cases
+
+[06:34:19.000] <lth>
+sewardj: good, lmk if there's anything i need to do additionally
+
+[06:34:28.000] <lth>
+sewardj: re the mem copy things
+
+[06:34:30.000] <sewardj>
+Will do
+
+[06:34:38.000] <lth>
+sewardj: Ben Smith (binji) is the owner of this
+
+[06:35:20.000] <lth>
+sewardj: the spec is still here: https://github.com/WebAssembly/bulk-memory-operations/blob/master/proposals/bulk-memory-operations/Overview.md
+
+[06:35:24.000] <sewardj>
+ok.
+
+[06:35:26.000] <lth>
+sewardj: we need mem.drop and mem.init
+
+[06:35:56.000] <lth>
+sewardj: and probably the ditto table instructions
+
+[06:36:19.000] <lth>
+(i guess that's memory., not mem., now)
+
+[06:36:36.000] <sewardj>
+lth: so you mean table.{fill, copy, drop, init} or only table.{drop, init} ?
+
+[06:37:02.000] <lth>
+sewardj: i'm pretty sure table{fill,copy} are very low priority
+
+[06:37:07.000] <lth>
+sewardj: as we only have one table
+
+[06:37:07.000] <sewardj>
+oh!  There's an instruction encoding bit now
+
+[06:37:16.000] <sewardj>
+(at the end of that page)
+
+[06:38:31.000] <lth>
+sewardj: good
+
+[06:38:33.000] <lth>
+sewardj: looks sane
+
+[06:38:35.000] <sewardj>
+lth: good, ok.  I can follow up on that, too.
+
+[06:39:06.000] <lth>
+sewardj: doesn't look like there's a table.fill in any case
+
+[06:39:07.000] <sewardj>
+so the stack maps stuff is further out, but I'd like to start collecting info sooner (so I understand what is to be done)
+
+[06:39:12.000] <sewardj>
+yeah
+
+[06:39:29.000] <lth>
+sewardj: the table.copy use case is unclear to me; but if chrome is implementing we should too, to avoid surprises
+
+[06:39:30.000] <sewardj>
+table.fill would possibly be pointless
+
+[06:39:48.000] <lth>
+sewardj: yes, agreed re stack maps
+
+[06:40:32.000] <sewardj>
+lth: re stack maps, is there a tracking bug and/or other discussion, that you know of?  Or shall I just ask Mir?
+
+[06:40:40.000] <lth>
+/me is looking
+
+[06:41:53.000] <lth>
+sewardj: use https://bugzilla.mozilla.org/show_bug.cgi?id=1456824
+
+[06:41:54.000] <firebot>
+Bug 1456824 — NEW, nobody⊙mo — wasm: Implement actual GC support in wasm
+
+[06:42:12.000] <sewardj>
+/me looks
+
+[06:42:29.000] <lth>
+sewardj: Mir will do this for Cretonne, which has related but possibly slightly differently constrained needs
+
+[06:42:46.000] <lth>
+sewardj: initially we need this for wasm baseline, with an eye toward wasm ion before too long
+
+[06:42:53.000] <sewardj>
+sure
+
+[06:42:56.000] <lth>
+sewardj: so we can/should iterate
+
+[06:43:31.000] <lth>
+sewardj: suggest you followup to the email discussion w/ reference to the bug so that people can cc themselves
+
+[06:44:23.000] <lth>
+sewardj: and maybe poll for any existing cretonne bugs (which may be on github?) so that we can coordinate
+
+[06:44:56.000] <lth>
+sewardj: not actually sure how the coordination will look but can't hurt to try
+
+[06:45:03.000] <sewardj>
+lth: ok, will do
+
+[06:45:47.000] <sewardj>
+lth: just briefly .. am I right to understand that a stack map is basically:   mapping from PC to  {set of stack offsets + possibly registers, that contain GC roots} ?
+
+[06:46:27.000] <sewardj>
+possibly limited to PC "safe points" or some such
+
+[06:46:58.000] <lth>
+sewardj: with the proviso that lookup must be fast and that "PC" may be "PC range", depending on design, and that there may be a lot of these so we will need to be mindful of space usage, eventually
+
+[06:47:14.000] <lth>
+sewardj: but otherwise yes
+
+[06:47:31.000] <lth>
+sewardj: at the moment we have all caller-saves registers so /probably/ we don't need to worry about roots in registers
+
+[06:47:50.000] <lth>
+sewardj: but there's the issue of loop back-edges
+
+[06:48:05.000] <lth>
+sewardj: where we may have live registers but which may need to be safe points due to interrupt checks
+
+[06:48:34.000] <lth>
+sewardj: so there's probably some design work needed here and baseline and ion may in particular diverge here, and diverge from cretonne
+
+[06:49:11.000] <sewardj>
+lth: this basically sounds like a game of "the code generator needs to pay (more) attention to the types/rootyness of the values it is putting in regs and on the stack"
+
+[06:49:25.000] <lth>
+sewardj: that is definitely part of the puzzle
+
+[06:50:07.000] <lth>
+sewardj: and for sophisticated optimizers there's a concern about whether it generates derived pointers and keeps them live at safe points
+
+[06:50:26.000] <lth>
+s/bad grammar/good grammar/
+
+[06:51:04.000] <sewardj>
+ok.  And the other bit (aside from storage etc) is, who is the consumer of this stuff and at what granularity is it required.  But we can get to that.
+
+[06:51:12.000] <lth>
+yup
+
+[06:51:40.000] <sewardj>
+Yes (re optimizers) I assume that the Ion side will be significantly more complex than Baseline, since in baseline everything is directly under our control
+
+[06:51:43.000] <lth>
+the consumer is the gc's stack scanner so we probably need to start with its needs
+
+[06:52:22.000] <lth>
+sewardj: yes, if it were me i would just do baseline first
+
+[06:52:31.000] <sewardj>
+lth: ok.  So one obvious person to bug is jonco
+
+[06:52:35.000] <sewardj>
+lth: sure.
+
+[06:52:58.000] <sewardj>
+lth: ok. thanks.  I think that's enough info for now.
+
+[06:55:18.000] <lth>
+sewardj: ok
+
+[09:18:09.000] <bbouvier>
+"strukt" 😃
+
+[12:54:08.000] <sewardj>
+lth: trying to get my head around what needs to be done for the conditional table/memory init operations
+
+[12:54:45.000] <sewardj>
+lth: Q: the proposal speaks of "passive" segments (which I understand).  Are they currently implemented in SM?  I assume not
+
+[12:56:30.000] <sewardj>
+lth: Q2: re data section segments, the spec says: "Since WebAssembly currently does not allow for multiple memories, the memory index must be zero. We can repurpose this field as a flags field."
+
+[12:57:36.000] <sewardj>
+lth: Doesn't that make it impossible later to use that field as originally intended (a memory index) in a future where multiple memories are allowed?
+
+[13:33:27.000] <lth>
+sewardj: the passive segment is the system we have now
+
+[13:33:34.000] <lth>
+(i think)
+
+[13:33:41.000] <lth>
+/me confuses himself and goes and reads the proposal
+
+[13:34:08.000] <lth>
+sewardj: right, passive segments we *don't* currently have
+
+[13:35:03.000] <lth>
+sewardj:  re q2, this is pretty standard.  if and when we need a non-zero memory index, the flag will be used to say "there is a non-zero memory index following"
+
+[13:36:26.000] <lth>
+sewardj: so there is a forward-compatible spec change now, saying "this field that must currently always be zero becomes a flags field"
+
+[13:36:29.000] <sewardj>
+lth: ah, re the indexing trick, I do remember you mentioned this at one point
+
+[13:36:45.000] <sewardj>
+k, thx
+
+[13:38:07.000] <sewardj>
+lth: IIUC, to implement the proposal, I "just" need to do some stuff with making module instantiation more complex (+ the usual parsing/unparsing/binary-encoding fixes).  But I don't need to add any locking machinery or do any other inter-thread sync stuff.  Is that correct?
+
+[13:39:04.000] <lth>
+sewardj: i haven't looked at details recently
+
+[13:39:42.000] <sewardj>
+lth: ok, I'll keep reading
+
+[13:39:53.000] <lth>
+sewardj: it's likely that no sync should be necessary since the purpose of drop is to make the instance drop a reference so that if the module is also dropped the memory goes away
+
+[13:40:09.000] <lth>
+sewardj: but that may in itself require a bit of sync, not sure
+
+[13:42:20.000] <sewardj>
+lth: I didn't grok how a race is avoided, when one thread (agent) does drop while another is re-doing the initialisation.  Will look more ..
+
+[13:47:08.000] <lth>
+sewardj: well the examples are pretty feeble so no wonder
+
+[13:47:18.000] <lth>
+sewardj: each agent will have its own instance of the module
+
+[13:47:35.000] <lth>
+sewardj: the memory.drop has an effect in the instance - the instance cannot subsequently reference the segment
+
+[13:47:46.000] <lth>
+sewardj: but other instances can reference theirs, until they drop them
+
+[13:48:23.000] <lth>
+sewardj: so in the implementation a data segment might be held onto by a module and by multiple instances
+
+[13:48:39.000] <lth>
+sewardj: there's probably an atomic reference count on the segment [best guess w/o looking at code]
+
+[13:49:17.000] <sewardj>
+lth: hmm ok (thx)
+
+[13:51:00.000] <sewardj>
+lth: do you know if any of the other browsers have implemented this stuff yet?
+
+[13:51:16.000] <lth>
+sewardj: i don't know
+
+[13:51:43.000] <lth>
+sewardj: chrome is the best candidate, you could always ask binji
+
+[13:52:25.000] <lth>
+(he hangs out in #webassembly on irc.w3.org)
+
+[13:52:45.000] <sewardj>
+lth: thx
+
+[13:58:07.000] <lth>
+/me leaves for the day
+
+
+2018-06-21
+[08:00:00.000] <sewardj>
+lth: q (not directly relevant) ..
+
+[08:00:17.000] <lth>
+/me observes that relevance is relative
+
+[08:00:38.000] <sewardj>
+lth: for module imports, there's a 2 level namespace -- an import is specified by  modulename + function/whatever-name
+
+[08:00:44.000] <sewardj>
+which makes sense, except ..
+
+[08:00:49.000] <sewardj>
+how are module names specified?
+
+[08:01:05.000] <sewardj>
+The spec doesn't seem to say this and various examples I looked at (in our tests) don't have names
+
+[08:01:14.000] <lth>
+you mean in the js api?
+
+[08:01:33.000] <sewardj>
+I mean, when one creates a module, presumably a name must be associated with it
+
+[08:01:42.000] <lth>
+not really
+
+[08:01:48.000] <sewardj>
+hmm
+
+[08:01:51.000] <lth>
+the module name is all in the usage
+
+[08:02:00.000] <sewardj>
+another way to ask is
+
+[08:02:13.000] <lth>
+indeed some imports that are in a "module" are not from a module at all
+
+[08:02:35.000] <sewardj>
+ok, so for an import, what does the first of the two name components refer to?
+
+[08:02:41.000] <lth>
+it's just a namespace
+
+[08:02:54.000] <bbouvier>
+you can pretty much put whatever you want as both the modulename or the export name
+
+[08:03:07.000] <lth>
+so when you provide imports during instantiation, it's a two-level object
+
+[08:03:19.000] <lth>
+{ m: { f: function () { print('hi') } }
+
+[08:03:29.000] <bbouvier>
+the import object (passed to Instantiate) has a two level structure: top-level keys are the modulename (namespace), second level keys are the import names
+
+[08:05:35.000] <sewardj>
+lth: bbouvier: so .. the top level key doesn't actually specify the module we're importing from, is that so?
+
+[08:05:45.000] <sewardj>
+It's just an extra piece of .. well .. namespace?
+
+[08:05:49.000] <lth>
+sewardj: well, "module" is a state of mind
+
+[08:06:01.000] <lth>
+sewardj: modules exist to export things
+
+[08:06:06.000] <bbouvier>
+yes, it's not a "module" name as in ES6 module or wasm module. It's just a namespace
+
+[08:06:17.000] <lth>
+sewardj: but when we import, we are really importing from an import object, which is only loosely related to any kind of module
+
+[08:07:23.000] <sewardj>
+I'm sure you're right; nevertheless /me has some difficulty reconciling this with spec sec "2.5.11 Imports"
+
+[08:07:47.000] <sewardj>
+but ok
+
+[08:10:34.000] <lth>
+sewardj: can you be (much) more precise about where that section is?
+
+[08:12:14.000] <sewardj>
+lth: https://webassembly.github.io/spec/core/_download/WebAssembly.pdf sec 2.5.11
+
+[08:14:16.000] <lth>
+sewardj: the use of the word "module" there is completely unwarranted
+
+[08:16:20.000] <sewardj>
+lth: ok .. so it's a spec bug, then?
+
+[08:16:39.000] <lth>
+at least editorial overreach :)
+
+[08:17:14.000] <lth>
+sewardj: maybe it depends on your point of view.  in the js api, we are providing import objects that are more general than modules.  perhaps in the core spec a more limited view is appropriate.
+
+[08:17:24.000] <lth>
+sewardj: imo the core spec does not need to use the word 'module' here
+
+[08:18:37.000] <sewardj>
+lth: bbouvier: ok.  thanks for the clarifications
+
+[08:20:44.000] <bbouvier>
+yeah, agreed with lth that it just seems a bit hand wavy here.
+
+[08:21:22.000] <bbouvier>
+an argument could be made that you could put all the exports of an actual wasm module under a top-level module namespace key, so as to use as imports the exports of another wasm module
+
+[08:21:29.000] <bbouvier>
+that's probably the story behind it, but it's a bit gross
+
+[13:37:29.000] <nbp>
+jandem: r? https://pastebin.mozilla.org/9088104
+
+[13:38:27.000] <nbp>
+jandem: This is a follow-up to Bug 1437600, in order to fix beta merges
+
+[13:38:28.000] <firebot>
+Bug https://bugzil.la/1437600 is not accessible
+
+[13:39:34.000] <jandem>
+nbp: the |bool protect_ = false;| is a bit weird, it wasn't immediately obvious to me. Maybe just bool protect = false; and then an #ifdef with protect = protect_; ?
+
+[13:39:52.000] <nbp>
+jandem: works for me, I'll update the patch.
+
+[13:39:57.000] <jandem>
+nbp: r=me
+
+[15:12:59.000] <bbouvier>
+jonco, sorry have another question for you
+
+[15:13:36.000] <bbouvier>
+jonco, if i have an object that's put in the store buffer (because of a post barrier), do i need to do something explicitly to have its address removed from the store buffer, if it's deleted before there's an actual GC?
+
+[15:14:21.000] <jonco>
+yes you do
+
+[15:14:28.000] <jonco>
+well, I guess it depends
+
+[15:15:10.000] <jonco>
+firstly, why does this happen?  most things that have pointers to GC things have GC lifetime
+
+[15:15:32.000] <jonco>
+also, if you're using a HeapPtr<T> removal will happen for you
+
+[15:15:35.000] <bbouvier>
+well, that's a very good question
+
+[15:15:46.000] <bbouvier>
+I'm using GCPtr, because there might be a need for prebarriers too
+
+[15:16:20.000] <jonco>
+HeapPtr does all the things GCPtr does, but it will also handle this case
+
+[15:16:38.000] <jonco>
+GCPtr is for things with GC lifetime, HeapPtr for more general things allocated in the (non-GC) heap
+
+[15:18:05.000] <mgaudet>
+does arm 64 have restrictions on using the same register as source and destination in 3-address mode (ie, sdiv w0, w0, w1 ) 
+
+[15:18:25.000] <bbouvier>
+jonco, ha, i was mixing with another GC class that only has the post barrier (i think there's such a thing?)
+
+[15:18:38.000] <bbouvier>
+jonco, anyways, wow, thanks, that's probably what i need without figuring i needed it!
+
+[15:19:01.000] <bbouvier>
+exactly this use case: the obj pointer is in an object that is allocated on the non GC heap
+
+[15:19:07.000] <jonco>
+bbouvier: great
+
+[15:33:09.000] <nbp>
+tcampbell: Did you got a review request for Bug 1469297?
+
+[15:33:11.000] <firebot>
+https://bugzil.la/1469297 — NEW, mgaudet⊙mc — Move baseline-only CacheIR Fallback ICs out of SharedIC.cpp
+
+[15:33:47.000] <tcampbell>
+nbp: oh right.. I got an email that I mistook for normal bugmail
+
+[15:33:55.000] <mgaudet>
+:S 
+
+[15:34:20.000] <tcampbell>
+Nowhere in the email or subject does it say anything about review
+
+[15:34:36.000] <mgaudet>
+That seems especially concerning... 
+
+[15:34:43.000] <tcampbell>
+The only place I see it is on my phabricator dashboard
+
+[15:35:28.000] <tcampbell>
+Which only be chance I looked at for the first time shortly after it was posted
+
+[15:35:48.000] <tcampbell>
+.. I then proceeded to forget about it since it isn't in my bugzilla review queue =S
+
+[15:38:45.000] <tcampbell>
+/me adds a needinfo to myself
+
+[15:41:44.000] <tcampbell>
+oh! I can manually set r? flags in bugzilla and it appears to show the right thing
+
+[15:47:12.000] <mgaudet>
+I know on the bugzilla dashboard I now have a box "Phabricator Review Requests" 
+
+[18:49:53.000] <lth>
+mgaudet: arm64 sometimes has those restrictions, read the manual carefully
+
+[18:50:05.000] <lth>
+mgaudet: vixl is pretty good about catching those errors
+
+[18:50:35.000] <mgaudet>
+lth: Thanks. Turns out in this case I got bit by Mov and masm.mov not having the source and dest in the same order :P 
+
+[18:50:41.000] <mgaudet>
+Confusing myself endlessly
+
+[18:51:33.000] <mgaudet>
+if vixl catches an error, does it assert (or just emulate the HW behaviour?) 
+
+[18:54:15.000] <lth>
+mgaudet: welcome to the stack of subtly incompatible assemblers
+
+[18:54:25.000] <lth>
+mgaudet: it asserts at code generation time
+
+[18:54:45.000] <lth>
+mgaudet: the arm assembler, on the other hand, sometimes catches errors and sometimes not...
+
+[18:55:08.000] <mgaudet>
+Ok. Good to know. 
+
+[18:55:16.000] <mgaudet>
+:) 
+
+[19:06:23.000] <mgaudet>
+As far as I can tell, on try runs, not all test are run on the arm64 ride-along job. Is it possible to actually run the rull jit test suite on arm64 on try? (Discovered a little bit of breakage with my patch locally, but opt builds seem broken on my machine, and it's crazy slow when run w/ debug) 
+
+[19:08:48.000] <mgaudet>
+May have answered my own question with trychooser
+
+[19:08:51.000] <mgaudet>
+/me crosses fingers
+
+
+2018-06-22
+[12:18:48.000] <sewardj>
+lth: q re writing tests .. ?
+
+[12:18:56.000] <lth>
+sewardj: yes?
+
+[12:19:15.000] <sewardj>
+lth: for {memory,table}.init, that is.
+
+[12:19:45.000] <sewardj>
+lth: for the memory tests, I can get hold of the memory from the instance like this: let mem_final = new Uint8Array(inst.exports.memory.buffer); 
+
+[12:19:57.000] <sewardj>
+and so I can poke around in it and check it is as expected.
+
+[12:20:08.000] <sewardj>
+But what's the equivalent for an exported table?
+
+[12:20:20.000] <sewardj>
+I can get 'inst.exports.table'
+
+[12:20:35.000] <lth>
+hm
+
+[12:20:41.000] <sewardj>
+but how can i get hold of / inspect the underlying array of .. stuff?
+
+[12:21:06.000] <sewardj>
+I peered at tests/wasm/spec/jsapi.js for inspiration
+
+[12:21:13.000] <sewardj>
+but didn't find anything much useful
+
+[12:21:26.000] <lth>
+it looks like jit-test/tests/wasm/tables.js has some hints here
+
+[12:21:31.000] <lth>
+looks like there are get() and set() methods
+
+[12:22:09.000] <lth>
+line 92ff
+
+[12:23:14.000] <sewardj>
+lth: ok, thx.  I try
+
+[12:24:00.000] <lth>
+sewardj: also https://webassembly.org/docs/js/#webassemblytable-constructor
+
+[12:24:52.000] <lth>
+/me offline for a while for jetlag-induced nap
+
+[12:24:53.000] <sewardj>
+ah, that's useful
+
+[12:25:01.000] <sewardj>
+yes
+
+[15:37:17.000] <bbouvier>
+lth, ping, will you be there next week, or PTO?
+
+[15:38:46.000] <bbouvier>
+maybe the nap hasn't ended yet :)
+
+[16:57:23.000] <nbp>
+mnap() -- Allocate a time-slot to refresh brain's memory ?
+
+[17:36:07.000] <sewardj>
+bbouvier: do you know if it is possible to export the same memory twice from a module (with different names) ?
+
+[18:22:14.000] <tcampbell>
+mgaudet: do I owe you any more pieces for binaryarith ICs?
+
+[18:58:26.000] <mgaudet>
+tcampbell: (sorry for the delay. Currently driving wife around for some appointments today) I owe you some fixed arm patches, but I will put those up Monday. 
+
+[18:58:50.000] <mgaudet>
+Got the expression decompiler working for Baseline.
+
+[18:58:50.000] <tcampbell>
+alright, just ping me if I'm blocking you are that stuff
+
+[18:58:56.000] <tcampbell>
+nice
+
+[18:59:10.000] <mgaudet>
+Ion is still... wip
+
+[18:59:48.000] <mgaudet>
+I will let you know. But I think we will be OK landing 1-8 either Monday or Tuesday.
+
+[19:00:20.000] <tcampbell>
+=D
+
+[19:03:50.000] <mgaudet>
+Actually I lie: I am still waiting for f+ from gkw or decoder. So should sit until that happens.
+
+[20:07:13.000] <decoder>
+Mgaudet: flying back from SFO today, you'll get results on Monday :)
+
+[22:01:47.000] <mgaudet>
+decoder: thanks! Have a good flight.
+
+[22:34:52.000] <bbouvier>
+sewardj, yes
+
+
+2018-06-23
+[02:54:28.000] <gkw>
+mgaudet: I don't think I have anything on my side with your first rollup. If you're unsure you can make a second rollup with all those latest changes
+
+[03:10:02.000] <lth>
+bbouvier: yes, will be here next week
+
+[03:10:10.000] <lth>
+(when i nap, i really nap)
+
+[16:44:46.000] <tcampbell>
+gkw: did you look at arm/arm64? (We sound some dumb bugs in that)
+
+
+2018-06-25
+[08:58:37.000] <sewardj>
+lth: around?  am looking for a bit of advice the baseline compiler's emitInstanceCall
+
+[08:58:49.000] <sewardj>
+s/the/about the
+
+[08:59:05.000] <bbouvier>
+sewardj, hi there! please shoot your question, i can't promise i'll have the answer, but who knows
+
+[08:59:25.000] <sewardj>
+bbouvier: morning!
+
+[09:00:04.000] <sewardj>
+bbouvier: I am trying to implement    memory.init   i32immediate   i32arg1 i32arg2 i32arg3 
+
+[09:00:07.000] <sewardj>
+if that makes any sense
+
+[09:00:28.000] <sewardj>
+an insn that takes 3 args from the stack and is also parameterised by a uint32 immediate
+
+[09:00:31.000] <bbouvier>
+so that's memory identifier, start offset, lenght, value, i guess
+
+[09:00:36.000] <bbouvier>
+ok
+
+[09:00:51.000] <sewardj>
+bbouvier: almost .. 
+
+[09:01:14.000] <sewardj>
+bbouvier: it is:  initialising-segment-index   dst-offset  src-offset  len
+
+[09:01:31.000] <sewardj>
+and initialising-segment-index is a constant (at JIT time)
+
+[09:02:37.000] <sewardj>
+bbouvier: so, the question.  I am starting by cloning emitMemFill()
+
+[09:02:56.000] <sewardj>
+which passes 3 params (+ instance-pointer) to a helper function at run time
+
+[09:03:18.000] <sewardj>
+bbouvier: created by  emitInstanceCall(..)
+
+[09:03:24.000] <bbouvier>
+makes sense
+
+[09:03:45.000] <sewardj>
+bbouvier: problem is, I don't know how to get it to pass a 4th parameter (the segment index)
+
+[09:04:03.000] <sewardj>
+since that's not taken from the wasm stack.  It's just a constant that the compiler knows.
+
+[09:05:11.000] <sewardj>
+bbouvier: I suppose I could do the following: push the immediate on the wasm stack
+
+[09:05:18.000] <sewardj>
+then make a SigPIIII_ call
+
+[09:05:22.000] <sewardj>
+and then pop it off again
+
+[09:07:03.000] <bbouvier>
+sewardj, yes, that's a bit hacky but that's the way we do it, iirc
+
+[09:07:07.000] <sewardj>
+/me doesn't know if that is even feasible
+
+[09:07:23.000] <bbouvier>
+i had to do the same thing for the GC barriers, and that's how i did it, and lth r+'d this patch
+
+[09:07:41.000] <sewardj>
+bbouvier: do you know if there are any other examples (where we pass an immediate to a helper fn) that I can look at?
+
+[09:09:31.000] <bbouvier>
+sewardj, not out of the top of my head, but there might be some
+
+[09:09:32.000] <sewardj>
+/me looks at all use points of emitInstanceCall
+
+[09:10:00.000] <sewardj>
+bbouvier: the GC barriers patch that you refer to .. do you have a pointer to that?
+
+[09:10:29.000] <bbouvier>
+sewardj, yes https://bugzilla.mozilla.org/page.cgi?id=splinter.html&ignore=&bug=1450261&attachment=8980682
+
+[09:10:48.000] <bbouvier>
+see line 5763 in WasmBaselineCompile.cpp
+
+[09:11:02.000] <bbouvier>
+really you can just pushI32(42) and it will push the entry onto the virtual stack
+
+[09:12:25.000] <sewardj>
+/me finds that in /your patch
+
+[09:13:22.000] <sewardj>
+bbouvier: so I just pushI32(..), then do emitInstanceCall with the correct SigP* descriptor, and emitInstanceCall will also remove the pushI'd value?
+
+[09:13:26.000] <sewardj>
+bbouvier: \o/
+
+[09:13:34.000] <bbouvier>
+sewardj, yes indeed
+
+[09:13:52.000] <sewardj>
+bbouvier: cool.  thanks!
+
+[09:14:06.000] <bbouvier>
+you're welcome!
+
+[10:11:31.000] <sewardj>
+bbouvier: another q, about  class Instance  ?
+
+[10:11:39.000] <bbouvier>
+sewardj, sure
+
+[10:12:21.000] <sewardj>
+bbouvier: in class Instance, I will need to have access to the Module's data segments (which I assume is Module::dataSegments_)
+
+[10:13:33.000] <sewardj>
+bbouvier: so I'm unclear how ownership works.  Specifically, the comment at the top of WasmInstance.h says that Instances share data structures from the Module from which they were instantiated
+
+[10:13:46.000] <sewardj>
+but the Instance doesn't keep the Module alive.
+
+[10:14:13.000] <sewardj>
+bbouvier: so .. does that mean that I need to copy out of the Module, anything I need, at instantiation time, and store it in the Instance?
+
+[10:14:21.000] <sewardj>
+s/copy/deep copy
+
+[10:14:48.000] <bbouvier>
+sewardj, that's right that Module and Instance share data but instances don't keep module alive (so we can GC the module data if it's unused)
+
+[10:14:51.000] <sewardj>
+bbouvier: or can I pull pointers out of the Module (shallow copy), in particular dataSegments_ ?
+
+[10:16:00.000] <bbouvier>
+/me looking
+
+[10:16:30.000] <sewardj>
+bbouvier: I ask because, with the bulk-mem proposal, the data segments can be used to perform memory initialisation arbitrarily far after instantiation
+
+[10:18:45.000] <bbouvier>
+sewardj, right, so i checked and indeed the data segments are only used at module instantiation time, at the moment
+
+[10:18:51.000] <bbouvier>
+so they're only linked to the module, not the instance
+
+[10:19:16.000] <bbouvier>
+sewardj, so you'd need to refactor things so the instance can access it too
+
+[10:20:21.000] <bbouvier>
+sewardj, probably a good idea would be to put it within wasm::Code, which is the top level data structure sharing attributes between module and instance
+
+[10:20:38.000] <bbouvier>
+or you can draw inspiration from it to implement your own SharedDataSegments data structure (with ref count etc)
+
+[10:21:21.000] <sewardj>
+bbouvier: so it's marginally more complex, in that each instance can only use a data segment once for initialisation
+
+[10:21:47.000] <sewardj>
+so there will also have to be a per-instance mutable structure that keeps track of which data segments have been used
+
+[10:21:47.000] <bbouvier>
+sewardj, that information would be tied somewhere else then, maybe as a bitvector in the instance?
+
+[10:21:55.000] <sewardj>
+yes
+
+[10:23:36.000] <sewardj>
+bbouvier: so .. are you suggesting .. I move Module::dataSegments_ to be in wasm::Code ?
+
+[10:23:45.000] <sewardj>
+(checking I understand right)
+
+[10:26:23.000] <bbouvier>
+sewardj, i'm suggesting this is one possible implementation choice :) 
+
+[10:26:57.000] <bbouvier>
+sewardj, but it makes sense; either this or implementing it separately as a SharedDataSegment struct
+
+[10:27:24.000] <bbouvier>
+sewardj, to me it makes sense that it's part of wasm::Code, as a "data section" within the "code"
+
+[10:27:39.000] <bbouvier>
+/me has to run now for lunch, will be back in a few hours
+
+[10:27:42.000] <sewardj>
+bbouvier: k, thanks.  I'll look at it
+
+[13:44:10.000] <gkw>
+tcampbell: arm is tested too
+
+[13:44:23.000] <gkw>
+arm64 pending (as is the rest of jsfunfuzz fwiw)
+
+[14:16:46.000] <sewardj>
+bbouvier: around?
+
+[14:17:26.000] <bbouvier>
+sewardj, yep
+
+[14:17:43.000] <sewardj>
+bbouvier: I made a start on moving dataSegments_ from Module to Code
+
+[14:18:33.000] <sewardj>
+bbouvier: and made some progress, but got tied up in type errors, and am now generally confused.  Got time for a couple of questions?
+
+[14:18:59.000] <bbouvier>
+sewardj, sure
+
+[14:19:29.000] <mgaudet>
+gkw: You'll find that arm64 is broken; Sometime in the next couple hours I will do a second rollup. To be clear, you say 'the rest of jsfunfuzz' is pending; does this mean no tests have run on any arch, or just arm64?
+
+[14:22:07.000] <sewardj>
+bbouvier: does this sound plausible?  https://pastebin.mozilla.org/9088386
+
+[14:23:13.000] <sewardj>
+I am not even sure if I can apply std::move to DataSegmentVector
+
+[14:24:43.000] <bbouvier>
+sewardj, that sounds plausible indeed
+
+[14:25:46.000] <sewardj>
+bbouvier: mostly that seems OK.  But I hit a problem in Module::instantiate() that I can't figure out how to fix
+
+[14:26:32.000] <sewardj>
+bbouvier: in the if (metadata().debugEnabled) bit
+
+[14:27:54.000] <sewardj>
+bbouvier: as far as I can see, what I need to do is clone the dataSegments of the original Code, for use in the new debugCode
+
+[14:29:52.000] <bbouvier>
+oh crap, the debug code again...
+
+[14:30:09.000] <bbouvier>
+sewardj, yes you need to clone it. Don't worry too much about it though, it's known to not be efficient
+
+[14:30:14.000] <sewardj>
+bbouvier: https://pastebin.mozilla.org/9088387
+
+[14:30:36.000] <sewardj>
+bbouvier: well, I am concerned with the more basic problem of getting it to compile at all :-)
+
+[14:30:37.000] <bbouvier>
+we discussed with luke another possibility to prevent the code debug cloning: having runtime switches in the generated wasm baseline code; that would probably affect a 
+
+[14:30:46.000] <bbouvier>
+affect performance a bit, but would simplify many thigns
+
+[14:31:14.000] <sewardj>
+bbouvier: do you understand what clang is complaining about there?
+
+[14:31:30.000] <bbouvier>
+yes, you used `const DataSegmentVector& dataSegments = code_->dataSegments();`
+
+[14:31:39.000] <bbouvier>
+and to be able to move data around, it mustn't be const
+
+[14:32:01.000] <bbouvier>
+but really what you want to do here is explicit cloning, so create a new DataSegmentVector instance, then clone each entry into it
+
+[14:32:41.000] <sewardj>
+ah .. umm .. ok
+
+[14:32:45.000] <sewardj>
+bbouvier: I'll try that
+
+[14:33:31.000] <sewardj>
+bbouvier: indeed, I tried removing the const qualifiers all the way back to Code::dataSegments, but that didn't help
+
+[14:33:56.000] <sewardj>
+It seems as if it is unhappy with me trying to clone the vector
+
+[14:34:09.000] <sewardj>
+s/vector/Vector
+
+[14:34:37.000] <bbouvier>
+sewardj, yeah, the Code is shared among 1 or more modules, and/or 1 or more instances. So when it's there, it should never change, otherwise it's a shared mutable data structure and here comes trouble
+
+[14:35:50.000] <bbouvier>
+sewardj, do you get a new error? (maybe need to implement the copy ctor for DataSegment and transitive closure of attributes
+
+[14:36:15.000] <sewardj>
+bbouvier: haven't tried yet, doing it shortly
+
+[14:51:41.000] <sewardj>
+bbouvier: that worked!  thx
+
+[14:51:54.000] <bbouvier>
+sewardj, you're welcome
+
+[14:52:04.000] <sewardj>
+/me can't believe it, and thinks the compiler must be mistaken ;-)
+
+[14:53:04.000] <sewardj>
+bbouvier: so IIUC, the reason this transformation is safe is, that the Code object will have a lifetime at least as long as all the Instances pointing at it.  Yes?
+
+[14:53:22.000] <bbouvier>
+sewardj, the compiler might be confused, remember, it's C++
+
+[14:53:29.000] <sewardj>
+and also it will outlive all the Modules that now refer to it, too
+
+[14:53:44.000] <bbouvier>
+sewardj, that's right, the Code is refcounted by instances and modules
+
+[16:10:42.000] <bbouvier>
+jonco, ping; how do i trace a raw JSObject* that's within a wasm::Val, please? :)
+
+[16:11:43.000] <jonco>
+bbouvier: TraceManuallyBarrieredEdge
+
+[16:12:13.000] <bbouvier>
+jonco, sweet, thanks
+
+[16:12:14.000] <jonco>
+oh hmm
+
+[16:12:18.000] <jonco>
+bbouvier: is this a root?
+
+[16:12:32.000] <bbouvier>
+jonco, the val containing it might be rooted
+
+[16:15:55.000] <jonco>
+bbouvier: if you're marking it as part of root marking you can use TraceRoot
+
+[16:16:12.000] <jonco>
+otherwise, TraceManuallyBarrieredEdge
+
+[16:16:27.000] <bbouvier>
+jonco, must i use TraceRoot when it's a root, or can i still use manually barriered edge when it's a root and things will be working fine?
+
+[16:16:34.000] <jonco>
+you don't have to no
+
+[16:16:42.000] <nbp>
+bbouvier: If you are interested, IonBuilder has a MRootList* that you can use as an example.
+
+[17:09:24.000] <tcampbell>
+nbp: I've been meaning to cleanup our off-thread IonBuilder lifetimes to explicitly pass the lifoalloc rather than our current crazy system
+
+[17:10:52.000] <nbp>
+tcampbell: I am not sure, as this would add more arguments to pass around to every function.
+
+[17:11:45.000] <tcampbell>
+oh, only for the lists of IonBuilder. We can continue to use the pointer to access within places
+
+[17:12:33.000] <tcampbell>
+I just want to avoid the builder->alloc() being the holder of the builder but only sometimes
+
+[17:13:52.000] <tcampbell>
+mainly the API for js::StartOffThreadIonCompile
+
+[17:15:47.000] <tcampbell>
+so that we use a wrapper type with the builder and the alloc, avoiding storing bare IonBuilder* owned pointers in the heap
+
+
+2018-06-26
+[07:24:45.000] <gkw>
+mgaudet: just arm64
+
+[08:34:16.000] <sewardj>
+bbouvier: hi
+
+[09:10:27.000] <bbouvier>
+sewardj, hi (sorry, meeting)
+
+[09:10:36.000] <bbouvier>
+sewardj, can i help?
+
+[09:10:38.000] <sewardj>
+bbouvier: no problem
+
+[09:10:59.000] <sewardj>
+bbouvier: I made quite some progress since yesterday, but ran into another plumbing-style problem
+
+[09:11:23.000] <sewardj>
+bbouvier: given an Instance, I need to access the byteCode that it was made from
+
+[09:11:55.000] <bbouvier>
+sewardj, why do you need the bytecode?
+
+[09:12:10.000] <sewardj>
+bbouvier: because I'm implementing memory.init
+
+[09:12:27.000] <sewardj>
+bbouvier: which initialises a memory area at run time
+
+[09:12:55.000] <sewardj>
+bbouvier: and it copies the initial data from .. well, the bytecode (at least the existing code for module instantantion does so)
+
+[09:13:37.000] <bbouvier>
+oh, because the data segment is just an offset and length in the bytecode?
+
+[09:13:44.000] <sewardj>
+bbouvier: I think so, yes
+
+[09:13:58.000] <bbouvier>
+ah, right
+
+[09:14:30.000] <bbouvier>
+there's a maybeBytecode_ somewhere that's conditionally set under some conditions
+
+[09:14:51.000] <bbouvier>
+probably we need to save the bytecode when memory.init is used
+
+[09:15:23.000] <bbouvier>
+crap, the maybeBytecode_ is in the DebugState :/
+
+[09:15:50.000] <sewardj>
+bbouvier: yeah, i did not see maybeBytecode_ in Code or Module or Instance
+
+[09:16:28.000] <bbouvier>
+sewardj, so it's in DebugState in Instance, so probably could be accessed from there
+
+[09:16:33.000] <bbouvier>
+https://searchfox.org/mozilla-central/source/js/src/wasm/WasmModule.cpp#1283 is where it is set
+
+[09:17:02.000] <sewardj>
+/me looks
+
+[09:17:20.000] <bbouvier>
+i wonder if that would justify moving the maybeBytecode_ struct in the Instance instead
+
+[09:21:33.000] <sewardj>
+bbouvier: I can indeed force Module::instantiate to create maybeBytecode when passive initialisers are being used, and that will work I guess
+
+[09:22:05.000] <sewardj>
+bbouvier: but it seems a bit of a hack that "normal running" would then require looking in the DebugState for information needed to perform memory.init operations
+
+[09:22:57.000] <bbouvier>
+sewardj, right, hence my suggestion to move the maybeBytecode_ in the instance itself, then
+
+[09:23:13.000] <sewardj>
+bbouvier: so maybe I should do as you say, with this move
+
+[09:23:18.000] <sewardj>
+(into the instance)
+
+[09:23:23.000] <bbouvier>
+sewardj, probably a good idea to discuss these architectural changes with luke
+
+[09:23:36.000] <bbouvier>
+/me tries to think about other solutions
+
+[09:24:21.000] <sewardj>
+bbouvier: this is true (re discussion); but also I need to arrive at a working patch so as to find out what the required changes actually are
+
+[09:33:39.000] <bbouvier>
+sewardj, so thinking about it, i don't see another solution as simple as just holding the bytecode alive (and putting it in Instance)
+
+[09:34:07.000] <bbouvier>
+there could a mechanism to lazify/delazify bytecode, but that sounds hard and error prone
+
+[09:34:50.000] <bbouvier>
+another way would be to just select the sub ranges of bytecode we're interested in, but then we need to make sure we're not using more memory than if we'd save the whole bytecode
+
+[09:35:45.000] <bbouvier>
+if we could *prove* that we're not using the bytecode after it's been used, e.g. mem.fill is used only in the start function, then we could get rid of it after it's used the first time
+
+[09:36:03.000] <bbouvier>
+but all these are opportunities for optimization, probably to think about later
+
+[09:36:20.000] <sewardj>
+bbouvier: for each instance, a passive initialiser (data segment) can be used only once
+
+[09:36:24.000] <bbouvier>
+(we could also compress bytecode)
+
+[09:36:37.000] <sewardj>
+but there could be multiple instances of a given module
+
+[09:36:54.000] <bbouvier>
+sewardj, right, but i thought the whole point of the mem.fill proposal was to have a single instance initialize memory on all threads
+
+[09:36:56.000] <sewardj>
+so .. if we copy the relevant bytes at instantiation time, then we wind up with multiple copies
+
+[09:37:12.000] <bbouvier>
+note it's shared and refcounted, so it's not multiple copies
+
+[09:37:32.000] <sewardj>
+bbouvier: re the mem.init proposal (not mem.fill) that's true (AFAIK) 
+
+[09:38:25.000] <sewardj>
+bbouvier: iiuc, our options are either (1) keep the entire bytecode alive for all instances that require passive initialisers,
+
+[09:38:42.000] <bbouvier>
+sewardj, sorry, what's a passive initialiser?
+
+[09:38:56.000] <bbouvier>
+or, where can i read about this proposal
+
+[09:39:01.000] <sewardj>
+bbouvier: it's an argument to memory.init.
+
+[09:39:21.000] <bbouvier>
+(is the proposal bulk-memory-operations?)
+
+[09:39:32.000] <sewardj>
+bbouvier: yes it is; I have a link if you want
+
+[09:39:39.000] <bbouvier>
+sewardj, found it, thanks
+
+[09:44:22.000] <sewardj>
+bbouvier: I should have been more precise with terminology (sorry).  By "passive initialiser" I mean "passive data segment"
+
+[09:57:30.000] <bbouvier>
+sewardj, was just reading the spec: it seems there's memory.drop which is a programmatic way to say "discard the bytecode region" for a given data segment
+
+[09:57:45.000] <sewardj>
+bbouvier: yes
+
+[09:57:59.000] <sewardj>
+bbouvier: but I assume that is on a per-instance scale
+
+[09:58:04.000] <bbouvier>
+so i see two ways to implement this: either store a list of the actual bytecode regions as specified by a data segment, and drop them when memory.drop is called
+
+[09:58:28.000] <bbouvier>
+sewardj, ha that's a good question
+
+[09:58:36.000] <sewardj>
+bbouvier: you mean, a list per instance?
+
+[09:58:50.000] <bbouvier>
+sewardj, well, depends indeed if it is per instance or per module
+
+[09:58:58.000] <sewardj>
+bbouvier: it doesn't make sense for one instance's use of .drop to affect a different instance's use of .init
+
+[09:59:13.000] <sewardj>
+but I guess this is a (one of many) holes in the spec?
+
+[09:59:38.000] <sewardj>
+/me looks at it again
+
+[10:01:32.000] <sewardj>
+bbouvier: I like your idea of moving maybeBytecode_ into the instance, in the case where the module is seen to use passive data segments.
+
+[10:02:10.000] <sewardj>
+bbouvier: then, in the instance, use of .drop is a no-op *until* the point where it has used all of its passive data segments.
+
+[10:02:19.000] <sewardj>
+Then we can drop the reference to the bytecode.
+
+[10:03:11.000] <bbouvier>
+sewardj, yes, that's the other way i was thinking about (oops, never wrote it above)
+
+[10:03:50.000] <sewardj>
+bbouvier: yes.  So I can implement either proposal.
+
+[10:04:29.000] <sewardj>
+bbouvier: but how to evaluate which will minimise memory use, is complex
+
+[10:04:51.000] <bbouvier>
+sewardj, that's right, and i would imagine that there's no best solution in the general case
+
+[10:05:16.000] <bbouvier>
+probably the best would be to record sub regions of the bytecode, and merge them if a few data segments intersect
+
+[10:05:26.000] <bbouvier>
+and at some point just give up and take the whole bytecode, maybe?
+
+[10:05:41.000] <sewardj>
+bbouvier: that sounds complex!
+
+[10:05:46.000] <sewardj>
+bbouvier: (but yes)
+
+[10:06:17.000] <bbouvier>
+sewardj, yes, probably best to keep it simple, to start with
+
+[10:06:36.000] <sewardj>
+bbouvier: initially, shall I just do the simple hold-reference-to-entire-bytecode thing, and confer with Luke/Lars/others for future improvements?
+
+[10:06:41.000] <sewardj>
+k
+
+[10:07:45.000] <sewardj>
+bbouvier: one minor tech q: a maybe-bytecode must be a    const SharedBytes*, not a const SharedBytes& .. is that right?
+
+[10:08:40.000] <bbouvier>
+sewardj, i don't think there's anything preventing you to make them a const& if you wanted to
+
+[10:09:33.000] <sewardj>
+bbouvier: but I can't make a null &, to indicate bytecode-not-present?
+
+[10:11:34.000] <bbouvier>
+sewardj, oops, yes obviously
+
+[10:14:37.000] <sewardj>
+bbouvier: thanks!
+
+[10:14:41.000] <sewardj>
+/me -> lunch
+
+[10:14:56.000] <bbouvier>
+sewardj, you're welcome!
+
+[10:14:59.000] <bbouvier>
+/me -> lunch too
+
+[12:11:35.000] <nbp>
+jandem: I think I should replace the AssertRecoveredOnBailout with an exception instead of a MOZ_CRASH. The problem then is that we do not report exception from off-thread-compilation, nor from the JIT compiler which only inhibits them, IIRC.
+
+[12:12:32.000] <sewardj>
+bbouvier: hmm, getting tied up in difficulties with copy constructors (for maybeBytecode)
+
+[12:12:44.000] <jandem>
+nbp: yeah we shouldn't throw exceptions in the compiler backend.. Do you know what causes the ubsan failure? 
+
+[12:13:30.000] <sewardj>
+bbouvier: can you have a look?  https://pastebin.mozilla.org/9088466 summarises
+
+[12:14:25.000] <nbp>
+jandem: I guess I could store an extra boolean next to the enoughMemory flag of the CompactBuffer, and make it bubble up.
+
+[12:14:39.000] <nbp>
+jandem: No, I did not managed to reproduce it yet.
+
+[12:14:58.000] <nbp>
+jandem: but glandium had an issue for enabling TSan as well.
+
+[12:16:07.000] <nbp>
+jandem: the problem is that the only code which knows about the failure is the codegen, so if we do not make it bubble up, then we have to carry it in the generated code.
+
+[12:16:44.000] <jandem>
+nbp: isn't it just going to move the problem though? If you then have to check for an exception 
+
+[12:17:08.000] <nbp>
+jandem: not if this is a JS exception in the compiled code.
+
+[12:18:04.000] <jandem>
+why not? Isn't it going to throw and fail the test on ubsan builds then? 
+
+[12:18:08.000] <nbp>
+jandem: AssertRecoveredOnBailout could be compiled to a function call with a boolean, and only be tested if the caller is an Ion frame.
+
+[12:18:36.000] <sewardj>
+lth: hi!  Would you have time to look at my globals+GVN patch (1448277) this week?
+
+[12:18:44.000] <nbp>
+jandem: I do not know, but I think this is the MOZ_CRASH which is causing TSan and UBSan to fail.
+
+[12:19:42.000] <sewardj>
+lth: at least, if we want to use it as a basis to fix 1467415 (alias analysis breakage) in time for 62
+
+[12:19:51.000] <jandem>
+nbp: oh tsan used another exit code and that confused the harness, I remember now
+
+[12:24:52.000] <nbp>
+So instead of having AssertRecoveredOnBailout compiled to MAssertRecoveredOnBailout, I will change the MAssertRecoveredOnBailout to mutate a boolean flag of a new MIR and make it call a VMFunction with this boolean flag.  The new MIR should use an OOL path to get the boolean flag value aggregated from all the MAssertRecoveredOnBailout.
+
+[12:25:17.000] <nbp>
+The VMFunction will then check this boolean flag and raise a JS exception everytime the function is called.
+
+[12:26:13.000] <nbp>
+Thus we can catch it in the code, and avoid the MOZ_CRASH calls.
+
+[12:44:20.000] <bbouvier>
+sewardj, looking
+
+[12:44:45.000] <bbouvier>
+sewardj, note the difference: Share*able*Bytes vs Share*d*Bytes
+
+[12:45:14.000] <bbouvier>
+sewardj, that's just it https://searchfox.org/mozilla-central/source/js/src/wasm/WasmCode.h#55
+
+[12:47:18.000] <sewardj>
+bbouvier: argh!  thanks
+
+[12:47:50.000] <nbp>
+3 MB Ion compilation (seen in a crash-dump)
+
+[12:58:26.000] <bbouvier>
+jonco, ping, do you mind if i answer your questions here?
+
+[13:08:19.000] <lth>
+sewardj: for sure
+
+[13:08:30.000] <lth>
+sewardj: was hoping to do it today but it looks like it'll be tomorrow
+
+[13:09:28.000] <sewardj>
+lth: cool, no immediate hurry
+
+[13:12:53.000] <jonco>
+bbouvier: pong, sure
+
+[13:13:04.000] <bbouvier>
+jonco, thanks for the feedback first
+
+[13:13:30.000] <bbouvier>
+jonco, good point about the dtor issue; apparently i can also call the ctor instead of using init() where i did it (WasmJS.cpp in WasmGlobalObject::create)
+
+[13:13:30.000] <jonco>
+no problem
+
+[13:13:40.000] <jonco>
+oh yes, that seems good
+
+[13:14:25.000] <bbouvier>
+jonco, the hazard you spotted hasn't been found by the analysis, so maybe there's something to do with the analysis
+
+[13:14:32.000] <jonco>
+bbouvier: yes, it is
+
+[13:14:51.000] <jonco>
+bbouvier: it doesn't know whether it's rooted or not at that point I think
+
+[13:15:04.000] <jonco>
+bbouvier: but pretty sure it's not in at least one case where you call that function
+
+[13:15:18.000] <jonco>
+bbouvier: using a Handle<> is always safe so best to do that by default
+
+[13:15:41.000] <bbouvier>
+jonco, alright, will do, thanks for spotting this
+
+[13:16:00.000] <jonco>
+np
+
+[13:16:18.000] <jonco>
+I seem to remember talking to sfink about passing things as const& but don't remember what we came up with
+
+[13:17:15.000] <jonco>
+bbouvier: aI was wondering how else this Cell gets used
+
+[13:17:23.000] <jonco>
+s/aI/I/
+
+[13:17:39.000] <bbouvier>
+jonco, so there are wasm Global objects, that have a JS api
+
+[13:17:55.000] <bbouvier>
+think a "global" value, that can be shared among modules
+
+[13:18:04.000] <bbouvier>
+the global is statically typed
+
+[13:18:24.000] <bbouvier>
+when we write / read it, since it can be shared among modules, it must live outside the wasm Module/Instance data structures
+
+[13:18:31.000] <jonco>
+ok
+
+[13:18:33.000] <bbouvier>
+so the data lives within this Cell
+
+[13:19:19.000] <jonco>
+where is the Cell allocated? I guess not part of a wasm heap… in the malloc heap?
+
+[13:19:28.000] <bbouvier>
+jonco, every write to the Cell will trigger a pre and post barrier, because the global type i'm implementing here (anyref) can be... anything, nursery or not
+
+[13:19:40.000] <bbouvier>
+yes, malloc heap
+
+[13:19:52.000] <bbouvier>
+and attached to the JS API wasm Global object then
+
+[13:19:58.000] <bbouvier>
+attached & owned
+
+[13:20:04.000] <jonco>
+ok cool
+
+[13:20:51.000] <jonco>
+what does this wasm global correspond to? is it per wasm instance? 
+
+[13:21:03.000] <bbouvier>
+jonco, your last question was about the location where we write the initialization value; does it move -> no it doesn't, it's always in the cell (heap allocated) memory
+
+[13:21:30.000] <jonco>
+ok great, that sounds good then
+
+[13:21:42.000] <bbouvier>
+you can have [0,N] per wasm instance, it really is the concept of a global value in C code, or any interesting global value, e.g. stack pointer
+
+[13:21:55.000] <jonco>
+ah ok
+
+[13:22:02.000] <jonco>
+so nothing like a JS global then
+
+[13:22:23.000] <jonco>
+but they can be shared between instances?
+
+[13:23:11.000] <bbouvier>
+yes, it's not mandatory but they can
+
+[13:23:22.000] <bbouvier>
+if they're exported
+
+[13:23:45.000] <bbouvier>
+if they're not exported, the memory location written to is actually some space attached to the Instance directly (which also has GC lifetime in the end)
+
+[13:24:13.000] <jonco>
+how does that work with cross compartment pointers?
+
+[13:26:18.000] <bbouvier>
+uuh
+
+[13:26:40.000] <bbouvier>
+i remember people saying "we'll think about this later and just throw before then"
+
+[13:26:45.000] <jonco>
+btw I don't know whether instances from different realms / compartments can reference each other
+
+[13:26:49.000] <jonco>
+just asking...
+
+[13:27:01.000] <bbouvier>
+very good question, and it could be a security flaw
+
+[13:27:03.000] <jonco>
+just throw if anyone tries to do this is fine
+
+[13:27:31.000] <jonco>
+yeah, maybe you could sneak pass security wrappers by doing through wasm, or something
+
+[13:27:33.000] <bbouvier>
+jonco, will there be a cross compartment wrapper in this case?
+
+[13:27:59.000] <bbouvier>
+so i should just do Unwrap and if it fails, throw?
+
+[13:28:30.000] <jonco>
+well, you would have to create one if wasm instances from different compartments can get access each other's globals
+
+[13:29:41.000] <jonco>
+more like check if you're trying to access an object from one compartment in an instance belonging to another compartment and if so throw (or create a wrapper)
+
+[13:37:23.000] <bbouvier>
+hmm, ok
+
+[13:37:55.000] <bbouvier>
+jonco, i guess this is also needed when reading the value out of the global, from a different compartment/
+
+[13:37:56.000] <bbouvier>
+?
+
+[13:38:34.000] <jonco>
+bbouvier: yes
+
+[13:39:04.000] <jonco>
+that's what I meant
+
+[13:39:12.000] <jonco>
+maybe you could check on import or something
+
+[13:48:01.000] <sewardj>
+bbouvier: it works.  thanks!
+
+[15:49:44.000] <mgaudet>
+bbouvier: I seem to recall a long while ago you posted a link to a script you use to manage all the variants of spidermonkey compilation;  I haven't been able to find it in the logs. Would you mind sharing again, assuming I didn't hallucinate it?
+
+[15:52:47.000] <bbouvier>
+mgaudet, that's spiderbuild! https://github.com/bnjbvr/.files/blob/master/bin/spiderbuild.py
+
+[15:53:07.000] <bbouvier>
+should probably make a blog post "how to contribute to spidermonkey" like the v8 engineer did
+
+[15:54:13.000] <mgaudet>
+:D 
+
+[15:54:16.000] <mgaudet>
+Thanks! 
+
+[17:17:35.000] <jandem>
+tcampbell++, will review the docs patch tomorrow (I want to scan the existing comments in case anything is outdated or obviously wrong)
+
+[17:18:47.000] <tcampbell>
+jandem: great. I had originally planned that but didn't find the time and wanted to land at least something..
+
+[17:19:14.000] <tcampbell>
+50% of them I've read recently as I've gone through code and generally things have seemed reasonably correct
+
+[17:23:44.000] <jandem>
+yeah I expect most of it to be correct
+
+[17:37:32.000] <tcampbell>
+mgaudet: jandem: this talk of bytecode iterator is making me wonder if we should move bytecode+interpreter out of js/src/vm
+
+[17:38:14.000] <mgaudet>
+js/src/program_representation? 
+
+[17:38:27.000] <tcampbell>
+or js/src/bytecode
+
+[17:39:00.000] <tcampbell>
+in my mind, the bytecode+interpreter is just one of our execution engines
+
+[17:40:18.000] <tcampbell>
+and the more implementation-detaily we treat it, the better
+
+[17:40:22.000] <jandem>
+sounds good, I thought vm/ was a bit awkward for Interpreter.cpp when it got moved there
+
+[17:40:44.000] <jandem>
+not sure what's a better dir tho
+
+[17:40:47.000] <tcampbell>
+would be nice to never reference any JSOP_* in js/src/vm
+
+[17:41:14.000] <jandem>
+ /bytecode seems reasonable
+
+[17:41:15.000] <tcampbell>
+since vm/ is mainly object model
+
+[17:41:37.000] <mgaudet>
+Seems sensible
+
+[17:43:01.000] <tcampbell>
+(this is motivated by the question of "what *would* be required to use a register machine abstraction?")
+
+[17:44:32.000] <tcampbell>
+mgaudet: eventually the JSOP_* values could be entirely hidden behind the bytecodeiterator abstraction (except for BytecodeCompiler which will probably always be reasonable to use full names)
+
+[17:46:36.000] <jandem>
+tcampbell: Interpreter.cpp and Interpreter-inl.h do contain a lot of typical VM functions that are called by both interpreter and JITs
+
+[17:49:07.000] <jandem>
+now that I'm looking at it, it's not too bad actually
+
+[17:49:12.000] <jandem>
+just something to keep in mind
+
+[17:49:19.000] <jandem>
+/me afk
+
+[17:54:29.000] <nbp>
+Is someone already looking into doing a bytecode iterator?
+
+[17:56:25.000] <mgaudet>
+I'd been gently pondering what it would look like, and recently tossed the most v0.0001 idea-set to tcampbell and djvj 
+
+[17:56:36.000] <mgaudet>
+but haven't actually written any real code yet
+
+[18:04:01.000] <djvj>
+mgaudet: saw that e-mail.  The mockup API looks reasonable.  Still need to comment more in-depth.
+
+[18:04:28.000] <tcampbell>
+a bunch of that Interpreter.cpp stuff seems to be stack/activation helpers which probably should be split out of Interpreter.cpp
+
+
+2018-06-27
+[08:51:35.000] <jandem>
+lth or  bbouvier: ping?
+
+[08:51:43.000] <lth>
+jandem: pong
+
+[08:52:42.000] <jandem>
+lth: hey, if I create 2 wasm instances/modules, and I pass i1.exports.foo as import to i2, how is that called? will it go through a JS function?
+
+[08:53:06.000] <lth>
+jandem: i *think* there's an optimization in place for that
+
+[08:53:14.000] <lth>
+jandem: but it may be lazy
+
+[08:53:17.000] <bbouvier>
+hi there
+
+[08:53:34.000] <bbouvier>
+there's an optim
+
+[08:53:40.000] <bbouvier>
+it calls directly from entry to entry
+
+[08:53:50.000] <bbouvier>
+skipping C++
+
+[08:53:56.000] <jandem>
+context is realm switching, which luke said should be done for call_indirect and the calling-into-JS-JIT stub,
+
+[08:54:07.000] <jandem>
+but I found wasmCallImport and I'm trying to write a test that fails but unsuccessful 
+
+[08:54:42.000] <jandem>
+the other 2 I managed to test and fix
+
+[08:55:21.000] <jandem>
+so is wasmCallImport ever used for a direct inter-module wasm => wasm call?
+
+[08:55:22.000] <jandem>
+bbouvier: ^
+
+[08:56:14.000] <bbouvier>
+jandem, i think so, yes
+
+[08:56:16.000] <bbouvier>
+https://searchfox.org/mozilla-central/source/js/src/wasm/WasmInstance.cpp#523
+
+[08:57:04.000] <jandem>
+ah let's confirm my test ends up there...
+
+[08:57:23.000] <bbouvier>
+jandem, we call from wasmCallImport directly into the wasm function, not passing through the c++/jit entry
+
+[09:01:36.000] <jandem>
+bbouvier: thanks. I can confirm we execute that code with cross-realm instances, so far so good
+
+[09:01:53.000] <jandem>
+now I just need to figure out how i can get a test failure for this
+
+[09:11:55.000] <bbouvier>
+np, it's weird it doesn't fail
+
+[09:13:50.000] <jandem>
+ah got it, I was dumb
+
+[09:14:00.000] <jandem>
+bbouvier, lth: merci
+
+[09:16:34.000] <bbouvier>
+de rien!
+
+[09:16:59.000] <bbouvier>
+/me knows lth masters French because of the big fat French book on display in the background during video calls
+
+[09:17:07.000] <lth>
+hah!
+
+[09:17:37.000] <lth>
+/me doesn't even speak restaurant French
+
+[09:18:27.000] <lth>
+/me reminds self to remove passwords from wall next to bookshelves
+
+[09:22:03.000] <bbouvier>
+hah
+
+[09:22:57.000] <jandem>
+haha
+
+[09:34:28.000] <bbouvier>
+jandem, you know about barriers. What should i do in a situation where I do a post barrier for a thing marked at a given location, the owner of the location gets destroyed (stack value getting out of scope), then the next GC fails to recognize this is a correct cell location?
+
+[09:34:50.000] <bbouvier>
+there should be a mechanism to unregister a location, i assume? but probably not one that we should manually call
+
+[09:35:03.000] <jandem>
+ah that problem
+
+[09:35:31.000] <jandem>
+so what's the thing that has the post barrier on it?
+
+[09:35:37.000] <jandem>
+i mean what do we put in the store buffer
+
+[09:36:04.000] <bbouvier>
+so a wasm::Val (~ of JSValue) can now store a JSObject*
+
+[09:36:20.000] <bbouvier>
+when setting a JSObject* on the Val, we need to do a post barrier on it
+
+[09:36:33.000] <jandem>
+where is the Val stored?
+
+[09:36:41.000] <jandem>
+maybe you can use GCManagedDeletePolicy - https://searchfox.org/mozilla-central/source/js/src/gc/DeletePolicy.h#59-72
+
+[09:36:43.000] <bbouvier>
+on the stack and/or in vectors
+
+[09:37:22.000] <jandem>
+so if it's on the stack it doesn't need a barrier, similar to how JS::Values on the stack aren't barriered
+
+[09:37:37.000] <jandem>
+sorry if I caused the confusion there yesterday
+
+[09:38:00.000] <jandem>
+you need a barrier if the rooted thing is itself a GC thing that has a GCPtr<> or Heap<> or something
+
+[09:38:15.000] <jandem>
+but Value/jsid etc are just GC-thing-pointers-in-disguise
+
+[09:38:26.000] <bbouvier>
+(no worries, i probably explained it wrong or missed details that were relevant)
+
+[09:38:49.000] <bbouvier>
+so is there a way to enforce at compile time that the lack or presence of post barrier is needed?
+
+[09:39:14.000] <bbouvier>
+really i'd want a different behavior if the Val is rooted or not, then?
+
+[09:39:21.000] <jandem>
+so, similar to JS::Value, Val itself should never need a post barrier, it's like a GC thing itself
+
+[09:40:29.000] <jandem>
+places that store a Val are either (1) roots, root marking will trace your Val and the JSObject* it may contain or (2) things on the heap, they need to call TraceEdge to trace the Val
+
+[09:40:43.000] <bbouvier>
+even when i set a new field of Val, and that field is a JSObject*?
+
+[09:40:45.000] <bbouvier>
+oh ok
+
+[09:40:57.000] <bbouvier>
+i think for 1 i always use rooting now, and for 2 it's a GC managed vector so that's fine
+
+[09:41:11.000] <jandem>
+yeah that makes sense
+
+[09:48:01.000] <jandem>
+bbouvier: maybe you can base this on TaggedProto (vm/TaggedProto.h) it's somewhat similar I guess
+
+[09:49:50.000] <bbouvier>
+jandem, well i'm not following anymore, do i need to implement my own InternalBarrierMethods and such things?
+
+[09:50:11.000] <jandem>
+I think so
+
+[09:50:27.000] <jandem>
+but should check with jonco 
+
+[09:51:00.000] <jandem>
+the gc has to know about the object maybe-stored in your Val
+
+[09:51:50.000] <bbouvier>
+in the trace() method i did something like `if (isObject()) tracemanuallybarriered(&obj)`
+
+[09:51:56.000] <bbouvier>
+that + rooting sounded enough to me? :/
+
+[09:52:34.000] <jandem>
+i think the problem is if someone does Heap<Val>
+
+[09:52:40.000] <jonco>
+bbouvier: it depends if Val is always rooted, or whether it also lives in the heap
+
+[09:52:48.000] <jonco>
+jandem: yeah
+
+[09:53:16.000] <bbouvier>
+jonco, they're stored in a GCVector too
+
+[09:53:28.000] <bbouvier>
+but i assumed GCVector would do The Right Thing
+
+[09:53:50.000] <jonco>
+bbouvier: is the vector rooted or stored on the heap
+
+[09:54:04.000] <jonco>
+?
+
+[09:56:37.000] <bbouvier>
+jonco, checking
+
+[09:59:24.000] <bbouvier>
+jonco, it's always on the stack
+
+[09:59:53.000] <jonco>
+in that case you don't need to worry
+
+[10:00:05.000] <jonco>
+obviously, it has to be a Rooted<GCVector<>>
+
+[10:03:13.000] <bbouvier>
+right, i think it is
+
+[10:03:22.000] <bbouvier>
+i mostly cargo culted other usage of GCVecotr
+
+[10:03:31.000] <jonco>
+fair enough
+
+[10:03:36.000] <jonco>
+if it's rooted you're fine
+
+[10:04:22.000] <bbouvier>
+haha, great slogan for a precise GC
+
+[10:04:26.000] <bbouvier>
+/me off to lunch
+
+[10:33:32.000] <sewardj>
+lth: thanks for the review.  I'll respin it accordingly towards the end of the week, since I currently have the lazy-initialisation stuff all paged in
+
+[10:34:05.000] <sewardj>
+lth: (unless it's urgent for 62, in which case earlier -- do you know what the timescale for 62 is?)
+
+[10:41:54.000] <lth>
+uh
+
+[10:42:15.000] <lth>
+sewardj: FF62 ships on Sept 5
+
+[10:42:26.000] <lth>
+https://wiki.mozilla.org/Release_Management/Calendar
+
+[10:43:39.000] <lth>
+sewardj: we don't need the gvn fix for 62, but we must have a fix for bug 1467415
+
+[10:43:41.000] <firebot>
+https://bugzil.la/1467415 — ASSIGNED, lhansen⊙mc — Importable mutable globals break alias analysis
+
+[10:44:14.000] <lth>
+sewardj: 62 is in beta now, so uplifting a fix for alias analysis might be easier than uplifting the gvn change
+
+[10:44:33.000] <sewardj>
+lth: yeah, I was just thinking that
+
+[10:44:40.000] <sewardj>
+lth: shall I hack something up?
+
+[10:44:54.000] <lth>
+sewardj: if you're so inclined i would be grateful
+
+[10:45:02.000] <sewardj>
+will do
+
+[10:45:02.000] <lth>
+sewardj: i'm here thru friday but then out for three weeks
+
+[10:45:19.000] <sewardj>
+lth: urk, ok.  July is almost upon us
+
+[10:46:24.000] <lth>
+sewardj: if you prefer to stick with what you're doing i can try to cook up a quick fix for the aliasing, too.  up to you.
+
+[10:47:18.000] <sewardj>
+lth: I'll spend an hour or two later today trying to understand what's with it.  If that doesn't work out then I'll defer to you.  Sounds ok?
+
+[10:47:24.000] <lth>
+sure thing
+
+[10:48:30.000] <sewardj>
+lth: also w.r.t. planning, I expect to have the bulk-mem lazy-init stuff ready for a first feedback/review within 3 weeks.  Should I wait for you to return?  Or try to get others to review it?
+
+[10:48:53.000] <sewardj>
+One thing is, it's obviosuly going to be a big patch, so I should split it into pieces I guess
+
+[10:48:57.000] <sewardj>
+That would help reviewers
+
+[10:50:04.000] <lth>
+sewardj: if you find other victims^Whelpful souls, by all means farm it out, but it's not a rush to land, so not a crisis if you want to wait for me to come back
+
+[10:51:24.000] <sewardj>
+lth: ok.  I'll see how it goes.  As previous discussed, I'll switch to stack maps once that stalls.
+
+[12:48:21.000] <bbouvier>
+sewardj, yes, please split patches
+
+[12:48:55.000] <bbouvier>
+there has been a historic of painful reviews of 200 KB patches in the wasm team, and that's not helpful to anyone (hard to review, ends up being rubberstamped, lot of fuzzbugs, etc)
+
+[12:49:36.000] <bbouvier>
+renaming / code motion / refactoring / new feature, each of them deserves its own patch
+
+[13:09:29.000] <bbouvier>
+(sorry for the rant, wasn't specifically addressed to anybody; just trying to make reviews more pleasant)
+
+[13:09:50.000] <bbouvier>
+jandem / jonco, how can i test cross compartment values in a test case?
+
+[13:10:49.000] <jandem>
+if you can pass an arbitrary object you can do something like: var g = newGlobal(); var wrapper = g.Math;
+
+[13:11:05.000] <bbouvier>
+thanks
+
+[13:11:41.000] <jandem>
+(just |g| itself is also a wrapper, of course)
+
+[13:36:44.000] <tcampbell>
+bbouvier++ on patch philosophy
+
+[13:42:49.000] <nbp>
+tcampbell: Thanks for the fast turn-around on small patches :)
+
+[13:43:43.000] <tcampbell>
+the small patches are the easy ones
+
+[13:44:04.000] <nbp>
+the problems are the test cases :P
+
+[13:47:23.000] <tcampbell>
+heh. I really need to learn better strategies for writing our test cases
+
+[13:47:52.000] <tcampbell>
+I don't think through testcase reviews as much as I should =\
+
+[15:20:44.000] <sewardj>
+bbouvier: yes, will split the patch up
+
+[16:25:59.000] <bbouvier>
+jandem, is checking IsCrossCompartmentWrapper the best way to check for a cross compartment object? or would that yield false positives?
+
+[16:27:40.000] <jandem>
+bbouvier: why do you need to check for that?
+
+[16:29:28.000] <bbouvier>
+jandem, to check for cross compartment references in wasm (there are no checks at the moment)
+
+[16:29:33.000] <bbouvier>
+(which is fine, nightly only, behind a flag)
+
+[16:30:36.000] <jandem>
+bbouvier: but if you can have a reference to an arbitrary object anyway, what's the problem with wasm having a wrapper? 
+
+[16:31:49.000] <bbouvier>
+soon we'll be able to downcast anyref to some structurally defined types, and thus do set_field and other basic operations on them, and we won't want to have COW in this case...
+
+[16:32:14.000] <bbouvier>
+... but i guess this is an issue for the person who implements structural types and set_field, hi lth
+
+[16:32:41.000] <bbouvier>
+jandem, i'm guilty of simply repeating what jonco asked me yesterday
+
+[16:33:01.000] <bbouvier>
+but maybe there's no issue then
+
+[16:33:21.000] <jonco>
+bbouvier: I think the problem is the other way around, wrappers are ok, but you don't want to expose unwrapped objects to different compartments
+
+[16:33:32.000] <jonco>
+again, I don't know if this is even possible 
+
+[16:33:41.000] <jonco>
+I just remember that wasm can share some stuff…
+
+[16:34:09.000] <jandem>
+I'm asking because if you have to check the type of the object or something anyway, then that will automatically fail for wrappers probably
+
+[16:35:40.000] <bbouvier>
+when is wrapping done? what does it?
+
+[16:36:08.000] <jandem>
+when you pass an object to a different compartment (= global right now) 
+
+[16:36:36.000] <jandem>
+compartments can't reference each others objects directly, so we create a wrapper, a special proxy object 
+
+[16:38:51.000] <bbouvier>
+say i import a cross-compartment function in a wasm module, then call this function. Will the wrapping happen on the callee side or should it happen on the caller side?
+
+[16:39:38.000] <jandem>
+importing that function will probably fail because it's not a function but a wrapper for one
+
+[16:40:18.000] <jandem>
+we'd need special support in wasm for calling wrapped functions, I don't think we have that 
+
+[16:41:12.000] <bbouvier>
+okay, so that was one way to have a cross-compartment reference
+
+[16:41:41.000] <jandem>
+but functions can return wrappers.. I don't think you have to do anything special for that though.. It's similar to returning a proxy or other weird object
+
+[16:42:19.000] <bbouvier>
+another way would be to have a wasm module instantiated in a given compartment, and it's passed a cross compartment reference as a parameter to a wasm function. This wasm function calls an import of the other compartment, and passes it the parameter it was given
+
+[16:42:39.000] <bbouvier>
+i guess the parameter will be wrapped by the JS caller when it calls into wasm, in this case, so it's fine?
+
+[16:44:54.000] <jandem>
+yeah when a wrapped function is called we unwrap and make sure the arguments are same compartment
+
+[16:45:35.000] <jandem>
+unless you're (un) wrapping things in your code I don't think wrappers will be an issue
+
+[16:46:36.000] <bbouvier>
+ok
+
+[16:46:49.000] <bbouvier>
+so a wasm Global can be shared by Instances
+
+[16:47:28.000] <jonco>
+^ this is what worries me if those instances are in different compartments
+
+[16:47:32.000] <bbouvier>
+if we have one instance in one compartment, another in another compartment, and the global is shared (via a COW), do we need to wrap the global's content?
+
+[16:47:57.000] <bbouvier>
+jonco, thanks for the new feedback on the patch, btw
+
+[16:48:02.000] <jonco>
+np
+
+[16:48:14.000] <jandem>
+the global is a JS object? Then it will have to be a wrapper in the other compartments
+
+[16:48:35.000] <jandem>
+and code will have to deal with that when accessing it
+
+[16:48:45.000] <jandem>
+I don't know if we want to support this 
+
+[16:48:59.000] <jandem>
+with same compartment realms this will work fine without wrappers 
+
+[16:50:59.000] <bbouvier>
+jandem, so the object referenced by the global needs wrapping?
+
+[16:51:25.000] <bbouvier>
+(there are two objects here: the global, which is a container for something, and that something may be an object too; asking if the latter needs wrapping)(
+
+[16:52:13.000] <jandem>
+the latter could be a wrapper if you try to store an arbitrary object in the global 
+
+[16:53:10.000] <jandem>
+I don't think you want multiple compartments to point at the same global 
+
+[16:57:04.000] <jandem>
+/me back later.. but I still think things should work as long as you don't do explicit wrapper stuff 
+
+[16:57:51.000] <tcampbell>
+bbouvier: is the wasm Global the same as an ecmascript Global?
+
+[16:58:05.000] <tcampbell>
+I guess Realm in ecmascript terms
+
+[16:58:14.000] <bbouvier>
+tcampbell, no, it's rather a global value, think a C global value
+
+[16:59:15.000] <bbouvier>
+if that makes sense
+
+[16:59:18.000] <jonco>
+that name is really confusing
+
+[16:59:29.000] <jonco>
+with the JS concept of global
+
+[17:07:05.000] <bbouvier>
+indeed
+
+[17:07:17.000] <bbouvier>
+is there a testing function to test if an object is from this compartment?
+
+[17:10:06.000] <jonco>
+you can compare JSObject::compartment()
+
+[17:10:52.000] <bbouvier>
+oh, i meant a shell testing function, so in JS
+
+[17:11:07.000] <bbouvier>
+(so i can try it in a test)
+
+[17:11:46.000] <jandem>
+objectGlobal(obj) returns null if it's a CCW 
+
+[17:16:47.000] <bbouvier>
+jonco, jandem, ok, all my attempts to have an object without a wrapper have failed, so maybe i'll just assert the global and the object value are from the same compartment (which is true if the set value is a wrapper, iiuc)
+
+[17:17:58.000] <tcampbell>
+what is the type of this object?
+
+[17:18:48.000] <tcampbell>
+I would have thought it was some JSObject that has a private link to some WasmGlobalThing
+
+[17:19:35.000] <tcampbell>
+which as jandem pointed out above should all act fine if you leave the normal wrapper machinery in place for the JSObject
+
+[17:20:36.000] <bbouvier>
+so there's the WasmGlobalObject, which is the JS API counterpart of a wasm global. It can store any JSObject*.
+
+[17:20:58.000] <tcampbell>
+/me looks up WasmGlobalObject
+
+[17:23:16.000] <tcampbell>
+ohhh... these wasm globals are shared-state global variables
+
+[17:25:23.000] <tcampbell>
+and these wasm cells are completely unrelated to GCThing cells?
+
+[17:28:18.000] <bbouvier>
+indeed, completely unrelated
+
+[17:28:31.000] <bbouvier>
+oh well, naming is hard
+
+[17:31:03.000] <tcampbell>
+so the original concern is that a WebAssembly.Global might be used to smuggle a JSObject across compartments using anyrefs?
+
+[17:38:05.000] <bbouvier>
+yeah
+
+[17:38:22.000] <bbouvier>
+jonco, in the other case, it's untyped malloc'd memory
+
+[17:39:01.000] <jonco>
+hmmm
+
+[17:39:08.000] <jonco>
+so manual barriers in that case?
+
+[17:39:59.000] <bbouvier>
+jonco, yes, hence the usage of HeapObjectPostBarrier, is that correct?
+
+[17:40:08.000] <jonco>
+ah ok
+
+[17:40:57.000] <jonco>
+I think you will need to make both cases the same
+
+[17:41:24.000] <bbouvier>
+jonco, how so?
+
+[17:41:28.000] <jonco>
+so either make both GCCellPtrs or both raw malloced memory
+
+[17:41:43.000] <jonco>
+or separate out the cases
+
+[17:42:28.000] <bbouvier>
+jonco, in the case of the wasm Global object, we allocate a wasm::Global::Cell, which is not a GC cell, so technically it's also malloc'd memory
+
+[17:42:42.000] <jonco>
+right but you also construct a GCCellPtr there
+
+[17:43:00.000] <jonco>
+in the other case, not
+
+[17:43:16.000] <jonco>
+I think that's asking for trouble
+
+[17:43:28.000] <jonco>
+(IIUC)
+
+[17:44:09.000] <bbouvier>
+jonco, oops, maybe i'm doing this unintentionally, unknowingly? is that by using the GCPtrObject ctor that i create a GCCellPtr?
+
+[17:44:13.000] <bbouvier>
+/me tries to find about GCCellPtr
+
+[17:44:42.000] <jonco>
+sorry, my bad, GCPtrObject
+
+[17:45:02.000] <jonco>
+in WasmGlobalObject::create
+
+[17:45:26.000] <bbouvier>
+right, i thought that GCPtrObject was just a plain pointer with extra methods
+
+[17:45:46.000] <bbouvier>
+(i'm afraid i'm indeed breaking encapsulation, in this case :/)
+
+[17:46:12.000] <jonco>
+indeed, it's 'just' a pointer but breaking the encapsulation worries me
+
+[17:47:37.000] <jonco>
+I think it makes sense to use the same scheme in both cases, in other words make it always a GCPtrObject or always a raw JSObject*
+
+[17:52:47.000] <bbouvier>
+iiuc, it can only be done in one way, because we still want implicit barriers for the case of the WasmGlobalObject
+
+[17:53:03.000] <bbouvier>
+so we can pretend that we'll construct a GCPtrObject in the raw memory, knowing it's just a pointer
+
+[17:53:11.000] <bbouvier>
+but that somehow also breaks encapsulation :/
+
+[17:53:47.000] <bbouvier>
+this is tedious, i'll get back to it tomorrow
+
+[17:53:50.000] <bbouvier>
+/me off for today
+
+[17:53:56.000] <bbouvier>
+jonco, jandem, thanks for your help!
+
+[17:54:00.000] <jonco>
+np
+
+
+2018-06-28
+[08:22:44.000] <sewardj>
+lth: do you have a minute to discuss the alias anaysis bug?  I have a proposed fix, but want to run it by you
+
+[08:22:55.000] <lth>
+sewardj: sure
+
+[08:23:40.000] <sewardj>
+lth: the #if 1 section in https://pastebin.mozilla.org/9088651 is my proposal, and at least for the test case you made, it works
+
+[08:23:59.000] <sewardj>
+lth: it's based on considering the 4 direct/indirect possible cases
+
+[08:26:10.000] <sewardj>
+I think that's more conservative than the rules you listed in bug 1467415 comment 3 (but, hence, still safe)
+
+[08:26:16.000] <firebot>
+https://bugzil.la/1467415 — ASSIGNED, lhansen⊙mc — Importable mutable globals break alias analysis
+
+[08:26:36.000] <lth>
+my gut feeling is that this is correct, but give me another minute
+
+[08:26:43.000] <sewardj>
+sure
+
+[08:27:49.000] <lth>
+i don't think that's any more conservative than what i had
+
+[08:28:00.000] <lth>
+since we have a store, they are not both immutable
+
+[08:28:11.000] <lth>
+if they're at the same offset then they should be same type
+
+[08:28:27.000] <sewardj>
+lth: "what I had" .. you mean in the existing code, or in the bug comment?
+
+[08:28:32.000] <lth>
+the bug comment
+
+[08:28:51.000] <sewardj>
+yeah, could be.  
+
+[08:29:38.000] <lth>
+ah
+
+[08:29:42.000] <sewardj>
+If we take "different type" to imply "different offsets"
+
+[08:29:57.000] <lth>
+yes, we have to do that
+
+[08:30:04.000] <lth>
+but this is more conservative in one case
+
+[08:30:17.000] <sewardj>
+yeah, the 4th condition in the comment, I think
+
+[08:30:37.000] <lth>
+if they are both indirect, but one of them is created in this module and exported, then they can't alias
+
+[08:30:48.000] <lth>
+right
+
+[08:31:22.000] <lth>
+so for that we'd want a flag that says whether a global is imported
+
+[08:31:47.000] <sewardj>
+lth: are you bothered about that?  Considering that IIUC the priority here is to ship something correct in 62, and for 63 this will get rehashed anyway
+
+[08:32:07.000] <lth>
+hrm
+
+[08:32:49.000] <lth>
+ok, i'll settle for a comment in that case that says we could have done this and that it will be resolved by the rewrite
+
+[08:32:51.000] <sewardj>
+lth: I would ask also, how can we verify this without writing a bunch more test cases?
+
+[08:33:06.000] <sewardj>
+ok .. I'll do that
+
+[08:33:42.000] <sewardj>
+lth: on other thing.  It bugs me that MWasmLoadGlobalVar::valueHash and congruentTo don't consider isIndirect_,
+
+[08:33:58.000] <sewardj>
+but I am not clear what their exact semantics are supposed to be,
+
+[08:34:12.000] <sewardj>
+so I've failed to assess whether they are correct or not
+
+[08:34:32.000] <lth>
+sewardj: you should ask nbp or jandem maybe
+
+[08:34:45.000] <lth>
+sewardj: also, surely this will not matter for valueHash so long as that is consistent
+
+[08:34:56.000] <lth>
+sewardj: as for congruentTo, that's more interesting
+
+[08:35:13.000] <sewardj>
+lth: ok.  I will make enquiries.  Thanks for the feedback.
+
+[08:35:15.000] <jandem>
+in general it's best to check all fields in congruentTo
+
+[08:35:33.000] <jandem>
+unless it's okay to replace one instruction with the other despite different values for that field
+
+[08:35:38.000] <sewardj>
+jandem: sure (ok) but what does it *mean* ?
+
+[08:35:49.000] <lth>
+ah but we only do congruentTo if they're both loads
+
+[08:36:12.000] <sewardj>
+jandem: does it mean "these two insns are guaranteed always to compute the same value, and have the same side effects?"
+
+[08:36:39.000] <jandem>
+if X.congruentTo(Y) returns true it means you can replace one with the other
+
+[08:36:48.000] <jandem>
+as in reuse its value
+
+[08:36:51.000] <lth>
+sewardj: and in this case congruentTo checks offset to be the same
+
+[08:37:02.000] <lth>
+sewardj: and so in that case isIndirect does not matter
+
+[08:37:08.000] <lth>
+(because implied by offset)
+
+[08:37:16.000] <sewardj>
+lth: yeah ok, because same_offset implies same_indirectness
+
+[08:37:26.000] <jandem>
+comment would be nice :)
+
+[08:37:27.000] <sewardj>
+we are agreeing
+
+[08:37:35.000] <sewardj>
+jandem: yes.  Will add
+
+[08:37:37.000] <jandem>
+or assert, even better
+
+[08:37:37.000] <lth>
+sewardj: it is arguable that we could do *better* by not keying on offset exclusively
+
+[08:37:47.000] <lth>
+sewardj: but probably tricky...
+
+[08:39:26.000] <lth>
+/me is thinking about the case when two globals are the same but have different offsets, but this is a dynamic property
+
+[08:39:33.000] <lth>
+nevermind :)
+
+[08:40:06.000] <sewardj>
+jandem: so, last q then.  What equivalence relationship is valueHash supposed to produce?  Is it a subset of congruentTo?
+
+[08:40:42.000] <sewardj>
+viz,  x.congruentTo == y.congruentTo   implies   x.valueHash == y.valueHash  ?
+
+[08:40:52.000] <jandem>
+sewardj: i *think* valueHash does not affect correctness, it's just "values with the same hash are candidates for congruentTo"
+
+[08:41:22.000] <jandem>
+i think that should hold because it's nice, but I'm not sure we check it or rely on it
+
+[08:41:44.000] <sewardj>
+jandem: oh, so if two values have different valueHashes then we can't meaningfully use congruentTo on them?
+
+[08:41:50.000] <jandem>
+we could
+
+[08:42:07.000] <jandem>
+but we probably don't because we don't want to call congruentTo on every x and y
+
+[08:42:29.000] <jandem>
+so valueHash is what GVN uses to look for likely-congruent instructions
+
+[08:42:41.000] <jandem>
+but I might be wrong
+
+[08:42:56.000] <jandem>
+haven't looked at GVN for years and it has been rewritten since then
+
+[08:43:49.000] <sewardj>
+jandem: actually, valueHash can't be the final decision on equivalence-of-computed-value, because it's a hash
+
+[08:44:13.000] <sewardj>
+jandem: so I think we're safe there -- if the hashes are the same then presumably we check further with congruentTo
+
+[08:44:32.000] <jandem>
+yeah exactly
+
+[08:44:53.000] <jandem>
+the hashes are just to make it easy to loo for potentially-similar instructions
+
+[08:44:56.000] <jandem>
+*look
+
+[08:51:11.000] <jandem>
+lldb has some nice features actually
+
+[09:01:02.000] <sewardj>
+lth: I'll look at the r?s immediately after lunch; I assume you want to land them this week if possible?
+
+[09:01:20.000] <lth>
+sewardj: if possible but clearly it's not critical :)
+
+[09:02:10.000] <lth>
+/me wonders if he can get away with statically allocating a 127MB array
+
+[09:02:29.000] <sewardj>
+lth: you can explain that to the memshrink folks :-)
+
+[09:02:49.000] <lth>
+it'll be on a platform they never look at :)
+
+[09:02:57.000] <sewardj>
+lth: will do (re reviews).
+
+[09:03:04.000] <sewardj>
+Ah, Firefox for Itanium-Linux
+
+[09:03:44.000] <lth>
+hah
+
+[09:03:51.000] <lth>
+The Register always called it the "Itanic"
+
+[09:04:15.000] <sewardj>
+hence "Aise the Itanic!" etc
+
+[09:04:40.000] <lth>
+ouch
+
+[09:06:05.000] <sewardj>
+/me out for a bit
+
+[09:37:00.000] <lth>
+/me out for a bit
+
+[11:07:50.000] <sewardj>
+bbouvier: ping
+
+[11:08:21.000] <bbouvier>
+sewardj, about to go to lunch
+
+[11:08:28.000] <sewardj>
+bbouvier: np, later
+
+[12:10:03.000] <bbouvier>
+sewardj, im back, if you still need help
+
+[12:12:22.000] <sewardj>
+bbouvier: I might be wasting your time asking you this, but anyway.  Regarding our conversation with Luke yesterday.
+
+[12:12:38.000] <bbouvier>
+no worries, really i'm happy answering questions
+
+[12:13:04.000] <sewardj>
+bbouvier: currently, I have Instance holding the bytecode, and Instance::memInit() (the actual implementation ..)
+
+[12:13:46.000] <sewardj>
+bbouvier: then copies the relevant bytes from the bytecode, into the memory.  So far, so good.
+
+[12:14:27.000] <sewardj>
+bbouvier: as part of this, Instance::memInit will do a range check, to ensure that we're not reading outside the bytecode; if we do, it throws a JS exn
+
+[12:15:02.000] <sewardj>
+bbouvier: now .. if I change it as we discussed, so that the relevant bytes are copied out of the bytecode at instantiation time,
+
+[12:15:24.000] <sewardj>
+bbouvier: then I will have to do that range check at instantiation time instead.
+
+[12:16:16.000] <sewardj>
+And so (1) we will throw an exn for initialisers with invalid ranges, even if the program never uses them in memory.init
+
+[12:16:29.000] <sewardj>
+and (2) they will be thrown at instantiation time, not run time
+
+[12:17:17.000] <sewardj>
+bbouvier: so I am just wondering if I even understand this right.   Maybe it should be that all of the data segments are checked at instantiation time anyway.
+
+[12:17:27.000] <sewardj>
+s/should be/is
+
+[12:18:13.000] <bbouvier>
+hmm, i think the expected behavior is to throw at run time in all the cases, but let me check
+
+[12:20:03.000] <sewardj>
+/me reads the proposal
+
+[12:20:25.000] <bbouvier>
+sewardj, the spec is unclear about what to do with segments that are statically known to be out of bounds, so i'd go with throwing at runtime all the time
+
+[12:20:46.000] <bbouvier>
+(similar situation happened in the past for something else, and the right fix was to throw at runtime only; not that we can necessarily draw a parallel, though)
+
+[12:20:55.000] <sewardj>
+bbouvier: but I can't (easily) do that if I pre-copy the relevant data slices at instantiation time
+
+[12:21:26.000] <bbouvier>
+sewardj, good point, maybe use a special value or a boolean to indicate that it should always throw?
+
+[12:21:30.000] <sewardj>
+bbouvier: what I can do is: if at instantiation time, the slice is out of range, just record that fact, instead of the data
+
+[12:21:38.000] <bbouvier>
+iiuc the mem.init will call out to C++ where we can add such checks?
+
+[12:21:39.000] <sewardj>
+yeah, we have the same idea
+
+[12:22:11.000] <sewardj>
+bbouvier: sure, yes, it is handled by a C++ helper fn
+
+[12:23:57.000] <sewardj>
+bbouvier: maybe I should ask for a spec clarification.  This is extra complexity in the implementation to handle a case which is nonsensical anyway -- an initialiser which we can see is invalid at validation/instantiation time
+
+[12:24:30.000] <sewardj>
+bbouvier: or is there some benefit to allowing invalid passive initialisers which are never used?
+
+[12:25:14.000] <bbouvier>
+sewardj, i can't see any immediate benefit in doing so 
+
+[12:26:41.000] <sewardj>
+hmm
+
+[12:26:49.000] <sewardj>
+maybe I'm confusing myself
+
+[12:27:26.000] <sewardj>
+bbouvier: in the text form, a data segment is (eg)  (data passive "hello") or (data (dst_expr) "hello")
+
+[12:27:52.000] <sewardj>
+the actual data bytes are presented literally there.  They are not expressed as an offset from some other place.
+
+[12:27:57.000] <sewardj>
+That's just our implementation.
+
+[12:28:20.000] <bbouvier>
+sewardj, and you're correct, sorry for not catching this
+
+[12:28:28.000] <bbouvier>
+without post-lunch coffee, i can only act as a rubber duck
+
+[12:28:36.000] <sewardj>
+bbouvier: see!  I was wasting your time :-)
+
+[12:28:41.000] <sewardj>
+/me gets coffee (too)
+
+[12:31:07.000] <bbouvier>
+sewardj, so looking at DecodeDataSection in WasmValidate.cpp, i can see that the data section is : [num of segments] [segment 1: memory index, length, data] ... [segment N: repeat]
+
+[12:31:37.000] <bbouvier>
+so yeah, the bytes are in there
+
+[12:32:11.000] <sewardj>
+bbouvier: ah yes.  They are in-line:  seg.bytecodeOffset = d.currentOffset();
+
+[14:31:30.000] <bbouvier>
+jonco, ping, if i were making the ptr in the Cell a plain JSObject* and showed manual usage of post write barriers, would you prefer this?
+
+[14:31:59.000] <jonco>
+bbouvier: yes
+
+[14:32:15.000] <jonco>
+I think that's the best solution if you can't always use GCPtrObject
+
+[14:33:54.000] <bbouvier>
+jonco, yeah, i only realized today that the jit code would consider this to be a raw pointer anyways
+
+[14:34:09.000] <bbouvier>
+so no way to use the GCPtrObject C++ methods from inline jit code without destroying perf
+
+[14:34:35.000] <jonco>
+right
+
+[14:34:42.000] <jonco>
+I guess we let the JITs do whatever though
+
+[14:46:31.000] <bbouvier>
+jonco, alright, posted the last version! let me know if you have any other questions
+
+[14:47:20.000] <jonco>
+bbouvier: cheers, I'll have a look
+
+[17:08:55.000] <sewardj>
+bbouvier: still around?
+
+[17:09:14.000] <bbouvier>
+sewardj, meeting
+
+[17:09:23.000] <sewardj>
+bbouvier: k, np
+
+
+2018-06-29
+[09:17:59.000] <sewardj>
+lth: quick q.  I will land the alias-analysis fix shortly.  Do you have an opinion on how long I should leave it to bake on m-c before requesting uplift to beta?
+
+[09:18:24.000] <lth>
+sewardj: monday should be fine
+
+[09:18:44.000] <lth>
+sewardj: there is no code except in our test suite that uses the new wasm globals anyway
+
+[09:19:44.000] <sewardj>
+lth: ok good
+
+[12:02:01.000] <bbouvier>
+jonco, hi?
+
+[12:21:38.000] <jonco>
+bbouvier: hi
+
+[12:22:30.000] <bbouvier>
+jonco, wanted to ask about heap hazards. I saw some in a try build, but when i click the heap hazard file, they're all unrelated to my code
+
+[12:23:52.000] <jonco>
+huh
+
+[12:23:59.000] <jonco>
+can you point me at the build?
+
+[12:25:17.000] <bbouvier>
+https://treeherder.mozilla.org/#/jobs?repo=try&fromchange=c33229d6f2b9ea5bcf0b279a4bc9579314626c8b&selectedJob=185549826
+
+[12:26:15.000] <bbouvier>
+i'm not saying these heap hazards are unjustified (i actually think they are, because of one change luke suggested), it is just that the  heapWriteHazards.txt.gz contains unrelated things
+
+[12:26:33.000] <bbouvier>
+https://treeherder.mozilla.org/#/jobs?repo=try&revision=c33229d6f2b9ea5bcf0b279a4bc9579314626c8b&selectedJob=185549826 is a better link
+
+[12:26:36.000] <jonco>
+bbouvier: this must be a new thing that sfink has added
+
+[12:26:53.000] <jonco>
+bbouvier: the build is red for the rooting hazard
+
+[12:27:04.000] <jonco>
+bbouvier: heap hazards are probably ignored for now
+
+[12:27:29.000] <bbouvier>
+jonco, ohh okay, thank you!
+
+[12:28:27.000] <jonco>
+oh, it's the stylo analysis I think?
+
+[12:28:29.000] <jonco>
+cool, np
+

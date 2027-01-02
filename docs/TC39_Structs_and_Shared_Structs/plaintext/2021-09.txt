@@ -1,0 +1,267 @@
+2021-09-04
+[15:39:06.545] <ljharb>
+this room's logo is a blue T for me instead of the orange TC39 circle
+
+[20:17:23.950] <ljharb>
+oh hm, now the entire tc39 space lost its orange tc39 logo :-/ is that just me, or are others seeing that?
+
+
+2021-09-05
+[01:14:39.133] <jschoi>
+This room never had an orange TC39 logo for me; the other rooms are still the same.
+
+
+2021-09-06
+[04:46:33.726] <ljharb>
+ah ok, on reload everything else got its logo back
+
+
+2021-09-07
+[15:26:19.771] <shu>
+this room also never had an orange TC39 logo for me
+
+[15:26:25.950] <shu>
+dunno how this stuff works
+
+[15:31:51.227] <asumu>
+At 9AM PDT I'll be talking a bit about the connection between Wasm GC & this proposal (among other things) at the Wasm GC subgroup: https://github.com/WebAssembly/gc/issues/237
+
+[17:00:53.646] <shu>
+sorry i missed this, i don't have the GC subgroup meetings on my calendar, though always happy to attend fewer meetings
+
+[17:00:56.100] <shu>
+how did it go, asumu?
+
+[17:09:59.819] <asumu>
+I think it went well! There was a lot of agreement overall. One of the bigger points of discussion was what can be done about type-checking in the JS->Wasm direction. There was some discussion on how that might be possible by extending Wasm's API, perhaps even without adding more types to the JS structs proposal (which of course we had agreed wasn't part of the initial proposal).
+
+[17:10:05.071] <asumu>
+Slides here: https://docs.google.com/presentation/d/1XwCwOQvTTuV5mU74d2wLnEqsdpi20ReCxtFRZLcW0EA/edit?usp=sharing
+
+[19:36:57.783] <shu>
+cool, thanks for the slides
+
+[19:37:22.004] <shu>
+makes me think i should attend the GC subgroup meetings, if only mostly as an observer
+
+[19:38:41.677] <rbuckton>
+One thing that Shu and I were discussing was the possibility of using decorators to handle marshaling behavior for things like FFIs. I'm still interested in RTT support and how to align that with TypeScript
+
+[19:47:18.927] <rbuckton>
+In the proposal draft I was working on, I used `: type` (similar to TypeScript) for a restricted subset of types, with the possibility of using something like TS generics for specific subtyping (i.e., `kind: i32<Kind>`, where the `<Kind>` would be erased by TS on emit). Another approach was a prefix `(type)` similar to what I was thinking for operator overloading:
+```
+struct Point {
+  (i32) x;
+  (i32) y;
+  static (Point + i32) (a, b) { return new Point(a.x + b, a.y + b); }
+  ...
+}
+```
+But this could also theoretically be handled by decorators under the current proposal:
+```
+struct class Point {
+  @WebAssembly.Type("i32") x;
+  @WebAssembly.Type("i32") y;
+}
+// or
+const { i32 } = WebAssembly.Types;
+struct class Point {
+  @i32 x;
+  @i32 y;
+}
+```
+
+[20:57:29.126] <shu>
+using decorators makes sense if types (really, "size + representation" instead of "type" writ large) were always applied via API like a WebAssembly API
+
+[20:58:10.965] <shu>
+but i think a desire exists to declare size+representation for JS structs for use within JS as well, and how would that work?
+
+[20:58:53.915] <shu>
+and to be clear, i think a world where the size+repr are only the purview of WebAssembly is actually fine
+
+[20:59:16.947] <shu>
+but that might ruffle some feathers for platforms that don't want to include wasm but do want sized fields
+
+[23:00:18.863] <rbuckton>
+The `@type` decorator approach wouldn't be the first time we've seen a similar proposal. I think littledan considered something for user-defined numeric literal suffixes as well (i.e., `123@px`).
+
+Also, it wouldn't necessarily need to be tied to `WebAssembly` if we went with that approach. There are a few use cases it doesn't solve though (like fixed size arrays, etc.) that I was considering here: https://github.com/rbuckton/proposal-struct#field-types
+
+[23:17:51.545] <rbuckton>
+Specific cases being something like:
+1. `i32[8]` for a fixed-size array of 8 32-bit signed integers (derived from standard C/C++ array field declarators and C# array field declarators)
+2. `i32[length]` for a dependent-sized array whose size is derived from another field on the object (roughly based on https://docs.microsoft.com/en-us/windows/win32/midl/midl-arrays, though possibly not feasible if `length` is mutable).
+3. `i32[]` for a flexible-sized array (based on C99 flexible array members https://en.wikipedia.org/wiki/Flexible_array_member)
+
+[23:20:07.036] <shu>
+you think those can be done with decorators instead of building them in?
+
+[23:20:10.182] <rbuckton>
+(2) may be unlikely. In most cases where I've seen a similar construct it has been purely informative and primarily intended for describing marshaling.
+
+[23:20:10.658] <shu>
+or should be done with decorators?
+
+[23:20:39.380] <rbuckton>
+I think either are feasible, though building in syntax might be preferred.
+
+[23:20:43.059] <shu>
+(3) is enshrining a common pattern in the kind of programming i do, i'd be happy with that
+
+[23:28:29.235] <rbuckton>
+Decorators do provide some flexibility, and we could leverage _MetaProperty_, i.e.:
+```
+struct class Foo {
+  @struct.type(struct.i32)
+  x;
+  @struct.type(struct.i32, { size: 8 })
+  y;
+  @struct.type(struct.i32, { size: "flexible" })
+  z;
+}
+```
+
+You would run into the same issue decorators has with circular references though:
+
+```
+struct class A {
+  @struct.type(struct.i32)
+  size;
+  @struct.type(B, { size: "flexible" })
+  bArray;
+}
+struct class B {
+  @struct.type(struct.i32)
+  size;
+  @struct.type(A, { size: "flexible" })
+  aArray;
+}
+```
+
+That was one of the other motivators for `ref`:
+
+```
+struct class A {
+  @struct.type(struct.i32)
+  size;
+  @struct.type(ref B, { size: "flexible" }) // reference `B`
+  bArray;
+}
+struct class B {
+  @struct.type(struct.i32)
+  size;
+  @struct.type(A, { size: "flexible" })
+  aArray;
+}
+```
+
+[23:29:50.460] <rbuckton>
+Downsides of _MetaProperty_ are the repetition and the fact you can't destructure.
+
+[23:29:54.613] <shu>
+sorry, would like to engage more fully here but am busy today. are you mainly interested in discussing the syntax space for a unified future-proof mechanism for both types and arrays?
+
+[23:30:11.534] <shu>
+(more top of mind for me is whether we should pull arrays into scope)
+
+[23:30:33.885] <rbuckton>
+I'm interested in that among other things, yes.
+
+[23:31:41.218] <rbuckton>
+Arrays are definitely useful, otherwise your only option for shared lists will be linked lists
+
+[23:34:19.305] <rbuckton>
+Of course, `struct` isn't a reserved word, so it wouldn't be a _MetaProperty_ anyways...
+
+[23:37:23.977] <rbuckton>
+*If* types are defined via decorators we'd need some place to put them. That same place would be as good as any other for defining possible marshalling behavior for other things as well (like pseudo-blittable representations, struct layout and packing behavior, marshalling strings and arrays, FFI interop mechanisms, etc.)
+
+[23:39:10.859] <rbuckton>
+Maybe a global `Interop` object (since anything non-Proxy related can't go on `Reflect`). Then you could write:
+```
+const { type, i32 } = Interop;
+struct class Foo {
+  @type(i32) x;
+  @type(i32) y;
+}
+```
+But there's plenty to bikeshed there.
+
+
+2021-09-09
+[19:13:57.584] <rbuckton>
+quick FYI, I'll be AFK until Wednesday. Flying back east to take my daughter to college and visit family. I'll try to catch up on everything in here when I get back.
+
+[19:33:37.615] <shu>
+have fun!
+
+
+2021-09-14
+[22:58:35.541] <asumu>
+shu: BTW, we were thinking of starting to draft some spec text for this proposal and help draft some more documentation with examples of the semantics (corner cases, etc), if that sounds like some useful next steps we can help out with. WDYT?
+
+[23:00:31.201] <shu>
+sure, be happy to review
+
+[23:01:01.970] <shu>
+though tbh i don't think spec text is the most helpful next step
+
+[23:01:19.520] <shu>
+for non-shared structs this is probably fairly straightforward and a worthwhile exercise
+
+[23:01:23.658] <shu>
+err
+
+[23:01:44.160] <shu>
+for shared structs more exploration is needed i think before writing specese
+
+[23:05:16.128] <asumu>
+That sounds fair, we can focus on just the non-shared part for now. Do you have any thoughts on other useful next steps?
+
+[23:23:11.292] <shu>
+i was planning to take the time to think through different ways to make the proposal marginally safer than full-blown unordered races while still supporting the WasmGC eventual goal of supporting Java
+
+[23:23:19.520] <shu>
+would certainly welcome thoughts there
+
+
+2021-09-23
+[21:36:32.897] <shu>
+i've been chatting some more with internal partners here, and i think we _do_ need to make arrays (i.e. the ability to express a list of things instead of individual fields) in scope
+
+[21:36:58.771] <shu>
+without arrays, this may be too hard to use
+
+[21:37:22.511] <shu>
+probably needs to be fixed length instead of arbitrarily resizable
+
+[21:37:23.797] <shu>
+thoughts?
+
+[22:07:21.390] <rbuckton>
+Something like a TypedArray for a struct type instead of a number type, or do you mean something else? 
+
+[22:14:42.488] <shu>
+not sure how that would look exactly, i just meant some way to share arrays as part of structs
+
+[22:14:51.442] <shu>
+either arrays of other structs or arrays of primitives
+
+[22:15:07.600] <shu>
+oh, sorry, i meant for the shared structs part
+
+[22:20:16.470] <rbuckton>
+I agree that arrays are essential for shared structs. Without them you are left with building linked lists for anything collection like
+
+[22:27:46.025] <shu>
+yeah
+
+
+2021-09-29
+[15:34:23.722] <shu>
+we should probably have a monthly working session/brainstorming call among the champion group
+
+[15:34:37.280] <shu>
+ah but i see rbuckton is ooo until oct, i'll re-raise it when he's back
+

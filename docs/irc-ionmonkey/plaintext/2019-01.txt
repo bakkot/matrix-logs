@@ -1,0 +1,3235 @@
+2019-01-02
+[10:44:27.000] <sewardj>
+lth: bbouvier: welcome to 2019!
+
+[10:44:45.000] <lth>
+sewardj: and the same to you!
+
+[10:44:55.000] <sewardj>
+lth: I am trying to upgrade my wasm tree to use your 'ion-instructions-v2.bundle'
+
+[10:45:10.000] <sewardj>
+lth: but I don't know how to "remove" the old bundle from the tre
+
+[10:45:13.000] <sewardj>
+e
+
+[10:45:19.000] <sewardj>
+Is there a standard way?
+
+[10:45:32.000] <lth>
+sewardj: do you have the strip extension in your .hgrc?
+
+[10:45:53.000] <lth>
+(specifically ~/.hgrc)
+
+[10:46:00.000] <bbouvier>
+ohey!
+
+[10:46:05.000] <sewardj>
+lth: no, is not listed
+
+[10:46:15.000] <lth>
+sewardj: so add "strip =" below [extensions]
+
+[10:46:41.000] <sewardj>
+lth: ok, done
+
+[10:47:04.000] <lth>
+sewardj: you should now be able to find the base revision for the old bundle (running "hg wip" if mach set that up for you)
+
+[10:47:19.000] <lth>
+ie the rev of the first patch on that tangent off the main tree
+
+[10:47:32.000] <lth>
+and then you can "hg strip <that revision name>" to remove the entire branch
+
+[10:51:57.000] <sewardj>
+lth: cool.  I think that worked ..
+
+[10:52:05.000] <lth>
+oh good
+
+[10:52:57.000] <sewardj>
+lth: more generally .. i did some hacking around the Wasm->Ion and MIR->Lir lowering bits that seem related to stackmaps
+
+[10:53:06.000] <sewardj>
+and I think I have at least some idea how that should work.
+
+[10:53:17.000] <lth>
+sewardj: i see i also have extensions "histedit" and "rebase" which might be very handy when working like this
+
+[10:53:20.000] <lth>
+sewardj: good!
+
+[10:53:29.000] <sewardj>
+But despite my best efforts I can't get any non-empty stackmaps out of it
+
+[10:54:01.000] <sewardj>
+One area of uncertainty is that I am not sure if I rehacked your stuff correctly to mark the relevant refs with MIRType::Ref
+
+[10:54:09.000] <sewardj>
+So that's my Next Thing To Do
+
+[11:40:52.000] <lth>
+/me is out for a couple hours
+
+[11:45:59.000] <sewardj>
+nbp: around?
+
+[13:13:48.000] <nbp>
+sewardj: yes
+
+[13:16:19.000] <sewardj>
+nbp: here https://searchfox.org/mozilla-central/source/js/src/jit/BacktrackingAllocator.cpp#2370
+
+[13:16:41.000] <sewardj>
+nbp: (this is BacktrackingAllocator::populateSafepoints())
+
+[13:16:57.000] <sewardj>
+nbp: Q: why is the case "ins->isCall()" excluded?
+
+[13:17:40.000] <sewardj>
+nbp: and more generally .. 
+
+[13:18:14.000] <sewardj>
+nbp: I need to get a Safepoint on the return point of the call (the insn immediately after the x86_64 call insn)
+
+[13:19:00.000] <sewardj>
+nbp: but .. it seems like there is no LIR insn to attach the safepoint to
+
+[13:19:25.000] <nbp>
+sewardj: I am looking at the commit history to get a better understanding …
+
+[13:19:35.000] <sewardj>
+nbp: thx
+
+[13:23:14.000] <nbp>
+sewardj: Ok, a guess would be that we expect the register allocator to have spilled everything around the call instruction, and therefore any register which are live are either trashed or handled by the callee.
+
+[13:24:00.000] <sewardj>
+nbp: er
+
+[13:24:18.000] <sewardj>
+nbp: ok.  But at the return instruction, 
+
+[13:24:22.000] <sewardj>
+sorry
+
+[13:24:42.000] <nbp>
+?
+
+[13:24:51.000] <sewardj>
+nbp: I mean: at the return point of the call, even if there are no refs in registers, I still need to know about roots on the stack
+
+[13:25:25.000] <sewardj>
+nbp: so how can I ask for that?
+
+[13:25:42.000] <nbp>
+sewardj: Safepoints are at the time of the calls, when we pushed everything on the stack.
+
+[13:26:13.000] <sewardj>
+nbp: when you say "time of the call"
+
+[13:26:13.000] <nbp>
+sewardj: we do keep track of registers, as we have to push them on the stack in case of out-of-line code paths.
+
+[13:26:39.000] <sewardj>
+nbp: do you mean "while the call instruction has not yet returned" (so that we are executing in some other frame) ?
+
+[13:26:50.000] <nbp>
+sewardj: "yes"
+
+[13:27:14.000] <sewardj>
+nbp: "ok" :-), but I am still confused
+
+[13:27:22.000] <sewardj>
+nbp: can I show you a tiny example?
+
+[13:27:30.000] <nbp>
+sewardj: sure.
+
+[13:27:39.000] <sewardj>
+nbp: making postbin (one moment)
+
+[13:27:42.000] <sewardj>
+pastebin
+
+[13:28:33.000] <nbp>
+sewardj: they are meant for iterating the content of the stack when we call the GC. Therefore all the frames are on the stack, and we have no GC values in any Virtual registers (at any time)
+
+[13:28:47.000] <nbp>
+s/virtual/non-volatile/
+
+[13:31:32.000] <sewardj>
+nbp: https://colle.delire.party/?b9ec9795064fa5fe#Hrb6+WLnmuNTF/fC8+WfogCP0D5zfbD0qu242wCztfg=
+
+[13:31:43.000] <sewardj>
+nbp: this is the simplest example I can think of
+
+[13:32:17.000] <nbp>
+sewardj: My fluency at WASM-reading is close to guess-approximation.
+
+[13:32:31.000] <sewardj>
+nbp: well, read the MIR :)
+
+[13:32:41.000] <nbp>
+ok.
+
+[13:32:48.000] <sewardj>
+nbp: all it does is call onwards with args (c, t, f)
+
+[13:33:40.000] <sewardj>
+nbp: what I need is a stackmap (safepoint) for the insn marked "HERE" near the end
+
+[13:33:41.000] <nbp>
+sewardj: ok, and the pointer is the function pointer I presume.
+
+[13:34:03.000] <sewardj>
+nbp: no .. I think that is some kind of environment pointer, probably the Wasm Instance
+
+[13:35:24.000] <nbp>
+sewardj: Yes, the safepoint should represent the state where you have the "HERE" mark.
+
+[13:35:48.000] <nbp>
+sewardj: Except that the registers stored in the safepoints are not live registers, but spilled registers.
+
+[13:36:01.000] <nbp>
+sewardj: for out-of-line calls.
+
+[13:36:03.000] <sewardj>
+/me considers
+
+[13:37:06.000] <nbp>
+sewardj: when we have a call instruction, we expect to have live registers for temporary and arguments and everything else should be spilled by the register allocator.
+
+[13:38:54.000] <nbp>
+sewardj: Excuse me, the "HERE" should be right after the "[Codegen] call       .Lfrom102"
+
+[13:39:31.000] <sewardj>
+nbp: mhm ok.  Semantically these safe points are in between instructions, not "at" an insn
+
+[13:39:34.000] <nbp>
+sewardj: (which is the same in terms of generated assembly here, but belongs to the "instruction WasmCall")
+
+[13:39:43.000] <sewardj>
+so yes, after the call but before the add
+
+[13:40:04.000] <sewardj>
+nbp: so I think we are agreeing
+
+[13:40:31.000] <nbp>
+sewardj: they are at the end of a masm.call* made from the codegen.
+
+[13:40:32.000] <sewardj>
+nbp: so (to pop a level) I think I could be convinced that there are no live regs or stack slots immediately after the call instruction
+
+[13:40:49.000] <nbp>
+sewardj: exactly where you have the markSafepointAt.
+
+[13:42:13.000] <nbp>
+sewardj: no live regs, I agree. However, I would expect stack slots to be part of a safepoint, if a GC value is used after the call.
+
+[13:42:42.000] <nbp>
+sewardj: in this tiny example all Ref values die at the call site.
+
+[13:42:54.000] <sewardj>
+yes, exactly
+
+[13:43:09.000] <sewardj>
+nbp: maybe I need a better example, that keeps the ref alive after the call
+
+[13:43:59.000] <sewardj>
+nbp: or more accurately, uses some refs from before the call, after the call
+
+[13:44:06.000] <nbp>
+yes
+
+[13:45:15.000] <sewardj>
+nbp: so .. imagine if I re-did this on x86-32
+
+[13:45:25.000] <sewardj>
+then .. hmm
+
+[13:45:33.000] <sewardj>
+maybe there would still be nothing shown live there
+
+[13:45:49.000] <sewardj>
+nbp: ok.  ignore.
+
+[13:45:58.000] <sewardj>
+nbp: thanks.  I will try to make a better example
+
+[13:45:59.000] <nbp>
+ok :)
+
+[13:50:27.000] <sewardj>
+/me struggles to think of an artificial use of a ref, that Ion won't simply optimise out
+
+[13:50:41.000] <nbp>
+sewardj: a second call?
+
+[13:51:17.000] <sewardj>
+nbp: wasm rules means I have to explicitly throw away the result of the first call
+
+[13:51:19.000] <sewardj>
+/me tries anyway
+
+[13:51:48.000] <nbp>
+sewardj: or give it to the second call?
+
+[13:52:40.000] <sewardj>
+nbp: ah, no it is OK.  The first call remains even though its result is unused
+
+[13:52:59.000] <sewardj>
+I guess Ion would have to prove that the first call had no side effects before deleting the call
+
+[13:53:34.000] <nbp>
+sewardj: which we never do, unless these are math operations with no GC.
+
+[13:53:43.000] <nbp>
+sewardj: or specific JS builtins.
+
+[13:54:48.000] <sewardj>
+nbp: this is good, because I was thinking of adding a call to a function that searches for a counterexample to Fermat's last theorem, and if it finds one, modifies memory :-)
+
+[13:55:45.000] <nbp>
+sewardj: That's also the reason why we do not remove almost infinte loops.
+
+[13:56:33.000] <nbp>
+for (let i = 0; i < Math.pow(2, 51), i++) ;  is not removed, as opposed to what Chakra is doing IIRC.
+
+[13:57:49.000] <sewardj>
+ha!  So now I have two non-empty safepoints \o/
+
+[13:59:45.000] <sewardj>
+nbp: https://colle.delire.party/?29bc0d55e89e4b48#JjHmCH7fYPuMUNvjBtkQ2e86QvZ6ciieN76lACnKzgk=
+
+[14:00:34.000] <sewardj>
+nbp: thanks for your help
+
+[14:00:41.000] <nbp>
+sewardj: No problem ;)
+
+[14:00:46.000] <sewardj>
+/me celebrates by going to supermarket to get stuff for dinner
+
+[16:03:46.000] <sewardj>
+nbp: (curiosity only) why does Ion generate a stack-pointer alignment check before each call?
+
+[16:18:04.000] <nbp>
+sewardj: Ion should be able to avoid it, and this is why we have the setupAlign* calls. However for a reason that I ignore we stopped using it :/
+
+[16:19:07.000] <sewardj>
+nbp: ok.
+
+[16:19:21.000] <sewardj>
+nbp: a somewhat more relevant question ...
+
+[16:19:52.000] <sewardj>
+nbp: is there a way to ask Ion's code generator, at some given point, how many words have been pushed on the stack since function entry?
+
+[16:20:11.000] <sewardj>
+nbp: (== what's the current RSP - RSP at entry ?)
+
+[16:20:12.000] <nbp>
+sewardj: masm.framePushed()
+
+[16:20:28.000] <sewardj>
+nbp: mhm ok, that works reliably?  ok
+
+[16:21:01.000] <nbp>
+sewardj: it should unless you have dynamic stack space allocation or masm.push instead of masm.Push calls.
+
+[16:21:55.000] <sewardj>
+Well, it's reliable enough in Baldr, I guess
+
+[16:22:01.000] <nbp>
+sewardj: This is what we use for the frame descriptor encoding, which is used to walk Ion stack frames.
+
+[16:28:21.000] <sewardj>
+lth: Baldr q: the "wasm::Frame" that is pushed at the start of each Baldr-compiled function .. is that Baldr only?  Or does it exist for wasm-via-Ion generated code too?
+
+[16:30:11.000] <sewardj>
+It kinda looks like the Frame applies for wasm-via-Ion too
+
+[16:56:02.000] <bbouvier>
+sewardj, yes (fwiw Baldr *is* wasm-via-Ion, wasm-via-baseline is called rabaldr or just baseline)
+
+[16:56:20.000] <bbouvier>
+(baldrdash is the cranelift integration, and it's a sum of puns; should be renamed cranemonkey at some point)
+
+[16:57:04.000] <Waldo>
+sounds like you're just heron to rename it
+
+[16:57:22.000] <sewardj>
+bbouvier: ah, ok (sorry, naming amnesia)
+
+[16:57:40.000] <sewardj>
+bbouvier: so that is "yes Frame applies for wasm-via-Ion too", correct?
+
+[16:57:51.000] <sewardj>
+bbouvier: from the generated code, that looks plausible
+
+[16:58:00.000] <bbouvier>
+sewardj, yes we build a frame for each "backend" (so ion, baseline, cranelift)
+
+[16:58:07.000] <bbouvier>
+a wasm::Frame precisely
+
+[16:58:11.000] <sewardj>
+bbouvier: but the strange thing is WasmIonCompile.cpp doesn't mention the type wasm::Frame at all
+
+[16:58:24.000] <bbouvier>
+sewardj, this is generated by the WasmStubs or WasmFrameIter files
+
+[16:59:21.000] <bbouvier>
+/me has to run now
+
+[16:59:21.000] <bbouvier>
+bye!
+
+[16:59:25.000] <sewardj>
+bbouvier: thx!
+
+
+2019-01-03
+[08:30:44.000] <jandem>
+https://phabricator.services.mozilla.com/D15560 is blocking me from landing some big changes, but I just noticed luke will be on pto for a few more days
+
+[08:31:02.000] <jandem>
+lth: do you think you could review it? it's a pretty straight-forward change
+
+[08:31:22.000] <lth>
+jandem: looking
+
+[08:31:40.000] <jandem>
+I'm just calling the OnLargeAllocationFailure() callback somewhere, similar to what we do in WasmCode.cpp
+
+[08:31:48.000] <jandem>
+the rest is pre-existing cleanup to deal with rooting hazards from that
+
+[08:32:42.000] <jandem>
+(we create the JitRuntime very early on in startup these days)
+
+[08:32:44.000] <lth>
+jandem: ok, i'll take it
+
+[08:32:50.000] <jandem>
+lth: thanks!
+
+[08:44:10.000] <sewardj>
+lth: ah, I didn't realise 1516738 was for beta.  I'll review them both this morning.
+
+[08:44:18.000] <lth>
+sewardj++
+
+[09:26:05.000] <sewardj>
+lth: for 1516720 .. just reading your commit comment
+
+[09:26:38.000] <sewardj>
+lth: the word-sized operations used for operating on sub-word data .. these are guaranteed not to cross any page boundaries?
+
+[10:29:06.000] <nbp>
+sstangl: For your info I am not able to run the js/tests either because of a missing python dependency. I tihnk people have done some work to integrate our js/tests harness with the rest of Gecko for reason that I am not aware of.
+
+[15:54:01.000] <nbp>
+jandem: I am trying to get a sense of processBrokenLoop, but I have to admit that the "if (!current)" logic still baffle me.
+
+[15:54:26.000] <nbp>
+jandem: Is there any garantee that this invariant is working correctly anywhere?
+
+[15:54:45.000] <jandem>
+nbp: you know it's the for (;;) { throw x; } case right?
+
+[15:54:54.000] <jandem>
+which invariant?
+
+[15:55:05.000] <nbp>
+jandem: I looked at processIfEnd, and I was also expecting the block to be ended somehow :/
+
+[15:55:32.000] <nbp>
+jandem: the fact that current is nullptr if all previous code path are escaping.
+
+[15:56:06.000] <nbp>
+jandem: I am wondering about for(;;) { if (…) break; else return; }  for example.
+
+[15:56:24.000] <nbp>
+jandem: does that clear the current CFGBlock pointer?
+
+[15:57:39.000] <jandem>
+nbp: I think that will hit this: https://searchfox.org/mozilla-central/source/js/src/jit/IonControlFlow.cpp#665-673
+
+[15:58:51.000] <nbp>
+jandem: I see, so the state.branch.* should be updated to a nullptr once the block ends.
+
+[15:59:38.000] <nbp>
+jandem: I see: https://searchfox.org/mozilla-central/source/js/src/jit/IonControlFlow.cpp#660
+
+[15:59:52.000] <jandem>
+nbp: yeah
+
+[16:00:39.000] <nbp>
+ok, this make more sense and explains how procesBrokenLoop is called when all paths are escaping.
+
+[16:01:19.000] <sewardj>
+nbp: got time for a q about safepoints in Ion?
+
+[16:01:29.000] <nbp>
+sewardj: sure.
+
+[16:01:55.000] <sewardj>
+nbp: imagine two ion-compiled functions, F and G, F calls G
+
+[16:02:10.000] <sewardj>
+nbp: and passes it some ref-typed args
+
+[16:02:18.000] <sewardj>
+nbp: and this is x86, so the args are passed on the stack
+
+[16:02:25.000] <sewardj>
+x86_32 I mean
+
+[16:02:34.000] <nbp>
+ok
+
+[16:03:16.000] <sewardj>
+nbp: Q: (in general) are the outgoing args on the stack "covered" by F's Safepoint (the caller) or G's Safepoint(s) (the callee) ?
+
+[16:03:38.000] <nbp>
+In JS, this is handled by the callee: https://searchfox.org/mozilla-central/source/js/src/jit/JitFrames.cpp#905,920
+
+[16:04:40.000] <nbp>
+sewardj: the reason being that we have extra frame to handle underflow of arguments, and we do copy them to have the correct minimal set.
+
+[16:05:08.000] <nbp>
+sewardj: For WASM I guess it does not matter who is responsible for marking the arguments.
+
+[16:05:13.000] <sewardj>
+nbp: what is "underflow of arguments"?  You mean "not enough args passed?"
+
+[16:05:47.000] <sewardj>
+nbp: well, but imagine there is a call from wasm to JS
+
+[16:05:49.000] <nbp>
+sewardj: function f(a,b,c,d,e,f) { return 42; }; console.log(f(":)"));
+
+[16:06:03.000] <sewardj>
+ok, partial application
+
+[16:06:23.000] <sewardj>
+nbp: then wasm and JS land need to agree on who is responsible for marking the args
+
+[16:06:28.000] <nbp>
+sewardj: This is not a partial application, as the function is called, and it does not create a function binding.
+
+[16:06:44.000] <sewardj>
+oh ok, sorry
+
+[16:06:50.000] <nbp>
+sewardj: not in the functional language paradigm aspect of "partial application" at least
+
+[16:06:50.000] <sewardj>
+/me has Haskell on the brain
+
+[16:07:50.000] <sewardj>
+nbp: so ok, it also seems from some test functions to me that Ion has args handled by the callee.  So that's consistent with your understanding.
+
+[16:07:54.000] <nbp>
+sewardj: Does a WASM frame easily know the number of arguments?
+
+[16:08:24.000] <sewardj>
+nbp: Not AFAIK, but I really don't know
+
+[16:09:18.000] <nbp>
+sewardj: I do not know if it is safe to mark the same location twice :/ That would be a question for our GC team.
+
+[16:09:38.000] <sewardj>
+nbp: how would it happen that we mark the same location twice?
+
+[16:10:12.000] <nbp>
+sewardj: Otherwise, I think it is safe for you to let the caller mark the arguments of the callee, but this would cause issues at the boundaries, such as calling WASM code from JS.
+
+[16:10:37.000] <sewardj>
+nbp: well, we already have wasm-baseline with callee marks args
+
+[16:11:22.000] <sewardj>
+nbp: so it would seem most consistent for wasm-ion to also use callee-marks-args, no?
+
+[16:11:23.000] <nbp>
+sewardj: if WASM frames were to trace the callee's arguments, then a WASM to JS call would mark its arguments twice: from the JS frame (callee) and from the WASM frame (caller)
+
+[16:11:38.000] <nbp>
+sewardj: Then definitely yes.
+
+[16:12:16.000] <nbp>
+sewardj: sounds like you might have to store an extra field in the Safepoint :/
+
+[16:12:35.000] <sewardj>
+nbp: did you mean to say "if WASM frames were to trace the calle*r*'s args .." there?
+
+[16:12:55.000] <nbp>
+sewardj: oh … or better register the arguments as stack slots in the safepoint :)
+
+[16:13:19.000] <nbp>
+sewardj: ^ no I mean trace the current frame arguments.
+
+[16:13:46.000] <sewardj>
+/me somewhat confused
+
+[16:13:48.000] <nbp>
+sewardj: and by current frame arguments, I mean the one pushed by the caller of the current frame.
+
+[16:14:20.000] <sewardj>
+nbp: IIUC, the "consistent viewpoint" is that args passed from F to G are marked by G.  Yes?
+
+[16:14:31.000] <nbp>
+sewardj: Yes
+
+[16:14:33.000] <sewardj>
+good
+
+[16:15:11.000] <sewardj>
+nbp: so, next question.  The SafepointSlotEntries that Ion gives me ..
+
+[16:15:45.000] <sewardj>
+Do they cover both the incoming args and the stuff the current frame?
+
+[16:15:54.000] <sewardj>
+Or only the stuff in the current frame?
+
+[16:16:26.000] <nbp>
+the comment seems to suggest so, but I am not sure.
+
+[16:16:27.000] <sewardj>
+nbp: the question is really: do I need to add the incoming ref-typed args myself to the Safepoint info?
+
+[16:17:01.000] <sewardj>
+nbp: yeah (re comment) .. you are looking at this, yes? // Flag indicating whether this is a slot in the stack or argument space.   
+
+[16:17:15.000] <nbp>
+sewardj: You will have to register the arguments with https://searchfox.org/mozilla-central/source/js/src/jit/LIR.h#344 allocations ahead.
+
+[16:18:19.000] <sewardj>
+nbp: mhm ok
+
+[16:18:30.000] <nbp>
+sewardj: In IonMonkey we have MParameters to declare these arguments: https://searchfox.org/mozilla-central/source/js/src/jit/Lowering.cpp#53-76
+
+[16:19:14.000] <nbp>
+sewardj: the MParameters are used to declare that we have these arguments allocations and that they are on the stack at a given offset.
+
+[16:19:31.000] <nbp>
+sewardj: I would expect WasmIon to have a similar mechanism already.
+
+[16:19:58.000] <sewardj>
+nbp: right .. otherwise the code generator couldn't generate correct code to access incoming params, right?
+
+[16:20:09.000] <nbp>
+sewardj: Bingo: https://searchfox.org/mozilla-central/source/js/src/jit/Lowering.cpp#4334-4365
+
+[16:20:15.000] <nbp>
+sewardj: correct.
+
+[16:20:38.000] <sewardj>
+right, I was just going to mention visitWasmParameter :)
+
+[16:20:53.000] <nbp>
+sewardj: You will have to register the "Ref" type as part of these allocations, based on the MIRType likely.
+
+[16:21:02.000] <sewardj>
+nbp: so my current problem reduces to (I think): how to interpret SafepointSlotEntry::{stack,slot}
+
+[16:21:22.000] <sewardj>
+so as to get the offsets-from-SP for both arguments and other values
+
+[16:22:05.000] <sewardj>
+nbp: yes, I had to add cases to handle MIRType::Ref in a few places already
+
+[16:23:14.000] <nbp>
+sewardj: This is how this is done in JS: https://searchfox.org/mozilla-central/source/js/src/jit/JitFrames.cpp#932
+
+[16:23:35.000] <nbp>
+sewardj: the layout->slotRef() function is responsible for mapping the offset to actual pointers.
+
+[16:24:23.000] <sewardj>
+nbp: right, yes, thx .. I just realised that I need to look at SafepointSlotReader::* so as to understand the meaning of SafepointSlots
+
+[16:24:26.000] <nbp>
+sewardj: You will have to add a similar function for WASM frame: https://searchfox.org/mozilla-central/source/js/src/jit/JitFrames.cpp#833-838
+
+[16:24:51.000] <sewardj>
+nbp: that is one possibility
+
+[16:26:05.000] <sewardj>
+nbp: although my actual plan was to convert the Safepoint stuff into one of these
+
+[16:26:08.000] <sewardj>
+https://searchfox.org/mozilla-central/source/js/src/wasm/WasmTypes.h#1806
+
+[16:26:15.000] <sewardj>
+since that's what wasm-baseline produces
+
+[16:26:36.000] <sewardj>
+and then just let the wasm frame-mark stuff handle it
+
+[16:26:42.000] <nbp>
+sewardj: Sounds resonable to me.
+
+[16:26:49.000] <sewardj>
+without knowing whether the frame is from wasm-baseline or wasm-ion
+
+[16:27:32.000] <sewardj>
+nbp: ok.  thanks!
+
+[16:34:25.000] <nbp>
+jandem: I am having issue to comment/review your patch. I have been logged out of phabricator and I have no idea what second authentification password it is asking me.
+
+[16:35:07.000] <nbp>
+jandem: nvm, I had to scroll the list of TOTP credentials :P
+
+[16:35:13.000] <jandem>
+:)
+
+[18:14:44.000] <nbp>
+sstangl: I will look into "Assertion failure: !available->IsEmpty(), at /home/nicolas/mozilla/wksp-7/js/src/jit/arm64/vixl/MacroAssembler-vixl.cpp:1999" unless you already have a patch.
+
+[18:39:21.000] <nbp>
+sstangl: Strange, we have tons of "hasIonScript()" assertions on ARM64 that we do not have with the simulator.
+
+[19:05:45.000] <sstangl>
+nbp: I don't already have a patch for that one -- I did look into it, it's just a path with too many things assuming they can hold vixl scratch registers, but they don't really need it. I think it's solved by inlining some cases.
+
+[19:06:19.000] <sstangl>
+nbp: yeah, I haven't looked into those yet, but I assume it's just one bug.
+
+
+2019-01-04
+[10:32:36.000] <nbp>
+sstangl: I was thinking of either adding extra scratch registers, or using a constant pool for these large values. The vixl MASM attempt to inline them in the code in with multiple instructions, which might not be the best approach, I do not know.
+
+[10:40:14.000] <sewardj>
+nbp: question re JitFrameLayout::slotRef ?
+
+[10:40:32.000] <nbp>
+sewardj: yes?
+
+[10:41:32.000] <sewardj>
+nbp: it's a bit strange that ::slotRef interprets where.slot as a positive offset for args slots but a negative offset for non-arg slots
+
+[10:41:56.000] <nbp>
+sewardj: because the stack grows downward?
+
+[10:41:57.000] <sewardj>
+nbp: no doubt it's correct, but I am wondering why it's done like that
+
+[10:42:14.000] <nbp>
+sewardj: and we use the base of the frame as a refrence.
+
+[10:42:14.000] <sewardj>
+nbp: ok, plausible :-)
+
+[10:42:43.000] <sewardj>
+nbp: yes.  Ok.  I think I can work with that
+
+[10:42:49.000] <nbp>
+(and probably because we do not support stack growing the other direction)
+
+[19:15:28.000] <nbp>
+sstangl: Still working on the test{Int32,Number,String,…} logic, so far the approach of using CMN and a sign-extended tag as described in bug 1517553 does not look bad because we have good abstraction and tag register usage seems to be well isolated.
+
+[19:15:30.000] <firebot>
+https://bugzil.la/1517553 — ASSIGNED, nicolas.b.pierron⊙mc — js::jit::CodeGenerator::visitLoadSlotT with testInt32 lacks scratch registers.
+
+
+2019-01-07
+[17:37:54.000] <nbp>
+sstangl: I see tons of "Assertion failure: hasIonScript()" on ARM64 hardware, hundred more than I see with the simulator, any idea what these are corresponding to?
+
+[17:45:15.000] <nbp>
+lth: I think there is simple thing to do to improve ARM / ARM64 performance of the MacroAssembler.
+
+[17:45:38.000] <lth>
+nbp: i'm listening :)
+
+[17:46:13.000] <nbp>
+lth: I am looking at the pool mechanism and from what I understand we are always looking for the minimum value which has to be inserted, instead of recording which offset will make it trip over.
+
+[17:46:17.000] <nbp>
+/me double check
+
+[17:47:13.000] <nbp>
+lth: https://searchfox.org/mozilla-central/source/js/src/jit/shared/IonAssemblerBufferWithConstantPools.h#721-727
+
+[17:48:03.000] <lth>
+i see
+
+[17:48:06.000] <nbp>
+lth: if we were to save around the maximal nextOffset where spilling should be done as a last resort, then this could simply be an inequality check and a memory load.
+
+[17:48:19.000] <lth>
+i did optimize this a lot for arm, a couple of years back; helped a lot
+
+[17:50:04.000] <nbp>
+lth: the idea being:  if (nextOffset + numInsts * InstSize < nextPoolOffset) return;    located in an inlinable function.
+
+[17:50:32.000] <nbp>
+lth: such that numInsts * InstSize become a constant.
+
+[17:50:43.000] <lth>
+nbp: if you code, i will review... :)
+
+[17:51:07.000] <nbp>
+lth: bigger fishes at the moment, but I can open the bug.
+
+[17:52:22.000] <lth>
+ok
+
+[17:52:32.000] <lth>
+maybe record it in the one we already have
+
+[17:52:34.000] <lth>
+/me is looking
+
+[17:53:05.000] <lth>
+bug 1443082
+
+[17:53:07.000] <firebot>
+https://bugzil.la/1443082 — NEW, nobody⊙mo — ARM64: 25%-30% of wasm baseline compilation time spent in vixl assembler
+
+[17:53:33.000] <nbp>
+This is not related to vixl :/
+
+[17:54:09.000] <nbp>
+Also I noticed that vixl is trying to be clever in addition to our MAcroAssembler attempting to be clever.
+
+[17:54:29.000] <nbp>
+lth: ^ I guess this double layer of cleverness is the issue with the ARM64 backend.
+
+[17:54:48.000] <lth>
+yeah, but, if vixl takes 30% of the time, how much time do we spend in this check?
+
+[17:55:13.000] <nbp>
+lth: no idea, but I guess that this is non-zero.
+
+[17:55:24.000] <nbp>
+knowing that we do it for every instructions.
+
+[17:56:41.000] <lth>
+ok
+
+[17:57:54.000] <lth>
+/me -> dinner
+
+[20:30:06.000] <sstangl>
+nbp: no, I haven't looked into those since there was still a bunch of low-hanging fruit.
+
+[20:38:21.000] <sstangl>
+nbp: for a sanity check, can you check that baseline tests pass with the CMN patch?
+
+[20:39:19.000] <sstangl>
+on a brief glance it looks good, though.
+
+
+2019-01-08
+[14:23:05.000] <nbp>
+sstangl: I just finished testing baseline on the SoftIron, no issue reported. :)
+
+
+2019-01-09
+[02:14:13.000] <decoder>
+nbp: sstangl: I do have the JS engine running on AWS new ARM64 machines (nitro), in case you need something faster than the SoftIron ones
+
+[02:14:58.000] <decoder>
+we also do daily builds on ARM64 already on our private infra
+
+[09:39:50.000] <sewardj>
+lth: what does "--no-wasm-ion --test-wasm-await-tier2" cause to happen?  It kinda seems like a nonsensical combination to me
+
+[09:40:00.000] <lth>
+it is
+
+[09:40:36.000] <sewardj>
+hmh.
+
+[09:40:42.000] <lth>
+sewardj: this is one reason we're having a discussion about what to do when combinations of switches are silly
+
+[09:40:48.000] <sewardj>
+yeah
+
+[09:40:49.000] <lth>
+sewardj: i think at the moment it reenables ion again
+
+[09:41:06.000] <sewardj>
+yeah, it does seem to
+
+[09:41:17.000] <lth>
+presumably bug 1509441 is the nexus for the discussion
+
+[09:41:18.000] <firebot>
+https://bugzil.la/1509441 — ASSIGNED, bbouvier⊙mc — Revamp wasm compiler switches [was: Misleading OOM in error message when Cranelift isn't supported]
+
+[09:41:53.000] <sewardj>
+lth: what I was trying to do was run wasm tests with baseline only, so as to find problems with my align-Frame hacks
+
+[09:41:55.000] <lth>
+/me reminds himself to deal with the ni? on that bug today
+
+[09:42:06.000] <sewardj>
+lth: so I did ../src/jit-test/jit_test.py -f ./dist/bin/js --args="--no-wasm-ion" wasm/basic.js
+
+[09:42:15.000] <lth>
+hm yes good luck with that
+
+[09:42:16.000] <sewardj>
+lth: (oh, and I owe you a review, yes)
+
+[09:42:48.000] <lth>
+sewardj: in your place i might hack directives.txt instead
+
+[09:43:16.000] <lth>
+sewardj: there are also misc bugs in the test cases resulting from some of the weird switch combinations that have not previously been tested
+
+[09:43:29.000] <lth>
+bug 1515917
+
+[09:43:30.000] <firebot>
+https://bugzil.la/1515917 — ASSIGNED, lhansen⊙mc — GC disablement tests fail with --wasm-gc --no-wasm-baseline
+
+[09:43:54.000] <sewardj>
+lth: gaah.  So there's no simple way to test the two compilers independently?
+
+[09:44:19.000] <sewardj>
+apart from hacking with directives.txt
+
+[09:44:24.000] <lth>
+not always in the framework of jit_tests, no
+
+[09:44:44.000] <lth>
+jit_tests have misc limitations
+
+[10:43:17.000] <nbp>
+decoder: except for compilation time, SoftIron is good enough for me as I can pull branches from my laptop easily.
+
+[10:43:33.000] <nbp>
+decoder: Thanks :)
+
+[12:18:57.000] <decoder>
+yea, the compile and run time on AWS is drastically different. I can provide you a machine temporarily if you want to play around, and it should be easy to get you an on-demand machine if the costs are compensated somehow
+
+[12:19:02.000] <decoder>
+nbp: ^^
+
+[12:19:31.000] <decoder>
+(and you can just push via ssh there as well)
+
+[12:19:54.000] <nbp>
+decoder: I think I am not frustrated enough with SoftIron at the moment to bother testing anything else ;)
+
+[16:00:34.000] <nbp>
+sstangl: anything to discuss face to face?
+
+[16:01:46.000] <nbp>
+sstangl: I do not think we have anything except … "good job! keep working ;)"
+
+[18:04:16.000] <sstangl>
+nbp: pretty much :)
+
+[18:04:29.000] <sstangl>
+I'm working on more double math codegen.
+
+[18:05:04.000] <nbp>
+sstangl: I am looking at the hasIonScript intermittent, which is much more frequent on the SoftIron.
+
+[18:06:08.000] <nbp>
+sstangl: I made a log file of the test suite only running ion-eager, and the log has 1172 instances of it, and between 0-2 when running with the simulator.
+
+[18:06:50.000] <sstangl>
+oh, I don't think I ever caught it reproducing in the simulator! That's new information.
+
+[18:07:48.000] <nbp>
+sstangl: I suspect this might be a related to the way we do the invalidation, but that as far as I manage to get so far.
+
+[18:08:18.000] <nbp>
+sstangl: adding any print in gdb on arm64 reduce a lot the frequency of it :/
+
+[18:16:19.000] <nbp>
+sstangl: The worse part is that I can reproduce it with --no-threads … while it being intermittent.
+
+[22:23:41.000] <sstangl>
+nbp: on simulator, with "--ion-eager --ion-offthread-compile=off" I count only 27 failures.
+
+
+2019-01-10
+[10:44:30.000] <nbp>
+sstangl: That's roughtly what I have with my non-rebased version :)
+
+[14:54:23.000] <nbp>
+sstangl: Ok, I tihnk I found the issue. My latest guess is that we do not invalidate the instruction cache when we invalidate, and enter a Bailout instead of an InvalidationBailout.
+
+[15:03:50.000] <sewardj>
+nbp: at one point in the distant past i had a valgrind tool that detected missing icache invalidations on arm
+
+[15:04:18.000] <nbp>
+sewardj: our simulator is supposed to do that already.
+
+[15:04:25.000] <sewardj>
+dunno where it is now, though
+
+[15:04:27.000] <sewardj>
+ah yes
+
+[15:04:47.000] <nbp>
+sewardj: but the bug appeared way less frequently on the simulator than on a real hardware.
+
+[15:05:03.000] <nbp>
+sewardj: likely a failure to emulate a large instruction cache.
+
+[15:05:49.000] <sewardj>
+nbp: I'm sure v can do this exactly, without caring about cache sizes
+
+[15:05:58.000] <sewardj>
+(and actually it's a fairly minimal hack)
+
+
+2019-01-14
+[13:50:13.000] <sewardj>
+lth: ping; question re EmitSetGlobal in WasmIonCompile.cpp
+
+[13:50:19.000] <lth>
+yes
+
+[13:51:12.000] <sewardj>
+lth: in this routine, if there's a non-|barrierAddr|, it creates a call to SymbolicAddress::PostBarrier 
+
+[13:51:42.000] <sewardj>
+lth: Does that need a stack map?  Can SymbolicAddress::PostBarrier do gc?
+
+[13:51:54.000] <lth>
+is this with my patch applied?
+
+[13:52:04.000] <sewardj>
+yes it is
+
+[13:53:05.000] <lth>
+looking
+
+[13:53:31.000] <lth>
+what do you mean, "non-"?
+
+[13:53:47.000] <sewardj>
+sorry, "non-null"
+
+[13:53:53.000] <lth>
+aha!
+
+[13:54:23.000] <lth>
+i believe i asked jonco directly about this and he said "no", it does not GC
+
+[13:54:31.000] <lth>
+one can ask mrgiggles over in jsapi, i guess
+
+[13:54:33.000] <lth>
+/me tries
+
+[13:56:12.000] <lth>
+i guess we're in the clear
+
+[13:56:45.000] <sewardj>
+right, ok, thx
+
+
+2019-01-15
+[16:13:38.000] <lth>
+nbp: ping
+
+[16:13:47.000] <nbp>
+lth: (in a meeting)
+
+[16:22:13.000] <lth>
+nbp: ok, will leave this here for hyou for when you get out of the meeting:
+
+[16:22:37.000] <lth>
+we're reaching the conclusion that our MIRType::Pointer use in the wasm tree is wrong
+
+[16:22:54.000] <lth>
+*eventually* we want MIRType::Ref but in the mean time we want to clean up using existing MIR types
+
+[16:23:05.000] <lth>
+the question is, MIRType::Object or MIRType::ObjectOrNull?
+
+[16:23:14.000] <lth>
+currently all these ref values are nullable
+
+[16:44:30.000] <nbp>
+lth: MIRType::Object is supposed to be a non-null JSObject* pointer.
+
+[16:44:59.000] <lth>
+nbp: ok, then ObjectOrNull I guess
+
+[16:45:13.000] <lth>
+sewardj: ^
+
+[16:45:14.000] <nbp>
+lth: MIRType::ObjectOrNull is an unbox-object optimization, last time I looked for it it was not clear if we ever created it anywhere.
+
+[16:45:21.000] <lth>
+hm....
+
+[16:45:34.000] <nbp>
+s/created/creating/
+
+[16:45:55.000] <nbp>
+but yes, ObjectOrNull is a raw JSObject* pointer which might be 0.
+
+[16:46:20.000] <sewardj>
+so yes, ObjectOrNull sounds about right then
+
+[16:46:28.000] <nbp>
+However, the Null is the JAvaScript Null semantic.
+
+[16:47:09.000] <lth>
+/me gets a whiff of plutonium
+
+[16:48:12.000] <sewardj>
+so should we create our own WasmRef, instead, to mean "raw JSObject* or (void*)0" ?
+
+[16:48:41.000] <lth>
+i'm almost inclined to go directly to that
+
+[16:48:47.000] <lth>
+although technically RefOrNull maybe
+
+[16:48:54.000] <nbp>
+That would be my recommended way forward.
+
+[16:48:54.000] <lth>
+eventually we will have non-nullable Ref
+
+[16:50:53.000] <sewardj>
+lth: so, then: {Pointer, RefOrNull} and at some point in the future, {Pointer, RefOrNull, Ref} ?
+
+[16:51:07.000] <lth>
+sewardj: i think so
+
+[16:51:37.000] <sewardj>
+nbp: and (check) currently the Ion pipeline does not regard MIRType::Pointer as being GCable, correct?
+
+[16:51:39.000] <lth>
+sewardj: it would probably be my preference if we could implement this on top of m-i and only afterward adapt our respective patch queues
+
+[16:52:04.000] <sewardj>
+lth: yes, I am fine with that; it seems the most sensible approach
+
+[16:52:08.000] <lth>
+ok
+
+[16:52:14.000] <sewardj>
+iow (iiuc) fix it right now.  Yes?
+
+[16:52:22.000] <nbp>
+sewardj: correct.
+
+[16:52:48.000] <lth>
+sewardj: yes
+
+[16:53:08.000] <nbp>
+/me off.
+
+[16:53:29.000] <sewardj>
+lth: ok.  I'll hack up a patch then (unless you want to do it)
+
+[16:53:50.000] <lth>
+sewardj: please do, i have plenty of other things on my plate right now
+
+[16:54:01.000] <sewardj>
+lth: no problem, will do
+
+[16:54:08.000] <lth>
+sewardj: (but happy to look at drafts, discuss things, etc)
+
+[16:54:15.000] <sewardj>
+lth: nbp: thanks for the clarifications
+
+[16:54:29.000] <lth>
+/me dislikes his new macbook keyboard
+
+[17:16:05.000] <nbp>
+sewardj: no problem.
+
+
+2019-01-16
+[11:00:59.000] <jandem>
+djvj: thanks for all the reviews! I have some more but after that we can hopefully work towards a crude prototype and then fill in pieces incrementally
+
+[19:04:52.000] <djvj>
+jandem: np.  more than happy to see this chugging along.
+
+
+2019-01-21
+[09:23:09.000] <bbouvier>
+hello world
+
+[09:26:26.000] <sewardj>
+hello bbouvier\n
+
+[10:12:13.000] <bbouvier>
+hi sewardj! what are you working on these days? tracing wasm roots in ion?
+
+[10:13:07.000] <sewardj>
+bbouvier: moin!
+
+[10:13:19.000] <sewardj>
+bbouvier: yes.  I am.  Exactly
+
+[10:13:44.000] <sewardj>
+bbouvier: /me's life is one giant segfault :-)
+
+[10:14:02.000] <sewardj>
+bbouvier: srsly .. am trying to get to an initial implementation of maps in ion, that actually works
+
+[10:14:29.000] <bbouvier>
+sewardj, cool!
+
+[10:14:37.000] <sewardj>
+bbouvier: you are Back In Action (tm), yes?
+
+[10:14:40.000] <bbouvier>
+/me has a lot of bugmail to catch up to
+
+[10:15:27.000] <bbouvier>
+sewardj, yeah, a few days earlier than planned (phone miscommunication)
+
+[10:24:53.000] <sewardj>
+bbouvier: you're working on Cranelift integration, yes?
+
+[10:26:06.000] <bbouvier>
+sewardj, yes, although this is mostly done (just fixing bugs), so back to cranelift soon thereafter
+
+[10:28:01.000] <sewardj>
+bbouvier: ping
+
+[10:28:08.000] <sewardj>
+bbouvier: sorry, duh.  Ignore
+
+[10:28:13.000] <sewardj>
+nbp: ping
+
+[10:28:34.000] <nbp>
+sewardj: pong
+
+[10:28:57.000] <sewardj>
+nbp: LDefinition::TypeFrom()
+
+[10:29:31.000] <sewardj>
+nbp: I am trying to decide whether the new MIRType::RefOrNull should map to LDefinition::OBJECT or LDefinition::GENERAL
+
+[10:29:52.000] <sewardj>
+nbp: do you know?
+
+[10:30:00.000] <sewardj>
+I am guessing ::OBJECT, but not sure
+
+[10:31:18.000] <nbp>
+sewardj: https://searchfox.org/mozilla-central/source/js/src/jit/LIR.h#407
+
+[10:31:26.000] <nbp>
+sewardj: ::OBJECT sounds like the right choice.
+
+[10:32:07.000] <nbp>
+sewardj: otherwise we might still have a few spare bits left for the type.
+
+[10:32:36.000] <sewardj>
+nbp: ok, thanks.  I'll go with ::OBJECT for now.
+
+[10:44:09.000] <sewardj>
+lth: ping
+
+[10:44:32.000] <lth>
+sewardj: hi
+
+[10:44:39.000] <sewardj>
+lth: hi!
+
+[10:44:54.000] <sewardj>
+lth: do you have a tree with your ion patches applied, easily to hand?
+
+[10:45:15.000] <lth>
+sewardj: not really...
+
+[10:45:26.000] <lth>
+sewardj: can be arranged but not exactly this minute
+
+[10:45:39.000] <sewardj>
+lth: ok, don't worry
+
+[10:46:11.000] <sewardj>
+lth: I am wondering if one of the ten failures you saw, is actually unrelated to the lack of GC support
+
+[10:46:19.000] <lth>
+sewardj: oh, could be!
+
+[10:46:25.000] <lth>
+sewardj: which one?
+
+[10:46:45.000] <sewardj>
+well, I have a reduced testcase.  lemme pastebin it
+
+[10:47:35.000] <sewardj>
+lth: https://paste.fedoraproject.org/paste/PHhNZ3sJNFOUR0Mbtoyfow
+
+[10:48:20.000] <sewardj>
+lth: this segfaults in Value wasm::UnboxAnyRef(AnyRef val) where it calls obj->is<WasmValueBox>()
+
+[10:48:28.000] <lth>
+ah yes, saw that
+
+[10:48:33.000] <lth>
+could be write barrier bug of course
+
+[10:48:35.000] <sewardj>
+because (despite the test just above that) it seems like obj is null
+
+[10:48:54.000] <sewardj>
+(which is bizarre)
+
+[10:49:10.000] <lth>
+well, maybe the write was removed because i forgot to flag it as effectful
+
+[10:49:14.000] <lth>
+or it writes to the wrong address
+
+[10:49:37.000] <lth>
+sewardj: in the middle of other things right now but happy to dig into this after lunch
+
+[10:50:09.000] <lth>
+sewardj: platform?
+
+[10:50:15.000] <sewardj>
+lth: it would be good if you could, yes ..
+
+[10:50:23.000] <sewardj>
+lth: uh, x86_64-linux
+
+[10:50:28.000] <lth>
+easy :)
+
+[10:50:33.000] <sewardj>
+but also I'm pretty sure, x86-32 linux
+
+[10:50:42.000] <lth>
+/me is happy so long as it's not android-only
+
+[10:50:56.000] <sewardj>
+:-)
+
+[10:51:40.000] <sewardj>
+lth: thanks in advance.  I'll move on to the next segfault .. although I suspect (unsure) this affects multiple tests
+
+[11:03:45.000] <sewardj>
+lth: it appears that both anyref-boxing.js and anyref.js fail per the above test case.  And tables-multiple.js fails on a path that involves JSObject::writeBarrierPost, so is perhaps related
+
+[11:04:54.000] <lth>
+sewardj: ok
+
+[11:59:51.000] <lth>
+sewardj: A clean bug, WasmIonCompile does not emit the correct code for TableGet.  The primitive tableGet returns a pointer to a location containing the value we want (this is so that we can return a nullptr as an unambigous signal that we're trapping) so in the case of success the compiled code must contain an additional load from that location
+
+[12:00:11.000] <lth>
+sewardj: i'll fix and re-test and send you a patch
+
+[12:04:24.000] <sewardj>
+lth: thanks!
+
+[12:19:29.000] <lth>
+sewardj: i have to attend to a backout first, though :(
+
+[12:22:58.000] <sewardj>
+lth: np.
+
+[12:23:10.000] <sewardj>
+/me -> baeckerei
+
+[13:02:41.000] <lth>
+jandem: so it turns out (bug 1394420) that on x86 the platform ABI return registers for 64-bit data are edx:eax, while our ReturnReg64 is edi:eax
+
+[13:02:43.000] <firebot>
+https://bugzil.la/1394420 — ASSIGNED, lhansen⊙mc — Provide reliable implementation of jit/AtomicOperations for tier-1 platforms
+
+[13:02:55.000] <lth>
+jandem: i assume there's a reason for this, but i thought i would ask...
+
+[13:02:58.000] <lth>
+nbp: ^
+
+[13:03:30.000] <lth>
+(at least this is the case on Linux but i haven't found docs saying this is not the case on other platforms, notably windows, with other compilers, notably msvc)
+
+[13:13:15.000] <jandem>
+lth: it might have been arbitrary.. maybe we can try changing it
+
+[13:14:08.000] <jandem>
+lth: https://www.agner.org/optimize/calling_conventions.pdf lists EAX/EDX as "registers for return" on 32-bit windows, but just EAX for Linux/BSD/Mac (page 10)
+
+[13:15:08.000] <lth>
+hm
+
+[13:16:34.000] <lth>
+both gcc and clang use edx:eax from what i can see from a small test program
+
+[13:16:56.000] <lth>
+(clang 6, gcc 8, with -m32, on Linux)
+
+[13:17:19.000] <jandem>
+makes sense
+
+[13:21:02.000] <bbouvier>
+yeah, it's the common return register
+
+[13:21:35.000] <bbouvier>
+(historically, i think EAX was for any kind of "data" and EDX for "if data doesn't fit only in EAX")
+
+[13:22:30.000] <bbouvier>
+precisely => EAX is the accumulator,EDX for the excess data that can't fit in the accumulator
+
+[13:23:13.000] <nbp>
+lth: I do not think we have any specific constraint for the ReturnReg64 case.
+
+[13:23:56.000] <bbouvier>
+the ReturnReg *are* the ABI return registers, so here's a constraint
+
+[13:29:21.000] <lth>
+/me does not relish trying to fix this now but is happy to file a followup...
+
+[13:29:34.000] <lth>
+i see that UDiv and UMod on x86 have some hard constraints
+
+[13:29:46.000] <lth>
+CodeGenerator wants the output reg to be ReturnReg64
+
+[13:30:02.000] <lth>
+the input regs are pinned to eax:ebx and ecx:edx
+
+[13:30:06.000] <lth>
+there's a temp which is esi
+
+[13:30:17.000] <lth>
+the input regs are useAtStart, though, so it *might* work
+
+[13:31:54.000] <lth>
+it looks a little accidental that the output reg is ReturnReg64 in this case...
+
+[13:32:20.000] <lth>
+(that's UDiv and UMod for i64 data)
+
+[13:36:13.000] <nbp>
+jandem: I almost esitated at declining the review and replay "Nice Try!"
+
+[13:36:25.000] <nbp>
+s/replay/reply/
+
+[13:36:55.000] <jandem>
+nbp: haha. I like the "nice catch" pun too ;)
+
+[14:48:23.000] <nbp>
+lth: If you have no news from MIPS in the next 6 weeks, I would be happy to announce the removal of our MIPS backend :)
+
+[14:48:48.000] <nbp>
+lth: Also, does that make our JIT mandatorry on all platforms?
+
+[14:49:04.000] <lth>
+nbp: certainly not, we have lots of tier-3 platforms that are not currently jitted
+
+[14:49:11.000] <nbp>
+or only platform which enable the JIT backend?
+
+[14:49:28.000] <lth>
+nbp: ppc64, s390, and others have ifdefs in the code and seem to have somewhat active contributors...
+
+[14:49:37.000] <lth>
+(not super-active)
+
+[14:50:03.000] <lth>
+sparc, too, though it may be deadish
+
+[14:50:34.000] <lth>
+/me does not see the great urgency in removing mips, but agrees it would lead to some simplification
+
+[14:50:58.000] <nbp>
+I tihnk some architecture might have some trouble with our baked-in assumption about the stack growth direction.
+
+[14:52:39.000] <sewardj>
+nbp: I think that's unlikely
+
+[14:52:53.000] <sewardj>
+nbp: I think the most recent non-grow-down-stack arch is PA-RISC
+
+[14:53:07.000] <nbp>
+sewardj: isn't Sparc doing so?
+
+[14:53:18.000] <lth>
+nbp: not to my knowledge
+
+[14:53:22.000] <sewardj>
+nbp: no, sparc is grow-down, I'm 87% sure
+
+[14:53:28.000] <nbp>
+ok.
+
+[14:53:39.000] <lth>
+little-endian is a slightly bigger problem for some
+
+[14:53:50.000] <lth>
+/me listens in on the tenfourfox discussion from time to time
+
+[14:53:56.000] <nbp>
+That's a long time since I played with Sparc, and thought that this was a terrible system for implementing a conservative GC :P
+
+[14:54:20.000] <sewardj>
+lth: I have the impression that ppc64LE is gaining ground relative to the older ppc64BE
+
+[14:54:23.000] <lth>
+nbp: all you need to do is find the magic trap for flushing the register windows :)
+
+[14:54:33.000] <lth>
+sewardj: yes, but it's not there yet i don't think
+
+[14:54:36.000] <sewardj>
+lth: yeah.  barrel of laughs
+
+[14:55:41.000] <lth>
+/me senses some suppressed rage from the valgrind maintainer
+
+[14:56:00.000] <sewardj>
+actually .. I never had to deal with it
+
+[14:56:15.000] <sewardj>
+I did foolishly offer to do a feasbility study for valgrind on itanium, though ..
+
+[14:56:55.000] <sewardj>
+that was a long time ago and I was young and foolish :-)
+
+[15:00:40.000] <nbp>
+https://internals.rust-lang.org/t/how-to-support-rust-debugging-post-tromey/9207 “I’m sorry to say it but @tromey will be started a new job come next Thursday”
+
+[15:01:04.000] <nbp>
+^ Anybody has any info on this news? Is this an internal move, or changing company?
+
+[15:30:49.000] <bbouvier>
+nbp, oh,it's sad
+
+[15:31:03.000] <bbouvier>
+lth, nice, the wasm baseline compiler already defines eax_edx as the return register on x86
+
+[15:31:37.000] <lth>
+huh
+
+[15:32:02.000] <lth>
+well, that was unexpected :)
+
+[15:34:14.000] <bbouvier>
+lth, and i've found the reason it is mostly working currently: https://searchfox.org/mozilla-central/source/js/src/jit/x86/CodeGenerator-x86.cpp#835-836
+
+[15:34:54.000] <lth>
+fabulous :)
+
+[15:35:06.000] <bbouvier>
+so it might be that register allocation is not good enough to handle all the constraints, and we had to resort to an hack
+
+[15:35:19.000] <lth>
+right
+
+[15:35:22.000] <bbouvier>
+this is code dating from the first impl of this particular opcode, so there's nothing new here
+
+[16:05:53.000] <lth>
+sewardj: patch available on bug 1508559
+
+[16:05:54.000] <firebot>
+https://bugzil.la/1508559 — ASSIGNED, lhansen⊙mc — Add anyref-related instructions to Ion
+
+[16:06:06.000] <sewardj>
+lth: thanks!
+
+[16:06:08.000] <sewardj>
+/me looks
+
+[16:07:39.000] <sewardj>
+lth: ok cool.  one q though  ..
+
+[16:08:34.000] <sewardj>
+lth: I will need to rename some of these *Pointer names to *RefOrNull, I imagine, in order to maintain consistency with the Pointer-splitting
+
+[16:09:09.000] <nbp>
+sstangl: "ldr x17, [x0, #8]", sounds like something went wrong with the register allocation :P
+
+[16:09:13.000] <lth>
+sewardj: i left some comments for you where I thought RefOrNull would be most appropriate
+
+[16:09:36.000] <lth>
+sewardj: IsNullPointer and WasmDerefRawPointer are really about "Pointer"
+
+[16:09:48.000] <sewardj>
+/me moving to fast; looks again
+
+[16:09:52.000] <sewardj>
+s/to/too
+
+[16:09:53.000] <lth>
+sewardj: and the return type from the call to tableGet is really a "Pointer"
+
+[16:10:29.000] <lth>
+sewardj: this should all type-check, if there was a type checker
+
+[16:10:58.000] <lth>
+the deref returns an AnyRef which is probably not what we want long-term but oK for now
+
+[16:11:54.000] <sewardj>
+lth: ok, thanks.  Will try it out shortly
+
+[16:59:30.000] <lth>
+bbouvier: sewardj: looks like luke is away (that's his irc status anyhow)
+
+[16:59:34.000] <lth>
+suggest we cancel meeting?
+
+[17:00:03.000] <sewardj>
+lth: ok by me; I don't have anything that hasn't already been discussed by irc/email
+
+[17:01:41.000] <bbouvier>
+ok to cancel too
+
+[17:01:51.000] <lth>
+ok!
+
+[17:03:50.000] <bbouvier>
+(i'm still in meeting with a jones)
+
+
+2019-01-22
+[08:09:53.000] <sewardj>
+lth: morning
+
+[08:10:00.000] <lth>
+hi
+
+[08:10:13.000] <sewardj>
+hi!
+
+[08:10:43.000] <sewardj>
+lth: so the good news is, with your fix integrated, I am now at zero failures out of 172, for wasm/gc -- on x86_32-linux
+
+[08:11:24.000] <lth>
+ooooh!
+
+[08:11:30.000] <sewardj>
+lth: the bad news is that anyref.js is still failing on x86_64-linux, on a path which doesn't involve GC at all (AFAICS)
+
+[08:11:37.000] <sewardj>
+yes .. progress, slowly
+
+[08:11:55.000] <sewardj>
+lth: I have a cut down version of it; could you check it on your stack?  see if it fails?
+
+[08:12:55.000] <lth>
+sure
+
+[08:13:03.000] <sewardj>
+cool
+
+[08:13:07.000] <sewardj>
+lth: https://paste.fedoraproject.org/paste/v7NEArJNV5RgbpMBSedcDQ
+
+[08:13:12.000] <sewardj>
+testcase is at the end
+
+[08:14:14.000] <lth>
+ok, will take me a few minutes to get set up, i'm in the middle of several other things...
+
+[08:14:59.000] <lth>
+(i jinxed myself yesterday with my joke about android-only bugs)
+
+[08:15:20.000] <sewardj>
+no hurry
+
+[08:15:34.000] <sewardj>
+yes, there are some things that one shouldn't make jokes about :-)
+
+[08:35:56.000] <lth>
+now if i could just update to the right branch of the tree before i compile, things would be hunky dory...
+
+[08:38:27.000] <sewardj>
+a la David Bowie
+
+[08:40:18.000] <lth>
+https://irccloud.mozilla.com/pastebin/tqDGJ9Fc/
+
+[08:40:38.000] <lth>
+fails here too, and as you say, definitely not a gc issue per se
+
+[08:40:42.000] <lth>
+i will investigate
+
+[08:40:50.000] <sewardj>
+/me looks
+
+[08:42:57.000] <sewardj>
+lth: good, nice small testcase
+
+[08:46:24.000] <lth>
+there's a bug in WasmSelect
+
+[08:46:31.000] <lth>
+it moves a 32-bit quantum with a CMOV
+
+[08:46:34.000] <lth>
+digging further now
+
+[08:46:55.000] <sewardj>
+ok ..
+
+[08:49:09.000] <bbouvier>
+sounds like a spectre mitigation
+
+[08:49:28.000] <bbouvier>
+... dismiss that, it's just (select) that's implemented with a cmov
+
+[08:52:46.000] <lth>
+no, it's my bug
+
+[08:53:05.000] <lth>
+in CodeGenerator-x86-shared.cpp, in the common implementation of wasmSelect, i lumped Pointer in with Int32
+
+[08:53:09.000] <lth>
+but then I get a 32-bit cmov
+
+[08:53:23.000] <sewardj>
+ah, that explains why x86-32 works
+
+[08:53:26.000] <lth>
+/me gets 20 lashes
+
+[08:53:41.000] <sewardj>
+have you read Asterix in Switzerland?
+
+[08:53:55.000] <lth>
+well, the bridge has been rebuilt now...
+
+[08:54:46.000] <lth>
+/me stopped reading asterix after about 1984 but can probably quote most of them (in Norwegian) before then
+
+[08:55:56.000] <sewardj>
+this pertains to the penalties for dropping your bit of bread into the cheese fondue at some roman orgy on the edges of lake Geneva
+
+[08:56:12.000] <sewardj>
+/me returns to instance calls
+
+[08:56:19.000] <lth>
+indeed
+
+[08:57:11.000] <lth>
+i seem to remember: 5 lashes for the first offence, 10 beatings with a rod for the second, and into the lake with something heavy around your feet for the third
+
+[08:57:44.000] <sewardj>
+yes, right.  Although I think it was 10 with the stick, 20 with the whip, and then the lake
+
+[08:57:50.000] <lth>
+:)
+
+[08:57:52.000] <sewardj>
+/me unsure.  It was a while back :)
+
+[08:58:03.000] <bbouvier>
+wow
+
+[08:58:06.000] <bbouvier>
+/me dreams of fondue
+
+[08:58:27.000] <bbouvier>
+(fortunately, one is planned for this weekend)
+
+[08:59:07.000] <sewardj>
+bbouvier: almost my entire knowledge of European history comes from reading Asterix
+
+[08:59:37.000] <bbouvier>
+sewardj, aouch :)
+
+[09:01:02.000] <bbouvier>
+i mean, some of it is correct :)
+
+[09:01:09.000] <sewardj>
+oh
+
+[09:01:15.000] <bbouvier>
+i didn't know Asterix exported itself that much, though
+
+[09:01:24.000] <sewardj>
+bbouvier: I thought it was an entire accurate depiction of reality back then :)
+
+[09:01:29.000] <lth>
+sewardj: patch up on https://bugzilla.mozilla.org/show_bug.cgi?id=1508559
+
+[09:01:31.000] <firebot>
+Bug 1508559 — ASSIGNED, lhansen⊙mc — Add anyref-related instructions to Ion
+
+[09:02:48.000] <sewardj>
+lth: great, thanks!  trying now ..
+
+[09:03:19.000] <lth>
+bbouvier: i have asterix issues on my shelf in spanish and latin too...
+
+[09:03:57.000] <sewardj>
+bbouvier: it was widely exported and translated.  The really amazing thing is that the language-dependent jokes were different in each language
+
+[09:04:01.000] <lth>
+(in fact, Asterix en Helvecia is one of them)
+
+[09:18:26.000] <bbouvier>
+nice!
+
+[09:19:44.000] <bbouvier>
+a French nonprofit I'm part of made a big campaign about "ungooglizing the internet", and I thought it was too local to France to make sense to other countries, since it's mainly a big reference to Asterix's world
+
+[09:20:08.000] <bbouvier>
+so it's nice to hear that Asterix is mainstream in foreign countries
+
+[09:20:34.000] <bbouvier>
+(https://degooglisons-internet.org/en/ for reference; there's a list of open-source alternatives to many mainstream Google products there)
+
+[09:20:46.000] <lth>
+cool
+
+[09:20:56.000] <lth>
+i'm trying to move away from gmail, but calendar + docs will be harder
+
+[09:24:35.000] <bbouvier>
+yeah, for docs there's Etherpad and Hackmd which are nice, but far from being feature wise equivalent to docs
+
+[09:34:50.000] <sewardj>
+lth: so, good.  Now at zero failures for x86_{32,64} for wasm/gc, and that's with JS_GC_ZEAL=2,100 too
+
+[09:35:03.000] <sewardj>
+lth: so what I propose is ..
+
+[09:35:06.000] <lth>
+\o/
+
+[09:35:15.000] <sewardj>
+Yeah.  Thanks for the bug fixes
+
+[09:35:51.000] <sewardj>
+lth: .. is: I'll clean up my train-wreck patch, which mostly involves commoning up a bunch of stackmap creation stuff needed by both baseline and ion
+
+[09:36:45.000] <sewardj>
+lth: and then (in a couple of days, I imagine) we can consider the main changes in the patch and see where to go from there
+
+[09:37:01.000] <lth>
+ok
+
+[09:37:03.000] <lth>
+works for me
+
+[09:37:42.000] <sewardj>
+lth: good.  one q for now: is there any specific file in js/src/wasm where I can park common stack-map creation bits-and-pieces?
+
+[09:37:48.000] <sewardj>
+(that are shared by both compilers)
+
+[09:38:20.000] <lth>
+if it were me I might create WasmGC.{cpp,h}
+
+[09:39:02.000] <sewardj>
+ok.  I might do that.  I'll see how much commonable stuff there actually is
+
+[09:42:04.000] <lth>
+sewardj: i don't think the bar is very high for that, look at WasmRealm, for example
+
+[09:43:17.000] <lth>
+/me eyes the five files >= 100KB, three of them >= 200KB
+
+[09:43:59.000] <sewardj>
+lth: ok, WasmRealm is an interesting data point
+
+[09:55:35.000] <lth>
+/me is out for a while, probably several hours
+
+[14:27:47.000] <bbouvier>
+lth, quick question when you have time, not high priority: do we really have a benefit of having a specific True/False type for HasGcTypes? (or could we use ye plain olde bool)
+
+[14:28:03.000] <lth>
+bbouvier: i frankly doubt that there's much benefit
+
+[14:28:15.000] <lth>
+bbouvier: i don't remember whose preference that was (you, me, or Luke)
+
+[14:28:37.000] <bbouvier>
+lth, ok, i'll mention it in the bug
+
+[14:28:54.000] <bbouvier>
+i've drawn a decision tree for the different compiler switches, and it's... fun
+
+[14:29:15.000] <bbouvier>
+currently the code is full of redundancy, for instance we force baseline if gc is enabled, but gc enabled means baseline was enabled too
+
+[18:02:14.000] <bbouvier>
+sewardj, around?
+
+[18:02:21.000] <bbouvier>
+sewardj, you already killed the suppressGC hacks, right?
+
+[18:02:45.000] <sewardj>
+bbouvier: hi.  Yes.  At least the ones for baseline.
+
+[18:14:02.000] <bbouvier>
+sewardj++
+
+
+2019-01-23
+[07:57:29.000] <jandem>
+djvj: review ping if you have a chance :) (I have some follow-up patches that I can get reviewed and landed separately then)
+
+[09:47:09.000] <sewardj>
+lth: morning!
+
+[09:48:08.000] <lth>
+sewardj: hi
+
+[09:48:20.000] <sewardj>
+lth: hi
+
+[09:48:42.000] <sewardj>
+lth: I wrote a short summary (2/3 of a page) of the ion-maps implementation
+
+[09:49:12.000] <sewardj>
+lth: and I wanted to run it by you, to see if you can see any obvious flaws, before I continue tidying up and making more tests work
+
+[09:49:22.000] <sewardj>
+lth: doesn't have to be right now
+
+[09:49:37.000] <sewardj>
+lth: but .. can you look at it some time today / tomorrow?
+
+[09:49:55.000] <lth>
+sewardj: now's not a great time but i'll need to get my head away from another android bug after lunch so send it to me
+
+[09:50:18.000] <sewardj>
+lth: gaah, more android bugs?  that sounds no-fun
+
+[09:50:24.000] <sewardj>
+lth: I'll email it
+
+[09:51:08.000] <lth>
+"twich.tv does not play on arm64" - wasm running in a web worker, good luck with that with our current debugging tools
+
+[09:51:42.000] <sewardj>
+gaah
+
+[09:51:56.000] <sewardj>
+lth: what's the bug number?
+
+[09:52:17.000] <lth>
+1521939
+
+[13:22:50.000] <sewardj>
+lth: thanks for the comments.  Sounds like you're ok with the current direction?
+
+[13:23:12.000] <sewardj>
+Dealing with registers at loop-head traps is probably the single most important thing now
+
+[13:25:26.000] <lth>
+sewardj: i think so
+
+[13:25:52.000] <lth>
+sewardj: actually one thing:
+
+[13:26:09.000] <lth>
+sewardj: no, nevermind :)
+
+[13:26:16.000] <sewardj>
+ok!
+
+[13:47:25.000] <sewardj>
+lth: I'll look at the reviews later today and/or tomorrow morning; is ok?
+
+[13:47:30.000] <lth>
+sewardj: is fine
+
+[18:07:55.000] <djvj>
+jandem: will do them pronto
+
+[19:31:29.000] <jandem>
+djvj: thanks! there are also some from last week that might have fallen through the cracks - I pinged about those, pinging about today's patches would be unreasonable :)
+
+[19:32:54.000] <djvj>
+jandem: oh.  I did not realize there were re-reviews there.  Phabricator mails are a bit hard to parse sometimes.
+
+[19:34:16.000] <jandem>
+djvj: no problem. The dashboard on the home page is useful for that 
+
+[19:34:33.000] <jandem>
+/me away again
+
+[19:37:25.000] <djvj>
+jandem: i see them now.  They are at least a week old.  And they seem like familiar patches.
+
+[19:56:33.000] <devast8a>
+Hello all. I'm trying to output the x86 assembly of a given piece of Javascript after it has undergone all optimizations. I've built Firefox with debugging (added ac_add_option --enable-debug to mozconfigure) and have tried experimenting with the IONFLAGS env variable (IONFLAGS=codegen appears to be what I want). But I'm running into a problem in which output seems to be sent to stdout asynchronously and multiple distinct codegen outputs are 
+
+[19:56:33.000] <devast8a>
+interlaced between each other. Eg. Codegen][ Codegenshrq       $47, %r11]
+
+[19:56:54.000] <devast8a>
+Is this the way to do what I'm looking to do, and if so how do I resolve this problem?
+
+[22:29:20.000] <terpri_>
+devast8a, in the shell, disabling offthread compilation seems to help (shell option --ion-offthread-compile=off, or set javascript.options.ion.offthread-compilation=false in about:config)
+
+[22:30:46.000] <terpri_>
+there's an IONFILTER option that can limit spew output to a particular function for IONFLAGS=logs, but it doesn't appear to affect IONFLAGS=codegen
+
+[22:35:19.000] <terpri_>
+a "structured spewer" was also added recently with new filtering options, but it doesn't have a codegen channel yet https://bugzilla.mozilla.org/show_bug.cgi?id=1504005
+
+[22:35:20.000] <firebot>
+Bug 1504005 — FIXED, mgaudet⊙mc — Structured Spewer for JS Engine
+
+
+2019-01-24
+[06:45:13.000] <lth>
+bbouvier++
+
+[06:45:19.000] <lth>
+bbouvier: will review those patches today
+
+[10:13:22.000] <bbouvier>
+lth, thanks! regarding the warning, i didn't add it because they're dont show up by default in the shell
+
+[10:13:48.000] <bbouvier>
+lth, the browser would show it, but since it's a shell-only flag (and JitOption, which is very unlikely to be used in the browser context), i didn't bother adding it
+
+[10:13:52.000] <bbouvier>
+lth, does it work for you?
+
+[10:16:22.000] <lth>
+bbouvier: makes sense
+
+[10:35:55.000] <lth>
+/me can't resist:
+
+[10:35:57.000] <lth>
+https://mangadex.org/chapter/513101/1
+
+[11:28:58.000] <nbp>
+lth: is that supposed to be Edge?
+
+[11:29:32.000] <lth>
+nbp: i think it's Bing :)
+
+[11:30:02.000] <lth>
+nbp: lots of good stuff here if you go forwards and back (and some very obscure ones too)
+
+[12:24:09.000] <bbouvier>
+oh boy
+
+[12:28:39.000] <lth>
+sewardj: why does passive-segs-nonboundary.js have copies of code from wasm-binary.js?
+
+[12:28:50.000] <lth>
+sewardj: eg sigSection() looks byte-for-byte identical
+
+[12:34:28.000] <lth>
+/me does some drive-by cleanup
+
+[12:34:48.000] <sewardj>
+/me looks
+
+[12:37:32.000] <sewardj>
+lth: hmm yes, my bad (per the comment at passive-segs-nonboundary.js:263)
+
+[13:49:32.000] <bbouvier>
+lth, thanks for the correction, duh i need more coffee
+
+[13:49:39.000] <lth>
+:)
+
+[13:49:41.000] <bbouvier>
+/me almost typed covfefe from habit
+
+[14:35:42.000] <bbouvier>
+lth, is this a meme https://twitter.com/CORSAIR/status/1088199514819768320
+
+[14:36:35.000] <lth>
+i've no idea
+
+[14:36:44.000] <lth>
+/me can't play video on linux, some conspiracy
+
+[14:37:00.000] <bbouvier>
+you could use chrome if you had enough RAM
+
+[14:37:25.000] <lth>
+well, on Linux I could possibly use Chromium, but Chrome I'm actually not sure about...
+
+[14:37:38.000] <lth>
+/me ponders that
+
+[14:39:41.000] <lth>
+no, that works
+
+[14:39:47.000] <lth>
+uses a lot of memory though
+
+[14:40:23.000] <bbouvier>
+lol
+
+[15:51:06.000] <nbp>
+sstangl: FYI, MIPS32 does not compile even without my changes, I will try MIPS64.
+
+[16:17:10.000] <nbp>
+jandem: This looks like a meta bug, right? https://bugzilla.mozilla.org/show_bug.cgi?id=1519378
+
+[16:17:12.000] <firebot>
+Bug 1519378 — ASSIGNED, jdemooij⊙mc — Abstract script and pc uses in BaselineCodeGen
+
+[16:18:03.000] <jandem>
+nbp: yeah. It's almost done
+
+[16:35:10.000] <jandem>
+nbp: (I should prioritize my own bugs when I file them to save you some time..)
+
+[16:35:45.000] <nbp>
+jandem: if you want to, I always forget to prioritize mine, but I can blame myself easily ;)
+
+[16:36:00.000] <jandem>
+:)
+
+[17:22:48.000] <sewardj>
+lth: ping?
+
+
+2019-01-25
+[07:14:15.000] <lth>
+sewardj: here now
+
+[07:19:56.000] <sewardj>
+lth: thx; question resolved already.
+
+[07:20:07.000] <sewardj>
+lth: will do reviews this morning, really
+
+[09:50:45.000] <lth>
+/me gets office supplies(!)
+
+[09:51:05.000] <sewardj>
+like, paperclips, you mean?
+
+[10:39:09.000] <lth>
+sewardj: like, packing tape
+
+[10:39:18.000] <lth>
+/me is shipping an old computer
+
+[11:10:33.000] <sewardj>
+/me out for a while
+
+[11:42:19.000] <jandem>
+nbp: prefer having load32SignExtendToPtr in MacroAssembler.h or with its still-platform-specifc siblings?
+
+[11:45:36.000] <jandem>
+actually I need separate implementations for 32-bit and 64-bit
+
+[11:45:46.000] <jandem>
+so it can't go with load32/load16SignExtend etc anyway
+
+[12:04:46.000] <nbp>
+jandem: the preferred way is the one which minimize code and avoid #ifdef.
+
+[12:05:41.000] <jandem>
+nbp: ok, I'm adding it to MacroAssembler.h
+
+[12:05:48.000] <jandem>
+at least then I don't have to fix 'none'
+
+[13:59:20.000] <bbouvier>
+lth, ping?
+
+[13:59:27.000] <lth>
+bbouvier: hi
+
+[13:59:47.000] <bbouvier>
+lth, if i want to guard something on gc features, i should use ENABLE_WASM_GC and ENABLE_WASM_REFTYPES, correct?
+
+[14:00:13.000] <lth>
+depending on what it is, yes
+
+[14:00:25.000] <bbouvier>
+cx->options().wasmGc()
+
+[14:00:27.000] <lth>
+GC itself depends on REFTYPES
+
+[14:00:30.000] <lth>
+hm yes,
+
+[14:00:33.000] <lth>
+that one's tricky
+
+[14:01:19.000] <lth>
+should probably be guarded on WASM_GC
+
+[14:01:27.000] <bbouvier>
+i see it's guarded only on reftypes at the moment
+
+[14:01:30.000] <lth>
+hm
+
+[14:01:42.000] <bbouvier>
+so i'll use this to fix the situation i've caused, but we can look at other options
+
+[14:01:53.000] <lth>
+ok
+
+[14:02:22.000] <lth>
+it's sort of correct that it's guarded on REFTYPES but once stack maps for ion land, it'll definitely be guarded on GC
+
+[14:02:33.000] <bbouvier>
+lth,, r? https://colle.delire.party/?90c8ce15c0e396ac#qQzMj4GEIr8+N+WBNQ4KU3LdiYmZNgUVbOgNqjGy2UY=
+
+[14:02:42.000] <lth>
+right now it's fine to guard on GC, should not cause trouble...
+
+[14:03:03.000] <lth>
+r=me
+
+[14:03:07.000] <bbouvier>
+thanks!
+
+[14:03:19.000] <bbouvier>
+it'd be nice to have something like --disable-wasm-gc and stuff like that
+
+[14:03:41.000] <lth>
+well... is it causing you trouble that we don't?
+
+[14:04:14.000] <bbouvier>
+not much, it's just one minute or two to find how to simulate a non-nightly build locally
+
+[14:04:16.000] <bbouvier>
+really fine
+
+[14:04:54.000] <lth>
+ok
+
+[14:05:33.000] <lth>
+it's a total bug that ENABLE_WASM_GC and ENABLE_WASM_REFTYPES are defined in at least four .mozbuild files, but I've not had the energy to do anything about it
+
+[14:16:57.000] <sewardj>
+lth: ping [frame layout q, low priority]
+
+[14:17:39.000] <lth>
+go ahead
+
+[14:18:31.000] <sewardj>
+lth: https://searchfox.org/mozilla-central/source/js/src/wasm/WasmBaselineCompile.cpp#966
+
+[14:19:02.000] <sewardj>
+lth: this "unspecified" bit .. seems to me to be in the wrong place (in this picture)
+
+[14:19:23.000] <sewardj>
+Isn't it really *above* the Incoming arg area?
+
+[14:19:30.000] <sewardj>
+(if it exists at all?)
+
+[14:20:03.000] <lth>
+didn't your frame alignment patch change how that's done?
+
+[14:20:16.000] <sewardj>
+No.  It just changed the sizeof(Frame)
+
+[14:20:32.000] <sewardj>
+from 3 words to 4
+
+[14:20:55.000] <lth>
+yes, but that had an effect on how alignment was done around the frame boundary, that was the point was it not?
+
+[14:21:37.000] <lth>
+we were computing the sum of some alignment value (what we're looking at here) and the frame size and then rounding that and then stuffing the alignment in the wrong place, weren't we?
+
+[14:21:53.000] <lth>
+and with the frame size 4 that alignment value now has an independent meaning, i thought
+
+[14:22:12.000] <lth>
+/me is open to misremembering / misunderstanding
+
+[14:22:26.000] <sewardj>
+/me is somewhat silent due to also being somewhat unclear
+
+[14:23:05.000] <sewardj>
+I thought the purpose of changing the Frame size was so as to ensure that pushing a Frame doesn't change the 0 %16-ness of the stack.
+
+[14:23:34.000] <sewardj>
+and it appears to be the case that the line of ==== below "unspecified" in the picture, is 0 % 16
+
+[14:24:06.000] <sewardj>
+So, with Frame being 4 words, the FP value also remains 0 % 16.
+
+[14:24:08.000] <lth>
+yes
+
+[14:24:14.000] <sewardj>
+But .. I think this is orthogonal to my question
+
+[14:24:21.000] <lth>
+the alignment i'm talking about is frameAlignAdjustment
+
+[14:24:38.000] <sewardj>
+Imagine that "unspecified" is really there, as the picture shows
+
+[14:25:07.000] <lth>
+the value of t hat variable should be the size of the "unspecified" area
+
+[14:25:09.000] <sewardj>
+then accesses off FP or SP, to read the Incoming arg area, have to incorporate that offset
+
+[14:25:28.000] <lth>
+but yes, it should probably be above the incoming area
+
+[14:25:33.000] <sewardj>
+right!
+
+[14:25:33.000] <lth>
+(checking)
+
+[14:25:37.000] <sewardj>
+I think so anyway
+
+[14:25:51.000] <sewardj>
+'cos only the caller knows how big that "unspecified" is.  Not the callee
+
+[14:25:58.000] <lth>
+yes, in startCallArgs
+
+[14:26:41.000] <lth>
+feel free to fix, r=me
+
+[14:27:08.000] <sewardj>
+lth: will do eventually; currently am just trying to understand.
+
+[14:27:34.000] <lth>
+would also be good not to include sizeof(Frame) in the computation of frameAlignAdjustment, and instead just assert that sizeof(Frame) % JitStackAlignment == 0
+
+[18:09:50.000] <nbp>
+jandem: Are you thinking of using Jit frames for the JIT-ed interpreter?
+
+[18:14:53.000] <jandem>
+nbp: frames are exactly like baseline 
+
+[18:15:27.000] <nbp>
+jandem: ok, so we would have to improve the gdb experience for debugging JIT frames :)
+
+[18:20:31.000] <jandem>
+short term we could add a perf or env var to disable it 
+
+[18:20:42.000] <jandem>
+I agree it's worth improving though 
+
+[18:33:28.000] <jandem>
+er, pref
+
+
+2019-01-28
+[09:48:50.000] <nbp>
+jandem: simple curiosity, why do I see "Herald added a subscriber: jandem" on phabricator?
+
+[09:54:44.000] <jandem>
+nbp: because I have a herald rule that subscribes me to js/src revisions :) 
+
+[09:55:21.000] <nbp>
+isn't that too much noise?
+
+[09:55:36.000] <nbp>
+I did not knew we could do such things.
+
+[09:55:40.000] <jandem>
+I also see all bug traffic. I don't mind
+
+[09:56:01.000] <jandem>
+yeah herald is nice. You can also subscribe to just MIR.h changes for example 
+
+[10:02:22.000] <jandem>
+nbp: (herald also lets you see rules for all users, so you can see mine there somewhere)
+
+[11:24:31.000] <sewardj>
+lth: is there any way to cause some random inter-mixing of functions compiled by baseline vs ion?
+
+[11:25:02.000] <sewardj>
+lth: I ask because I'd like to have a way to test interworking of baseline- and ion- generate stackmaps
+
+[11:27:23.000] <nbp>
+sewardj: add a no-op which cannot be compiled with Ion?
+
+[11:28:19.000] <sewardj>
+nbp: but that would mean I'd have to add the no-ops into the test cases by hand, right?  (or maybe I misunderstand?)
+
+[11:28:31.000] <nbp>
+sewardj: right
+
+[11:35:16.000] <lth>
+sewardj: not really
+
+[11:35:20.000] <lth>
+well
+
+[11:35:22.000] <lth>
+actually
+
+[11:35:43.000] <lth>
+i guess it depends on how randome you want it
+
+[11:36:24.000] <lth>
+we decide on the compiler(s) on a module-by-module basis
+
+[11:36:50.000] <sewardj>
+lth: yes.  So we could interleave at least on that basis
+
+[11:37:07.000] <lth>
+so you could in principle have a ton of single-function modules that get random compilation policies
+
+[11:37:17.000] <lth>
+where the policy is either ion-only or baseline-only
+
+[11:38:02.000] <sewardj>
+lth: the reason I ask is: I now believe my baseline stackmap implementation is slightly wrong.  It's internally self-consistent but (until I fixed it) I think it would have failed when interworking with ion maps.
+
+[11:38:05.000] <lth>
+for random perhaps substitute "based on a command line argument bitstring that determines the outcome of successive coin flips"
+
+[11:38:34.000] <sewardj>
+lth: mhm ok, so we can cook up some machinery to help (later)
+
+[11:38:36.000] <lth>
+/me envisions --wasm-policy="1001001010011100", say
+
+[11:38:56.000] <lth>
+(or an rng seed)
+
+[11:39:32.000] <sewardj>
+Yes.  I see that.  Though would require the resulting module-to-compiler assignments to be deterministic
+
+[11:39:49.000] <lth>
+well, yes
+
+[11:39:58.000] <lth>
+but if you compile one after the other, that should be so
+
+[11:40:17.000] <lth>
+(eg in a script with successive 'new WebAssembly.Module' i would think)
+
+[11:40:21.000] <lth>
+since we're not tiering
+
+[11:40:38.000] <sewardj>
+yes
+
+[11:40:45.000] <lth>
+one could imagine a testing function, wasmSetCompilationPolicyForNextModule()
+
+[11:40:50.000] <sewardj>
+Anyway.  Ok.  Is not a problem as of yet
+
+[11:40:54.000] <lth>
+alright
+
+[11:41:17.000] <lth>
+so what's wrong with existing stack maps?
+
+[11:42:20.000] <sewardj>
+lth: if you look at stackArgAreaSize() that is in WasmBaselineCompile.cpp
+
+[11:42:39.000] <sewardj>
+lth: that computes some size and then rounds it up to the next 16-boundary
+
+[11:42:44.000] <lth>
+yes
+
+[11:43:11.000] <sewardj>
+The stackmap constructor assumed that the rounded-up size is the size of the incoming arg area.
+
+[11:43:50.000] <sewardj>
+But that's wrong; only the unrounded size should be part of the incoming arg area.
+
+[11:44:08.000] <sewardj>
+That came to light on an arm32 case handled by ion
+
+[12:51:38.000] <lth>
+bbouvier: thanks for checking that, i was going to look into it next :)
+
+[12:51:49.000] <lth>
+bbouvier: do you have a little time to look into this today?
+
+[12:51:57.000] <lth>
+(or soonish)
+
+[12:52:59.000] <bbouvier>
+lth, yeah, will maybe do this to distract myself from the differential issue :/
+
+[12:53:07.000] <bbouvier>
+(bug 1522458)
+
+[12:53:09.000] <firebot>
+https://bugzil.la/1522458 — ASSIGNED, bbouvier⊙mc — Behavior regression in z3 prover js demo
+
+[12:58:03.000] <lth>
+hm yes
+
+[12:58:15.000] <lth>
+bbouvier: i've been wondering if that's related to my differential issue...
+
+[12:58:25.000] <lth>
+but it's not very likely (yet) that it is
+
+[12:58:38.000] <lth>
+https://bugzilla.mozilla.org/show_bug.cgi?id=1521939
+
+[12:58:39.000] <firebot>
+Bug 1521939 — NEW, nobody⊙mo — ARM64: failure of a wasm module on m.twitch.tv stream pages
+
+[12:59:32.000] <bbouvier>
+oh yes, i saw that one\
+
+[12:59:36.000] <bbouvier>
+hard bugs incoming these days
+
+[12:59:54.000] <bbouvier>
+lth, do you know if we ship arm64 on the play store these days? i thought not, from reading your bug
+
+[13:00:03.000] <bbouvier>
+so i wonder how the person ran into this
+
+[13:00:31.000] <lth>
+bbouvier: we do ship nightly arm64 android builds on the play store
+
+[13:00:59.000] <bbouvier>
+ha, here we go, i should be able to reproduce then
+
+[15:34:05.000] <bbouvier>
+lth, fyi, posted a patch in the arm64 ion bug, while i don't think it's going to solve the crashes, we can have a look at how they evolve once it's checked in...
+
+[15:34:16.000] <lth>
+ok
+
+[15:34:47.000] <bbouvier>
+the fix i provide is something that's broken during deserialization,
+
+[15:34:54.000] <bbouvier>
+but arm64 can't even serialize wasm code, if i'm not mistaken
+
+[15:56:52.000] <lth>
+bbouvier: it shouldn't
+
+[15:57:27.000] <lth>
+bbouvier: i'm worried that some of the things nbp and sstangl have been doing have uncovered a bug that triggers ion in some case we didn't think about...
+
+[15:59:01.000] <nbp>
+bbouvier: we do ship ARM64 on the play store for nightly versions only.
+
+[15:59:17.000] <nbp>
+(oh … lars already answered)
+
+[15:59:35.000] <nbp>
+it should ride 68.
+
+[16:00:19.000] <lth>
+nbp: did you do something to enable ion on arm64 in the last few days?
+
+[16:00:45.000] <nbp>
+lth: sstangl did made a patch that I reviewd this morning. AFAIK it has not landed yet.
+
+[16:01:04.000] <lth>
+ok
+
+[16:01:22.000] <bbouvier>
+any changes on #ifdefs?
+
+[16:01:43.000] <bbouvier>
+the only thing that could have changed in IonCanCompile is this: https://searchfox.org/mozilla-central/source/js/src/wasm/WasmIonCompile.cpp#4110
+
+[16:02:12.000] <nbp>
+lth: bbouvier: https://bugzilla.mozilla.org/show_bug.cgi?id=1523015 (enable Ion ARM64)
+
+[16:02:16.000] <firebot>
+Bug 1523015 — NEW, sstangl⊙mc — Enable Ion on ARM64 but disable in-browser by pref
+
+[16:02:59.000] <nbp>
+we still have a few wasm test suite failures, which we have not yet investigated.
+
+[16:03:00.000] <lth>
+hm, looks like Luke is blaming some recent IDB work...
+
+[16:33:20.000] <nbp>
+sstangl: Soon we would have to fight for bugs …
+
+[22:29:04.000] <sstangl>
+nbp: that already happened, I went to click "Assign to me" on the div bug, and you had already taken it :P
+
+
+2019-01-29
+[10:46:22.000] <sewardj>
+lth: am I right to understand that any function requiring a wasm::DebugFrame will be handled by the baseline compiler?
+
+[10:46:44.000] <sewardj>
+meaning, wasm::DebugFrame plays no role in the via-ion route?
+
+[10:46:56.000] <lth>
+sewardj: i would have assumed that myself, but i encourage you to verify...
+
+[10:46:59.000] <bbouvier>
+lth, ohones, your last comment in bug 1521939 makes me wonder if the ARM64 issue is an inlining fast path issue...
+
+[10:47:01.000] <firebot>
+https://bugzil.la/1521939 — ASSIGNED, lhansen⊙mc — ARM64: failure of a wasm module on m.twitch.tv stream pages
+
+[10:47:10.000] <lth>
+bbouvier: yes indeed :)
+
+[10:47:14.000] <sewardj>
+lth: ok, will verify
+
+[10:47:46.000] <lth>
+bbouvier: is there a convenient choke point where i can disable optimized stubs while leaving everything else the same?
+
+[10:48:03.000] <bbouvier>
+lth, yes, let me find those
+
+[10:48:39.000] <bbouvier>
+i think we need 3 places (direct ion call, optimized jit -> wasm, optimized wasm -> jit)
+
+[10:48:54.000] <bbouvier>
+alright the time has come for us to make these debugging options and land those
+
+[10:50:19.000] <lth>
+yes, think so
+
+[11:40:59.000] <lth>
+the thing is, *Ion* should not be a factor here
+
+[11:41:23.000] <lth>
+because (a) this was a problem before Ion was on by default
+
+[11:41:40.000] <lth>
+and (b) only disabling Ion does not fix the problem, both JITs must be disabled
+
+[11:41:58.000] <lth>
+so the path we're looking for is not ion-dependent per se
+
+[11:42:14.000] <lth>
+eg the optimization in MCallOptimize should not matter
+
+[11:42:36.000] <bbouvier>
+ok, might be the generic jit entry then
+
+[11:42:49.000] <bbouvier>
+it's used also by the js baseline compiler to enable fast calls
+
+[11:43:12.000] <bbouvier>
+lth, i've got a diff that i'll share with you before uploading a patch
+
+[11:43:16.000] <lth>
+ok
+
+[11:43:23.000] <bbouvier>
+(the current patch uses getenv instead of proper JitOptions etc)
+
+[11:43:41.000] <lth>
+ok, since this is Android I'll probably have to hardcode a few things :)
+
+[11:46:00.000] <bbouvier>
+alright, i tested it for my bug and it works fine for debugging
+
+[11:46:17.000] <bbouvier>
+(this confirms that i need both ion to wasm and fast jit to wasm entries to reproduce my bug... oh well)
+
+[11:48:15.000] <lth>
+joy
+
+[11:49:48.000] <bbouvier>
+lth, i ni?'d you on the patch so you can retrieve it
+
+[11:49:55.000] <bbouvier>
+/me away for lunch, bon appétit y'all
+
+[11:50:06.000] <lth>
+/me testing now
+
+[12:30:24.000] <bbouvier>
+lth, thanks for confirming! just to be clear: when you say "this patch makes the problem go away", you did set some of the env variables, right? otherwise my patch is buggy, it shouldn't affect behavior by default
+
+[12:32:06.000] <lth>
+bbouvier: i don't have access to any environment variables.  i just changed all the getenv conditions to "true"
+
+[12:32:30.000] <lth>
+bbouvier: i'm now trying to enable selectively to see if i can figure out which ones matter for me
+
+[12:32:33.000] <bbouvier>
+i see, thanks
+
+[12:32:52.000] <bbouvier>
+lth, you're very right that having more about:config prefs would be nice for this (and to disable gc poisoning)
+
+[12:33:36.000] <lth>
+yes, env vars don't work so well on these mobile systems
+
+[13:59:57.000] <lth>
+/me out until tomorrow
+
+[16:51:07.000] <sewardj>
+nbp: ping
+
+[16:53:16.000] <nbp>
+sewardj: pong
+
+[16:54:05.000] <sewardj>
+nbp: in js/src/jit/IonAnalysis.cpp, there's a function  bool IsResumableMIRType(MIRType type)
+
+[16:54:40.000] <sewardj>
+nbp: for the new value MIRType::RefOrNull .. I have no idea what that function should return
+
+[16:54:50.000] <sewardj>
+nbp: can you have a look?
+
+[16:55:24.000] <nbp>
+/me looking in 5 minutes.
+
+[16:55:37.000] <sewardj>
+nbp: no hurry
+
+[16:55:39.000] <sewardj>
+(thx)
+
+[16:58:22.000] <nbp>
+sewardj: This function is meant to check whether we can encode the returned value of an instruction in a snapshot.
+
+[16:58:31.000] <nbp>
+sewardj: with an RValueAllocation
+
+[16:58:33.000] <nbp>
+https://searchfox.org/mozilla-central/source/js/src/jit/Snapshots.h#36
+
+[16:58:38.000] <sewardj>
+er, ok
+
+[16:58:49.000] <nbp>
+sewardj: I think it is safe to return false for any WASM-only type.
+
+[17:00:04.000] <sewardj>
+nbp: ok, thanks.  I guessed |true|, but it doesn't seem to matter, since that function has never been called with arg=MIRType::RefOrNull in my testing
+
+
+2019-01-30
+[14:21:03.000] <lth>
+jandem, bbouvier, nbp: feeling a little paranoid about the use of ScratchDoubleReg
+
+[14:21:25.000] <lth>
+this seems to be used fairly freely by the macroassembler but also at higher levels, and neither code acquires the ScratchDoubleScope
+
+[14:21:32.000] <nbp>
+lth: lucky you if that's the only thing ;)
+
+[14:21:38.000] <lth>
+hehe
+
+[14:22:11.000] <lth>
+the context is bug 1521939, bug 1522458, of course
+
+[14:22:13.000] <firebot>
+https://bugzil.la/1521939 — ASSIGNED, lhansen — ARM64: failure of a wasm module on m.twitch.tv stream pages
+
+[14:22:15.000] <firebot>
+https://bugzil.la/1522458 — ASSIGNED, bbouvier — Behavior regression in z3 prover js demo
+
+[14:22:25.000] <lth>
+which could be some bailout thing or could be some value conversion thing but anyway involves the wasm stubs
+
+[14:22:29.000] <lth>
+and the wasm stubs use this register
+
+[14:22:35.000] <lth>
+and the macroassemblers do, too
+
+[14:22:45.000] <nbp>
+The problem I have with the scratch register scope is that you have no way to say that you stop using it at the instruction level.
+
+[14:22:54.000] <lth>
+nbp: well, yes
+
+[14:23:30.000] <nbp>
+lth: FYI, I am currently investigating https://bugzilla.mozilla.org/show_bug.cgi?id=1522298
+
+[14:23:32.000] <firebot>
+Bug 1522298 — ASSIGNED, nicolas.b.pierron⊙mc — ARM64: Crash in wasm/builtin.js
+
+[14:23:38.000] <nbp>
+lth: minimizing the test case right now.
+
+[14:24:11.000] <lth>
+hm interesting
+
+[14:24:47.000] <lth>
+anyway it's true that *sometimes* the scopes get in the way but *usually* they do not
+
+[14:25:05.000] <lth>
+but right now it's a free-for-all with how the register's used
+
+[14:25:24.000] <lth>
+(plus sometimes it's the same as the ScratchFloat32Reg and sometimes it's not)
+
+[14:27:36.000] <nbp>
+it almost sounds that we could run some static analysis to figure this out.
+
+[14:27:55.000] <nbp>
+but this would require to know which instructions are reading/writting registers.
+
+[14:34:01.000] <bbouvier>
+lth, OOL conversion paths definitely are suspicious
+
+[14:34:11.000] <lth>
+bbouvier: yes
+
+[14:34:23.000] <lth>
+bbouvier: i'm going through and adding some scopes where i can right now, looks like a modest job
+
+[14:34:36.000] <lth>
+bbouvier: may ask to land it even if it does not uncover anything...
+
+[14:36:09.000] <bbouvier>
+lth, yeah, happy to review such a patch, it makes a lot of sense
+
+[14:37:10.000] <bbouvier>
+/me is currently implementing debug traces for wasm codegen, so we can see incoming arguments and outcoming return values of every function call
+
+[15:10:55.000] <bbouvier>
+good news: my patch is able to print wasm function names next to the wasm function call
+
+[15:11:03.000] <bbouvier>
+bad news: i did not implement this feature????
+
+[15:13:50.000] <bbouvier>
+good news: it was just random bytes, as expected
+
+[15:16:25.000] <lth>
+over on my side of the fence, with my changes i'm seeing a few test failures, but it'll take a while for the test to run to completion and then some time more to verify that they are not bugs in my code
+
+[15:45:20.000] <sewardj>
+bbouvier: I have a strange problem after rebasing.  arm32/64 simulator shell builds report a missing name (WebAssembly)
+
+[15:45:34.000] <sewardj>
+bbouvier: but the x86 32/64 builds are fine.
+
+[15:46:02.000] <sewardj>
+bbouvier: have you seen anything like that?
+
+[15:50:05.000] <bbouvier>
+sewardj, oops, let me check
+
+[15:51:24.000] <sewardj>
+bbouvier: https://paste.fedoraproject.org/paste/o7MxNrPBSjtok5JDlBtZQA
+
+[15:51:29.000] <sewardj>
+is the testcase
+
+[15:52:37.000] <bbouvier>
+sewardj, might just be a compilation artifact, i saw something like that when working on the shell flags
+
+[15:52:45.000] <bbouvier>
+sewardj, does it happen again after a clobber build?
+
+[15:53:01.000] <sewardj>
+bbouvier: yes, this is from-clean build of m-c, with no patches applied
+
+[15:53:01.000] <bbouvier>
+sewardj, fwiw i checked locally and WebAssembly is enabled on my arm32 simulator
+
+[15:53:13.000] <bbouvier>
+sewardj, no ccache involved?
+
+[15:53:31.000] <sewardj>
+bbouvier: ah, there is definitely ccache involved
+
+[15:54:15.000] <sewardj>
+this would surely imply a bug in ccache
+
+[15:54:23.000] <sewardj>
+But I can nuke the ccache and try again, yes
+
+[15:55:22.000] <bbouvier>
+ccache -C
+
+[15:55:39.000] <bbouvier>
+sewardj, and let me know if this reproduces afterwards, it might be i'm not using the same configure flags
+
+[15:56:56.000] <sewardj>
+bbouvier: rebuilding
+
+[16:03:46.000] <sewardj>
+bbouvier: that didn't fix it.
+
+[16:05:11.000] <bbouvier>
+sewardj, aouch, what's your configure line please?
+
+[16:06:28.000] <sewardj>
+bbouvier: https://colle.delire.party/?d2cb985579781cb5#9c3aY+QbX5Ng5Lg2ejwguZ+pedT88T+KYbcV4+p+bPw=
+
+[16:08:12.000] <bbouvier>
+sewardj, can you step in HasCompilerSupport and see why it returns false? https://searchfox.org/mozilla-central/source/js/src/wasm/WasmJS.cpp#74
+
+[16:11:46.000] <sewardj>
+bbouvier: doing so ..
+
+[16:14:47.000] <sewardj>
+bbouvier: it exits via the isLockfree8() condition
+
+[16:17:13.000] <bbouvier>
+lth, ^
+
+[16:17:37.000] <bbouvier>
+sounds related to the email Lars send to dev internals
+
+[16:20:40.000] <sewardj>
+bbouvier: do you have a link to that?  I am on dev-platform but not dev-internals
+
+[16:26:38.000] <bbouvier>
+sewardj, https://lists.mozilla.org/listinfo/dev-tech-js-engine
+
+[16:26:54.000] <bbouvier>
+https://groups.google.com/forum/#!topic/mozilla.dev.tech.js-engine/J4yD9CUtn6g in particular
+
+[16:28:13.000] <sewardj>
+bbouvier: thx; reading ..
+
+[16:31:16.000] <sewardj>
+bbouvier: that does indeed sound related
+
+[16:40:50.000] <nbp>
+lth: bbouvier: ok I have a 25 lines Ion ARM64 Segv with WASM and float32.
+
+[16:58:16.000] <bbouvier>
+cool!
+
+[18:03:47.000] <nbp>
+bbouvier: This seems to be a frame descriptor issue, I will double check by hand, and then make an instrumented build to triple check and figure out the location it corresponds to.
+
+[18:07:24.000] <nbp>
+bbouvier: hum it might just be an error in the iterator type, using an iterator of the wrong type which sum to 0x10 less than expected.
+
+[21:33:52.000] <lth>
+sewardj: yeah, probably my fault, simulators are weird... we can discuss in the morning
+
+[21:41:14.000] <sewardj>
+lth: cool. thx
+
+
+2019-01-31
+[07:08:15.000] <sewardj>
+lth: hi
+
+[07:08:23.000] <lth>
+yo
+
+[07:09:00.000] <sewardj>
+lth: I commented out the "if (!jit::AtomicOperations::isLockfree8())" bit in wasm::HasCompilerSupport as a workaround, but that doesn't entirely "fix" the problem
+
+[07:09:46.000] <sewardj>
+... it eventually MOZ_CRASHes in a dummy implementation of uint64_t AtomicOperations::loadSeqCst
+
+[07:10:06.000] <lth>
+right
+
+[07:10:18.000] <lth>
+simulators are weird...
+
+[07:10:33.000] <lth>
+let me think about this for a few minutes, I know what the problem is but I have to consider how best to fix it
+
+[07:11:04.000] <sewardj>
+sure. fwiw, arm64 also fails: https://treeherder.mozilla.org/#/jobs?repo=try&revision=9fc2807125a38ace222459e83b9b0ba3bd69d7dd
+
+[07:11:11.000] <lth>
+hm, should not...
+
+[07:11:43.000] <lth>
+ah
+
+[07:12:53.000] <lth>
+ok, give me 15 minutes or so, i'm in the middle of a thing I can't easily interrupt
+
+[07:14:02.000] <sewardj>
+'s fine
+
+[07:18:05.000] <lth>
+sewardj: https://bugzilla.mozilla.org/show_bug.cgi?id=1524178
+
+[07:18:06.000] <firebot>
+Bug 1524178 — ASSIGNED, lhansen⊙mc — feeling-lucky atomics fallbacks should consider simulators specially so as to handle wasm
+
+[07:24:19.000] <sewardj>
+lth: interesting paper on wasm perf just forwarded by njn
+
+[07:24:28.000] <sewardj>
+/me will peruse
+
+[08:00:17.000] <sewardj>
+lth: (random comment) for the arm32 simulator, is it possible just to write a bit of inline assembly in c++, that uses cmpxchg8b ?
+
+[08:00:29.000] <lth>
+sewardj: it's not that hard
+
+[08:00:34.000] <lth>
+sewardj: testing now
+
+[08:00:38.000] <sewardj>
+k, cool
+
+[08:15:24.000] <lth>
+sewardj: patch up, lmk
+
+[08:17:25.000] <sewardj>
+lth: thx
+
+[08:18:14.000] <bbouvier>
+sewardj, hi there! we've discussed the paper on #wasm the other day, you might be interested to join this channel
+
+[08:19:33.000] <sewardj>
+bbouvier: ah, thx.  I will add that channel to my join-at-start list
+
+[08:45:57.000] <bbouvier>
+lth, ping
+
+[08:48:29.000] <lth>
+bbouvier: poing
+
+[08:48:35.000] <bbouvier>
+good morning!
+
+[08:48:35.000] <lth>
+(sproing?)
+
+[08:48:37.000] <lth>
+hi :)
+
+[08:48:49.000] <sewardj>
+quantum superposition of ping and pong
+
+[08:48:58.000] <bbouvier>
+lth, re bug 1523876, you're asking for a new feature, right? i was just proposing to migrate the flags, so far
+
+[08:48:59.000] <firebot>
+https://bugzil.la/1523876 — NEW, nobody⊙mo — Testing: replace test-also-wasm* directives by test-also
+
+[08:49:14.000] <bbouvier>
+the existent test-also-wasm-baseline etc don't do anything with respect to wasm gc
+
+[08:49:39.000] <bbouvier>
+lth, so if you're ok with this, we could have the new feature as a new bug?
+
+[08:49:52.000] <lth>
+yes, new feature
+
+[08:50:04.000] <lth>
+yes, new bug ok, i knew i couldn't sneak it past you
+
+[08:50:08.000] <lth>
+(worth trying)
+
+[08:50:19.000] <bbouvier>
+worth a try!
+
+[08:50:31.000] <lth>
+i seem to remember i filed a bug but then closed it again, let me look...
+
+[08:50:34.000] <bbouvier>
+/me recently reads that scope creep was one of the worst problems of software development
+
+[08:50:48.000] <bbouvier>
+s/reads/read/, duh i can no english
+
+[08:51:23.000] <lth>
+must have closed it...
+
+[08:56:05.000] <sewardj>
+lth: that seems to work.  Thanks.
+
+[08:56:09.000] <sewardj>
+/me shoves the stack back on try
+
+[08:56:12.000] <lth>
+ok
+
+[08:56:23.000] <lth>
+sewardj: when we know for sure i'll ask for an r+...
+
+[09:41:05.000] <bbouvier>
+lth, does the ARM simulator issue mean that we don't have any wasm testing for arm on treeherder at the moment?
+
+[09:41:14.000] <bbouvier>
+since we skip tests if we don't have wasm support
+
+[09:41:30.000] <lth>
+bbouvier: well, we actually test on device too
+
+[09:41:39.000] <lth>
+bbouvier: but yes, testing is not what it needs to be at the moment
+
+[09:41:43.000] <bbouvier>
+hmm, maybe we should add a very simple test that platforms that are supposed to have support do have support
+
+[09:41:50.000] <bbouvier>
+lth, good point for devices
+
+[09:42:03.000] <lth>
+bbouvier: yes, a safeguard would have caught this and would be good to have probably
+
+[09:42:36.000] <sewardj>
+bbouvier: ah, yes.  I had been wondering how this problem didn't get found by treeherder
+
+[09:42:56.000] <bbouvier>
+lth, now this test should live in its own directory  otherwise it gets the default directives.txt and is skipped if there's no wasm support, heh
+
+[09:43:09.000] <bbouvier>
+sewardj, yeah me too
+
+[09:46:16.000] <lth>
+sewardj: is that patch working out ok?
+
+[09:49:03.000] <sewardj>
+lth: it looked OK on local testing, and (/me looks at try run ..)
+
+[09:50:14.000] <sewardj>
+lth: yes, I'm pretty sure it's OK
+
+[09:53:17.000] <sewardj>
+lth: let's let try grind away at it for another hour or so, at least till all the build jobs are completed
+
+[09:53:39.000] <lth>
+sewardj: no rush, but would be good to land it this week if we can
+
+[09:54:00.000] <sewardj>
+oh, sure.  today, even.
+
+[10:06:23.000] <sewardj>
+lth: am looking at your memFill/Copy/Init semantics-update patch
+
+[10:06:30.000] <lth>
+ok
+
+[10:07:12.000] <sewardj>
+lth: the change from CheckedInt<> to uint64, in the calculations .. what's the rationale?
+
+[10:07:25.000] <lth>
+sewardj: see the commit message
+
+[10:07:35.000] <sewardj>
+In particular I am concerned that if we ever implement 64 bit memories then we'll have to reintroduce CheckedInt
+
+[10:07:36.000] <lth>
+sewardj: basically, arithmetic overflow is not a valid reason for throwing
+
+[10:07:52.000] <lth>
+sewardj: if we implement 64-bit memories we are going to have to do an immense amount of work anyway
+
+[10:08:05.000] <sewardj>
+well, that is true
+
+[10:08:16.000] <lth>
+sewardj: please read the commit msg carefully, it should be all there
+
+[10:08:42.000] <sewardj>
+yeah, I did see that para actually, didn't fully take it on board. sorry
+
+[10:09:24.000] <lth>
+npo
+
+[10:09:27.000] <lth>
+sigh
+
+[10:09:29.000] <lth>
+no problem
+
+[11:02:11.000] <sewardj>
+lth: ok, the sim patch looks good. r+'d.
+
+[11:05:52.000] <lth>
+sewardj: excellent
+
+[11:28:30.000] <sewardj>
+/me -> lunch
+
+[13:20:34.000] <bbouvier>
+lth, did you patch in bg 1523941 find anything?
+
+[13:25:26.000] <lth>
+bbouvier: nothing important
+
+[13:26:01.000] <lth>
+bbouvier: it did find one issue on ARM but that turned out to be correct-by-accident, so...
+
+[13:27:23.000] <bbouvier>
+lth, hah, ok thanks
+
+[13:31:30.000] <lth>
+bbouvier: so are we waiting for nbp to finish his analysis, in case that's the problem?
+
+[13:33:19.000] <bbouvier>
+lth, well, in parallel i'm still working on the spewing, in case it helps any of us
+
+[13:33:39.000] <lth>
+ok
+
+[13:33:43.000] <bbouvier>
+lth, i've got something that prints the arguments / return values of each call, but it messes with spaces and there seems to be ordering problems, so i'm looking into this
+
+[13:33:57.000] <bbouvier>
+lth, but this should help catch the source of divergence in my test case
+
+[13:33:57.000] <lth>
+hm ok
+
+[13:34:32.000] <bbouvier>
+it might be a bit overkill, but since it seems that all of us have done this in the past...
+
+[13:34:45.000] <bbouvier>
+lth, btw, do you think it's reasonable to leak created strings in this debugging mode?
+
+[13:35:09.000] <bbouvier>
+(keeping them alive and serializable is a terribly sad thing to do, considering this is just for debugging purposes)
+
+[13:35:28.000] <lth>
+bbouvier: probably ok, unless we oom...
+
+[13:35:38.000] <lth>
+or change the heap dynamics too much...
+
+[13:36:03.000] <bbouvier>
+just pod mallocs all the way
+
+[13:36:15.000] <lth>
+probably ok
+
+[16:38:56.000] <nbp>
+lth: When I see the huge dependency list of https://bugzilla.mozilla.org/show_bug.cgi?id=1451850 , I think we really really want to have SAB enabled.
+
+[16:38:57.000] <firebot>
+Bug 1451850 — NEW, nobody⊙mo — [meta] Project Fission
+
+[18:56:45.000] <lth>
+nbp: a good point, that.  i think we're very close.
+
+[19:09:46.000] <nbp>
+jandem: Would you think it would be acceptable to set a Load alias set to MCopyElementForWrite, even if this is a VMCall?
+
+[19:10:00.000] <nbp>
+^ MMaybeCopyElementsForWrite
+
+[19:10:23.000] <nbp>
+I would think that this is kind of fine as this is like any other form of allocation.
+

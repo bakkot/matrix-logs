@@ -1,0 +1,457 @@
+2019-07-01
+[09:45:08.000] <bbouvier>
+lth, ping
+
+[09:45:18.000] <lth>
+bbouvier: hey
+
+[09:45:21.000] <bbouvier>
+lth, i think what you claim in the commit message of bug 1561747 is incorrect
+
+[09:45:22.000] <firebot>
+https://bugzil.la/1561747 — ASSIGNED, lhansen⊙mc — Planning to use bulk memory in pthreads toolchain
+
+[09:45:39.000] <bbouvier>
+lth, namely, you'd need to change the moz.configure file so that bulk memory ops depend on shared memory
+
+[09:46:04.000] <bbouvier>
+the part i think is incorrect being: "This patch keeps bulk memory enabled on Nightly but additionally enables it on other channels if shared memory has been enabled by the flag."
+
+[09:46:09.000] <lth>
+hm
+
+[09:46:17.000] <lth>
+i will investigate
+
+[09:46:33.000] <bbouvier>
+https://searchfox.org/mozilla-central/source/js/moz.configure#482
+
+[09:46:42.000] <lth>
+shared memory is enabled everywhere, it's just off by a switch on non-nightly
+
+[09:47:12.000] <lth>
+i see your point
+
+[09:47:45.000] <bbouvier>
+yeah, this will only be available on Nighlty, unless for people building their own Firefox with the configure flag
+
+[09:47:47.000] <lth>
+the thing is, with the change i just made, this #ifdef doesn't control the feature any more
+
+[09:47:58.000] <lth>
+it only controls how the feature is enabled in some contexts
+
+[09:48:17.000] <bbouvier>
+do you still use ENABLE_WASM_BULKMEM_OPS in your patch?
+
+[09:48:23.000] <bbouvier>
+(the #ifdef)
+
+[09:48:26.000] <lth>
+yes, but very narrowly
+
+[09:49:08.000] <lth>
+so, if the switch is on then the feature is on, otherwise the feature checks the shared memory enablement flag
+
+[09:50:12.000] <lth>
+thus bulk data is on-by-default in nightly but it is still available in other channels because the code is always compiled in
+
+[09:50:42.000] <bbouvier>
+i see, this makes sense!
+
+[09:51:07.000] <bbouvier>
+well, sorry for the ping, it worked fine in the first place, should have read the code
+
+[09:51:37.000] <lth>
+:)
+
+[09:51:49.000] <lth>
+/me is happy for additional reviews, always
+
+[12:06:27.000] <bbouvier>
+lth, wait, we do support multiple tables in Spidermonkey? That's great!
+
+[12:06:37.000] <bbouvier>
+it's been a while i haven't followed the C++ code...
+
+[12:06:39.000] <lth>
+:)
+
+[12:06:48.000] <lth>
+reftypes have had multiple tables for a while
+
+[12:08:53.000] <bbouvier>
+lth, so from looking at WasmValidator.cpp (would you r+ a patch renaming this WasmDecode.cpp?), it seems we support multiple tables even without anyref, right?
+
+[12:09:30.000] <bbouvier>
+/me wants to see if this works in Cranelift without further Cranelift changes
+
+[12:12:01.000] <lth>
+should really not be exposed without reftypes being enabled
+
+[12:12:17.000] <lth>
+/me is not keen on that renaming because he doesn't see the point, really
+
+[12:13:49.000] <bbouvier>
+the suggested renaming was because the file does more decoding than validating, but anyways
+
+
+2019-07-03
+[12:11:59.000] <lth>
+/me is out for the rest of the day
+
+[14:58:32.000] <djvj>
+saw this: https://chromium.googlesource.com/v8/v8/+/refs/heads/roll/src/arm64/cpu-arm64.cc
+
+[14:58:35.000] <djvj>
+tcampbell: ^--
+
+[14:58:45.000] <djvj>
+nbp: iain: ^--
+
+[14:59:39.000] <djvj>
+need to compare it to our code but it seems a bit more involved.
+
+[15:00:12.000] <djvj>
+or maybe that's just an effect of them putting the loop itself into assembly.
+
+[15:06:43.000] <iain>
+The corresponding code is here: https://searchfox.org/mozilla-central/source/js/src/jit/arm64/vixl/MozCpu-vixl.cpp#129-190
+
+[15:06:53.000] <iain>
+I think most of the difference is putting the loop in assembly.
+
+[15:08:49.000] <iain>
+Lines 101-105 are the interesting ones.
+
+[15:09:30.000] <iain>
+They have:
+
+[15:09:35.000] <iain>
+https://irccloud.mozilla.com/pastebin/BtlRUahP/
+
+[15:09:55.000] <iain>
+We have: 
+
+[15:10:01.000] <iain>
+https://irccloud.mozilla.com/pastebin/WKw7nbUj/
+
+[15:10:34.000] <iain>
+That might be our problem?
+
+[15:10:44.000] <iain>
+djvj nbp ^
+
+[15:20:57.000] <djvj>
+ iain: looked at it for a bit.  I don't think so.  The extra [*line] [*size] annotations are covering the fact that their assembly block updates an entire memory range.  We use single-line "[dline] r (dline)" and "[iline] r (iline)" individually within each of the loops.
+
+[15:24:42.000] <djvj>
+iain: ok let me take that back.  They're using `dsize` and `isize`, which only specify the length of one cache line, not the entire length.
+
+[15:28:05.000] <nbp>
+From the ARM documentation isb does not take any argument, I have no idea what these square brackets are supposed to mean in inline assembly.
+
+[15:28:17.000] <nbp>
+I though thet were meant for variable bindings.
+
+[15:28:47.000] <nbp>
+iain: djvj: These are just variable bindings for the inline assembly.
+
+[15:28:49.000] <djvj>
+yeah, they are.
+
+[15:29:06.000] <djvj>
+they're read/writing the dline and iline, and reading dsize and isize, so they annotate it.
+
+[15:29:18.000] <djvj>
+otherwise the functionality looks exactly the same.
+
+[15:29:47.000] <djvj>
+sigh
+
+[15:29:52.000] <iain>
+Possibly dumb question: the annotations are for the benefit of the alias information of the surrounding compiler, and don't affect the instructions generated: true/false?
+
+[15:30:15.000] <nbp>
+I will send the email to luke, in case he can get contact from the v8 person.
+
+[15:37:09.000] <djvj>
+iain: can't confirm with authority, but that's my impression too.
+
+[15:37:14.000] <iain>
+Oh, I get it. They're using a single assembly block, so they have all of the inputs/outputs in one place at the end of that block, whereas we are using multiple assembly blocks with individual operands.
+
+[15:37:22.000] <sewardj>
+what was the question?
+
+[15:37:55.000] <djvj>
+sewardj: the "true/false?" at the end of the earlier comment.
+
+[15:37:58.000] <sewardj>
+sounds line some inline-assembly thing
+
+[15:38:09.000] <sewardj>
+djvj: I don't have the context; I just reconnnected
+
+[15:38:25.000] <djvj>
+yeah it's a red herring.  Life is indeed hard after all
+
+[15:38:40.000] <iain>
+sewardj: We're comparing our arm64 code (https://searchfox.org/mozilla-central/source/js/src/jit/arm64/vixl/MozCpu-vixl.cpp#129-190) to V8's (https://chromium.googlesource.com/v8/v8/+/refs/heads/roll/src/arm64/cpu-arm64.cc).
+
+[15:39:08.000] <djvj>
+sewardj: ah, didn't notice.  We're at a bit of an impasse with what we think are icache related crashes.
+
+[15:39:45.000] <djvj>
+sewardj: largely happening on ARM64, but some volume on ARM as well.
+
+[15:40:03.000] <djvj>
+sewardj: https://bugzilla.mozilla.org/show_bug.cgi?id=1550525#c16
+
+[15:40:04.000] <firebot>
+Bug 1550525 — DUPLICATE, kvijayan⊙mc — Crash in [@ js::LiveSavedFrameCache::~LiveSavedFrameCache]
+
+[15:43:58.000] <iain>
+Cross-referencing the gcc inline-assembly docs (https://gcc.gnu.org/onlinedocs/gcc/Extended-Asm.html) with the code, I think the only difference is that they're writing the entire loop in assembly, so they have read/write dependencies on dline (and a read dependency on end), whereas we only have read dependencies in our assembly snippets because the loops
+
+[15:43:58.000] <iain>
+are in C++.
+
+[15:44:24.000] <iain>
+tl;dr: Looks like this is a dead end?
+
+[15:44:38.000] <djvj>
+iain: yep.
+
+
+2019-07-08
+[08:20:17.000] <lth>
+nbp: sstangl: do either of you have a Lenovo Yoga device?  I have a strange perf bug on Win-on-ARM64 (only) that I need somebody to look into
+
+[08:20:29.000] <lth>
+https://bugzilla.mozilla.org/show_bug.cgi?id=1563950
+
+[08:20:31.000] <firebot>
+Bug 1563950 — UNCONFIRMED, nobody⊙mo — Slow WebAssembly threading with dav1d wasm build on Windows ARM64
+
+[08:20:54.000] <lth>
+(actually any jit engineer with this device would be fine :)
+
+[12:01:08.000] <nbp>
+lth: I do.
+
+[12:01:36.000] <lth>
+nbp: do you think you can look into that problem to see what's going on?  it's mysterious
+
+[14:13:55.000] <sstangl>
+I have one also.
+
+[14:19:06.000] <lth>
+sstangl: ok
+
+[14:19:12.000] <lth>
+sstangl: sounds like this is lower priority atm
+
+[15:23:18.000] <evilpie>
+do we support webassembly on arm 64?
+
+[15:23:37.000] <bbouvier>
+evilpie, yep
+
+[15:23:45.000] <bbouvier>
+wasm baseline compiler only
+
+[15:25:48.000] <evilpie>
+oh I see, I saw some tweet about bad wasm perf on arm64, but I can't find it anymore (of course)
+
+[16:20:08.000] <lth>
+evilpie: we're aware of it, but there's not much to be done about it at the moment
+
+[16:20:45.000] <lth>
+nbp: do you have patches outstanding on github that you've asked me to review? my github search of review requests doesn't find anything
+
+[16:20:49.000] <lth>
+(but i don't trust it)
+
+[16:20:56.000] <lth>
+(it's let me down before)
+
+[16:28:21.000] <lth>
+nbp: by the way, here's my code for splitting: https://github.com/lars-t-hansen/cranelift/blob/greedy_regalloc/cranelift-codegen/src/regalloc/branch_splitting.rs
+
+[16:28:35.000] <lth>
+(only does the side exit work, not the work for end-of-block jumps yet)
+
+[16:32:12.000] <nbp>
+lth: https://github.com/CraneStation/cranelift/pull/816
+
+[16:32:32.000] <lth>
+sigh, github makes me sad
+
+[16:32:58.000] <lth>
+nbp: don't you need to re-request the review for me to see it?
+
+[16:34:17.000] <lth>
+i guess when i added comments it sort of killed the review request, that seems like a misfeature
+
+[16:34:50.000] <lth>
+/me re-requests the review himself
+
+[16:40:36.000] <nbp>
+lth: Thanks for the branch splitting code, I will try it, and report back, and maybe just ask you to make the PR.
+
+[16:41:19.000] <nbp>
+lth: I thought I only had to re-request for review, when it was rejected.
+
+[16:41:29.000] <sewardj>
+lth: hey.  Here's a bit of good news.  CL + reload-cleanup patch does better than Ion on fib and rust-fannkuch.
+
+[16:41:51.000] <sewardj>
+I'll profile in more detail and send mail.  The other 4 are still dismal though
+
+[16:44:13.000] <lth>
+sewardj++
+
+[17:18:57.000] <tcampbell>
+sstangl: Does |masm.load32(..., foo);| zero-exend on arm64?
+
+[17:19:08.000] <tcampbell>
+.. zero-extend to 64-bits
+
+[17:23:06.000] <sstangl>
+tcampbell: yes, all 32-bit operations zero-extend.
+
+[17:23:34.000] <tcampbell>
+ah good. thanks
+
+
+2019-07-10
+[07:50:05.000] <bbouvier>
+lth, morning, are you investigating bug 1524951? 
+
+[07:50:07.000] <firebot>
+https://bugzil.la/1524951 — REOPENED, nobody⊙mo — Cranelift: Crash in js::WasmMemoryObject::volatileMemoryLength
+
+[07:50:15.000] <lth>
+bbouvier: not any more
+
+[07:50:27.000] <lth>
+/me is doing some triage work
+
+[07:50:53.000] <bbouvier>
+lth, okay
+
+[08:33:12.000] <lth>
+https://bugzilla.mozilla.org/show_bug.cgi?id=1561127 looks like some terrible register allocator pessimization
+
+[08:33:13.000] <firebot>
+Bug 1561127 — NEW, nobody⊙mo — Explosive Ion memory use on page using WebAssembly
+
+[09:14:04.000] <bbouvier>
+lth, this matches luke's intuition from an earlier comment
+
+[09:14:07.000] <bbouvier>
+" In my experience, the usual culprit is large functions with many loops and many local variables (which tends to produce quadratic creation of phi nodes in SSA-based compilers)."
+
+[09:27:09.000] <lth>
+bbouvier: yeah, possibly, though in this case it looks more like move nodes than phis, per se.  anyway it's pretty bad and we may need some kind of fail-safe.
+
+
+2019-07-22
+[08:14:04.000] <sewardj>
+jandem: is there any guidance about how to debug problems with simulated OOM conditions?
+
+[08:14:44.000] <jandem>
+sewardj: there's some info here: https://developer.mozilla.org/en-US/docs/Mozilla/Projects/SpiderMonkey/Hacking_Tips#How_to_debug_oomTest()_failures
+
+[08:14:54.000] <sewardj>
+jandem: I am staggering around dazedly in builtins/TestingFunctions.cpp, struct OOMSimulator etc, trying to find a place where (presumably) an allocation is forced to fail
+
+[08:15:04.000] <sewardj>
+/me looks
+
+[08:16:18.000] <sewardj>
+jandem: ah.  That looks like the info I need.  Thx.
+
+[08:17:02.000] <jandem>
+on linux if you have it under rr and can break at js_failedAllocBreakpoint (as documented there), you could reverse continue to find the last instance
+
+[08:17:04.000] <jandem>
+sewardj: np
+
+[08:57:27.000] <sewardj>
+jandem: hmm, with OOM_VERBOSE, it shows a bunch of iterations happened, but there's no "failure" point, I think because the failure is actually a leak
+
+[08:57:36.000] <sewardj>
+jandem: https://paste.mozilla.org/5G2iNoG6 -- maybe I misinterpret?
+
+[08:58:20.000] <jandem>
+sewardj: do you fail an assertion or crash somewhere? that's the kind of thing the documentation there helps with
+
+[08:58:43.000] <jandem>
+if it leaks silently I'm not sure what's the easiest way to track it down, maybe leaksanitizer?
+
+[08:59:12.000] <sewardj>
+jandem: no, there's no assertion or crash.  The problem is that lsan/asan reports a leak
+
+[08:59:53.000] <jandem>
+hm then breaking at js_failedAllocBreakpoint is less useful because it could have leaked at any of those iterations
+
+[09:00:07.000] <jandem>
+(for crashes/asserts it's usually the last one that's interesting)
+
+[09:00:12.000] <sewardj>
+right.
+
+[09:00:41.000] <sewardj>
+So I guess I need some kind of binary search (or something) to establish which failed allocation actually causes the leak
+
+[09:02:20.000] <jandem>
+just curious, does the leaked thing have complicated ownership rules? I find the LSan reports to be pretty helpful on their own usually
+
+[09:03:29.000] <sewardj>
+jandem: I don't think it does.  It is owned by a WasmCode and so I'm a bit mystified that the WasmCode isn't also leaked
+
+[09:03:38.000] <jandem>
+ah
+
+[09:03:47.000] <sewardj>
+since the leaked-thing is of a type that would automatically be run by WasmCode's destructor
+
+[09:23:21.000] <jandem>
+sewardj: sometimes I add manual logging to constructors/destructors of leaked things (to avoid having to build with LSan). I wonder if that would be useful here combined with rr?
+
+[09:24:10.000] <sewardj>
+jandem: I could do that.  Current plan though is to get valgrind to do a leak check at each call to js_failedAllocBreakpoint
+
+[09:26:00.000] <jandem>
+interesting :)
+
+
+2019-07-26
+[15:46:19.000] <jorendorff>
+Do we actually do scalar replacement at all in ion?
+
+[15:46:30.000] <jorendorff>
+i.e. optimizing away object allocations
+
+[15:46:56.000] <jorendorff>
+i guess that would entail an escape analysis, so we're fine
+
+[15:47:08.000] <jorendorff>
+Pondering language-level consequences of finalizers.
+
+[15:47:43.000] <jorendorff>
+Oh, but do we ever do property reads early based on e.g. an alias analysis?
+
+[15:48:42.000] <jorendorff>
+That could cause an object to become garbage earlier than the last program-order read.
+
+[16:22:45.000] <jorendorff>
+Oh, I think we're saved by the fact that finalizers only run between turns
+
+
+2019-07-29
+[09:13:59.000] <bbouvier>
+sstangl, hi! feel free to merge PRs like https://github.com/CraneStation/cranelift/pull/870 next time :)
+

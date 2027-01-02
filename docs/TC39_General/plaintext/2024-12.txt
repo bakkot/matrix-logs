@@ -1,0 +1,725 @@
+2024-12-01
+[01:39:23.455] <nullvoxpopuli>
+Anyone know how to update this site? https://tc39.es/proposal-decorators/ data seems behind
+
+[03:52:36.275] <bakkot>
+nullvoxpopuli: all of the `tc39.es/proposal-whatever` sites are served from github pages from the corresponding github repo, in this case https://github.com/tc39/proposal-decorators
+
+[03:52:39.259] <bakkot>
+so you could open an issue there
+
+[03:53:33.814] <bakkot>
+or just send a PR to the gh-pages branch which replaces it with a meta redirect to the spec PR, I guess https://github.com/tc39/ecma262/pull/2417
+
+
+2024-12-03
+[05:01:57.924] <David Alsh>
+Hi all, new guy here!
+
+I'm entertaining the idea of opening a proposal but wanted to get a sense on how the community feels about the concept before I commit a weekend to writing it out - haha.
+
+Generally, it's the concept of the incorporation of Rust-inspired static macros. Macos are functions that take tokens and return static ECMAScript, similar to a template literal + eval however with LSP support and without the need for eval.
+
+All macros would be defined by users, none defined in the language.
+
+```javascript
+// Parse tokens and generate React.createElement() calls
+const Foo = () => jsx!(<div>Hello World</div>)
+
+// Create a getter/setter for a property
+class Bar {
+  #[observe]
+  baz = undefined
+}
+```
+
+The syntax itself can be changed, I am just defaulting to Rust syntax for familiarity, but something like `jsx!()` could be `~jsx()` or anything (to avoid conflicts), I'm not opinionated here
+
+While I know ECMAScript is not a compiled language, there are interesting use cases like;
+
+- Enabling support for jsx/other templating languages without an external preprocessor/eval
+- Macro annotations that facilitate more ergonomic mutation observability leading to more ergonomic syntax for frameworks like Vue/Angular
+- A reduced need for custom compilers (ngc, .vue, .svelte)
+- More ergonomic usage for tools like protobuf
+- etc
+
+This would also lead to support in preprocessors like TypeScript which _could_ statically compile macros - offering an interesting/novel hybrid macro system.
+
+Any thoughts on the concept?
+
+[05:12:12.696] <Ashley Claymore>
+For the "create a getter/setter" example, that looks like it can be accomplished via a decorator https://github.com/tc39/proposal-decorators
+
+[05:16:57.299] <Ashley Claymore>
+Hi and welcome btw 👋🏻 
+
+[05:22:43.841] <David Alsh>
+Yes, I do agree that this idea shares utility with decorators however, due to the static nature of macros (accept tokens, return ecmascript), it expands the concept in various ways, like;
+
+- Opening a path for preprocessors (like TypeScript, swc, probably v8) to do AoT compilation leading to applications being faster at runtime
+- Incorporating the annotatability of variable assignments as well as class properties
+- Runtime (and potentially AoT) transformation of tokens which allows parsing (and LSP support) for jsx, templating languages and even data formats like yaml, xml, protobuf, etc
+- Many more use cases
+
+```javascript
+const vueComponent = {
+  template: vue!(<div>Hello {{data.world}}</div>),
+  data: () => ({ world: 'World' })
+}
+
+const contents = yaml!(foo: 'bar')
+// Expands to
+// const contents = { foo: 'bar' }
+```
+
+LSPs would see the expanded form of macros and the macro implementation would define where errors occur in a transformation.
+
+In the Rust world, this has been used to great effect to create GUI frameworks with vastly different approaches without preprocessors, some resembling React, others Vue:
+
+- Web wasm frameworks [\[1\]](https://yew.rs/) [\[2\]](https://leptos.dev/)
+- Native desktop frameworks [\[1\]](https://github.com/Relm4/Relm4?tab=readme-ov-file#a-simple-counter-app) [\[2\]](https://iced.rs/)
+
+[05:58:51.375] <Ashley Claymore>
+I am curious how things like auto-complete and refactoring work within Rust macros. These both sound easier for tooling to implement when the language extension is concrete, instead of being defined as a macro.
+
+[06:21:11.512] <David Alsh>
+For autocomplete, the LSP expands the macro and uses the output
+
+```javascript
+const foo = add!(1, 1)
+```
+
+Would expand into
+
+```javascript
+const foo = 2
+```
+
+So consumers see it as a `number` rather than a macro. It simply replaces itself with the transformed result.
+
+As for refactoring; when someone implements a macro, they parse "tokens" which they move around into the equivalent valid language syntax.
+
+The editor can unwind that to determine what to update - though there are some macros that are too complex and refactoring tools bail out.
+
+Implementers can also throw during parsing, which bubbles up to the editor, showing errors in the correct place in the macro
+
+[06:31:50.199] <Ashley Claymore>
+For auto-complete, when the macro is expanded, how is the IDE cursor position preserved?
+
+[06:32:36.884] <Ashley Claymore>
+the position could expand to a much larger block of code 
+
+[06:34:29.276] <Ashley Claymore>
+the expanded code would also lack type annotations, meaning TypeScript would only be able to infer what might be a correct auto complete 
+
+[06:38:06.853] <David Alsh>
+> These both sound easier for tooling to implement when the language extension is concrete
+
+Macros are more of a preprocessing step rather than dynamic functionality (like decorators) - but there's a chicken and egg problem.
+
+The best supported illustration of macros in tooling is the built-in transformation of jsx in TypeScript. There are many GitHub issues requesting to expand this to offer custom programmatic macros however it's has been deemed out of scope.
+
+Attempts by other toolmakers to implement the functionality that macros offer have resulted in fragmented, brittle implementations (.vue files and .svelte files - custom tooling, editor plugins and poor support for test runners, linters, formatters, etc).
+
+Decorators also feel like an attempt at addressing the same problem albeit at runtime.
+
+After spending some time in the Rust world, I personally feel that there is evidence that the ES world shows a need for this type of functionality
+
+[06:40:37.041] <David Alsh>
+> the expanded code would also lack type annotations, meaning TypeScript would only be able to infer what might be a correct auto complete
+
+It's likely that TypeScript would compile macros into TypeScript at compile time (and in the editor, like they do with jsx), where the emitted runtime code would be the static JavaScript equivalent
+
+That said, if they simply strip the types and leave macros to be evaluated at runtime, then perhaps type information would be an issue
+
+[06:42:18.701] <Ashley Claymore>
+I'm also wondering for tools like swc, it wouldn't be able to execute the macros natively in Rust. It would need to delegate to JS adding overhead that negates the tools desire for speed
+
+[06:43:03.864] <Ashley Claymore>
+Unlike with Rust macros where the compiler naturally understands how to execute Rust
+
+[06:45:38.773] <David Alsh>
+> I'm also wondering for tools like swc, it wouldn't be able to execute the macros natively in Rust. It would need to delegate to JS adding overhead that negates the tools desire for speed
+
+Calling into Nodejs is not as fast as running Rust native code directly and there is overhead in crossing from Rust to Nodejs, but it wouldn't be a substantial performance hit (can do hundreds of millions of nodejs calls per second).
+
+There are also options like embedding Deno, [QuickJS](https://bellard.org/quickjs/) or [llrt](https://github.com/awslabs/llrt) for macros that don't use niche nodejs functionality
+
+If callable macros are defined using a templating syntax (like in Rust) then an interpreter could be written (or borrowed directly from an existing JS engine) and run entirely in Rust [example](https://doc.rust-lang.org/book/ch19-06-macros.html#declarative-macros-with-macro_rules-for-general-metaprogramming)
+
+[06:51:50.383] <David Alsh>
+Also, I really appreciate you entertaining this idea and asking such great questions 🙂
+
+[06:53:07.967] <David Alsh>
+> For auto-complete, when the macro is expanded, how is the IDE cursor position preserved?
+
+If I get to the point where a proposal is actually on the cards, I will certainly dig deeper into how Rust does this to provide a clearer answer
+
+[07:32:06.686] <ljharb>
+rust macros have some really unfortunate limitations tho - in particular, it seems they can't handle anywhere close to the level of expressiveness and dynamism i'd expect coming from JS
+
+[16:58:28.857] <ptomato>
+there are two kinds of rust macros; for the cases where the normal macros aren't expressive enough, you can write a procedural macro to literally bypass the parser and operate on a stream of tokens from the lexer
+
+[16:59:08.856] <ptomato>
+(and the JS equivalent of _that_ starts to sound like https://github.com/tc39/proposal-binary-ast)
+
+[17:02:29.670] <ljharb>
+and even with that i still haven't been able to get what i want to do, done :-/ i'm sure it's a mix of lacking capability in both self and language
+
+[17:03:22.832] <snek>
+what haven't you been able to do with proc macros?
+
+[17:05:46.664] <bakkot>
+David Alsh: macros in the language mean moving complexity and build time from the developer's computer to the user's computer, which I think is very negative
+
+[17:05:59.577] <bakkot>
+as a developer it's obviously appealing, but in terms of its effects on the world I think it would be very bad
+
+[17:06:10.720] <Luca Casonato>
+Proc macros can generate arbitrary Rust code by executing arbitrary Rust code taking arbitrary lexer tokens as inputs. They are turing complete - there is nothing they can not do
+
+[17:07:58.443] <snek>
+they can't properly attribute error locations :P
+
+[17:08:08.623] <Luca Casonato>
+They can in nightly :D
+
+[17:08:20.627] <Michael Ficarra>
+> <@lucacasonato:matrix.org> Proc macros can generate arbitrary Rust code by executing arbitrary Rust code taking arbitrary lexer tokens as inputs. They are turing complete - there is nothing they can not do
+
+there's a ton of things that Turing machines cannot do
+
+[17:09:12.180] <Luca Casonato>
+Sure. Then more accurately: they have all the same capabilities as any other Rust program (because they are a special kind of Rust program)
+
+[17:09:56.252] <ljharb>
+then that probably means that rust's type system can't do what i want :-p
+
+[17:48:27.292] <sirisian>
+I started looking at code generation (like C#) before to see how it could function in JS and it has similar issues as it moves what might be build-time to the user's computer which as mentioned is contentious.
+
+[21:01:03.245] <James M Snell>
+Hey all, just doing some sketching out on a proposal for a `Promise.lazy(fn)` API (https://github.com/jasnell/proposal-promise-lazy) ... the idea is to simplify a pattern that is currently possible to do with custom thenables with a fair amount of boilerplate. This is very early and not yet ready for in committee discussion but I'd like to invite folks to take a look at provide early feedback. I'll likely raise it for in-committee discussion for the next scheduled plenary
+
+[21:16:03.140] <bakkot>
+> <@jasnell:matrix.org> Hey all, just doing some sketching out on a proposal for a `Promise.lazy(fn)` API (https://github.com/jasnell/proposal-promise-lazy) ... the idea is to simplify a pattern that is currently possible to do with custom thenables with a fair amount of boilerplate. This is very early and not yet ready for in committee discussion but I'd like to invite folks to take a look at provide early feedback. I'll likely raise it for in-committee discussion for the next scheduled plenary
+
+neat
+
+[21:18:38.300] <bakkot>
+one thing to consider: `Promise.resolve` (which is also used in the `await` syntax) has a special case for "real" promises (which works by checking the `.constructor` property), and you'd need to consider whether this would count
+
+[21:18:51.942] <Mathieu Hofman>
+I am pretty sure this is a not going to be acceptable to some delegates, including us. Promises are one-way, and I don't want them to grow a back channel
+
+[21:19:23.818] <bakkot>
+> <@mhofman:matrix.org> I am pretty sure this is a not going to be acceptable to some delegates, including us. Promises are one-way, and I don't want them to grow a back channel
+
+it's not adding them to actual promises
+
+[21:19:29.903] <bakkot>
+it's making a new kind of thenable, which you could already do in userland
+
+[21:19:54.096] <Mathieu Hofman>
+We actually go through a great extent to protect against promises with a custom then or then getter in our environment.
+
+[21:20:52.003] <Mathieu Hofman>
+Right, nothing prevents anyone from making a new thenable, but that's not a promise
+
+[21:21:16.270] <bakkot>
+well, ok, call it LazyPromise and make it a subclass instead of `Promise.lazy` then
+
+[21:21:22.004] <bakkot>
+that seems like a stage 2 concern
+
+[21:21:38.226] <Mathieu Hofman>
+`Promise.resolve()` which is extensively used to check if something is a promise would trigger the laziness
+
+[21:22:37.356] <bakkot>
+¯\_(ツ)_/¯ seems fine
+
+[21:22:54.481] <bakkot>
+I very much contest "extensively" though
+
+[21:23:02.573] <bakkot>
+I would buy "extensively in our extremely unusual codebase"
+
+[21:23:27.374] <Mathieu Hofman>
+Right I might have a miopic vision here.
+
+[21:23:46.872] <Ashley Claymore>
+`await` does feel like the wrong place to start work
+
+[21:24:05.164] <bakkot>
+fwiw that's how it works in Rust and it's fine
+
+[21:24:59.783] <James M Snell>
+Well, to be clear, per the proposal, the work is not started on the `await` (or the .then call). The actual work is deferred as a microtask.
+
+[21:25:26.640] <Ashley Claymore>
+oh I jumped to the wrong assumption
+
+[21:26:02.369] <James M Snell>
+Mathieu Hofman: ... I get the objection... if these were brand-checkable would that make a difference to you? e.g. something like `const p = Promise.lazy(...); if (Promise.isLazy(p) { ... }` 
+
+[21:26:10.723] <Mathieu Hofman>
+FYI that `class LazyPromise` example doesn't work correctly when `then` is called multiple times (which re-inforces that it's hard to actually get this right)
+
+[21:26:51.745] <James M Snell>
+> <@mhofman:matrix.org> FYI that `class LazyPromise` example doesn't work correctly when `then` is called multiple times (which re-inforces that it's hard to actually get this right)
+
+yep, it was a quick example. didn't go through all the necessary boilerplate to make to complete
+
+[21:27:15.970] <Mathieu Hofman>
+deferred to a microtask after the await or then call, right ?
+
+[21:27:58.614] <James M Snell>
+> <@mhofman:matrix.org> deferred to a microtask after the await or then call, right ?
+
+Yes. When the reaction is added, the callback is deferred to the microtask at that point
+
+[21:29:54.232] <snek>
+do you have some example use cases for this?
+
+[21:31:53.089] <James M Snell>
+> <@devsnek:matrix.org> do you have some example use cases for this?
+
+I need to work up a few more of the examples but the use case that prompted this for me was a work queue built around custom thenables that ended up having a fair amount of boilerplate to get right (for instance, Mathieu Hofman's comment about about the LazyPromise example needing a lot more to be safe)
+
+[21:32:22.374] <bakkot>
+> <@devsnek:matrix.org> do you have some example use cases for this?
+
+(there is one example at the bottom of the readme, in case you didn't see that it down there)
+
+[21:33:19.422] <snek>
+i feel like this example is a meta example
+
+[21:33:38.588] <snek>
+now i'm curious what you would put into this queue in practice
+
+[21:33:39.875] <Ashley Claymore>
+would a generator help there?
+
+[21:33:51.799] <James M Snell>
+yeah that example is lacking. One of my key tasks before bringing this officially to the committee is to expand the use cases and examples
+
+[21:34:06.146] <Michael Ficarra>
+> <@jasnell:matrix.org> I need to work up a few more of the examples but the use case that prompted this for me was a work queue built around custom thenables that ended up having a fair amount of boilerplate to get right (for instance, Mathieu Hofman's comment about about the LazyPromise example needing a lot more to be safe)
+
+how about we just provide a built-in work queue instead?
+
+[21:34:34.472] <Michael Ficarra>
+(I am already considering doing this btw)
+
+[21:35:01.795] <James M Snell>
+> <@aclaymore:matrix.org> would a generator help there?
+
+This was about 8 months or so ago that I first started thinking about this and at the time we did end up moving the code to a generator to improve things but even then it was still a fair amount of boilerplate. It definitely helped that case tho
+
+[21:35:23.537] <snek>
+i look forward to seeing some. i don't think i have ever (in js or rust) needed to take advantage of executor lazyness in a way that semantically matters.
+
+[21:35:40.239] <James M Snell>
+> <@devsnek:matrix.org> i look forward to seeing some. i don't think i have ever (in js or rust) needed to take advantage of executor lazyness in a way that semantically matters.
+
+Fair
+
+[21:35:40.875] <snek>
+only for performance optimization
+
+[21:36:22.596] <James M Snell>
+I'll have that (better documenting the use cases) at the top of the todo list then before moving this forward
+
+[21:37:57.225] <Ashley Claymore>
+they feel similar to a memo'ed lazy 0-arg async function. Where the trigger is an explicit call.
+The lazy promise looks useful when the code needs to be generic. Would be good to see an example where the code wouldn't have worked with a regular lazy function
+
+[21:38:49.429] <snek>
+this sort of reminds me about the disagreement over iterator reuse, though maybe i'm over-generalizing. 
+
+[21:40:58.339] <Ashley Claymore>
+as long as we don't add a `.then` to async functions so that we have both Then-ables and Then-ors
+
+[21:46:17.676] <James M Snell>
+> <@aclaymore:matrix.org> as long as we don't add a `.then` to async functions so that we have both Then-ables and Then-ors
+
+oh no no no... definitely not
+
+[21:47:06.699] <snek>
+thenerators
+
+[21:47:10.544] <James M Snell>
+the motivation for this is not to add anything that cannot currently already be done with custom thenables, it's just to make it easier to implement that pattern more correctly and with less boilerplate
+
+[21:48:32.961] <snek>
+i think you can trick v8 into emitting negative line numbers
+
+[21:48:36.359] <Ashley Claymore>
+I'm trying to work out if it composes with https://github.com/tc39/proposal-concurrency-control, but it's been a long day
+
+[21:49:19.213] <snek>
+ljharb: https://gc.gy/5787c068-7972-4c5b-bc38-dc39b7704308.png
+
+[22:01:46.432] <Michael Ficarra>
+> <@aclaymore:matrix.org> I'm trying to work out if it composes with https://github.com/tc39/proposal-concurrency-control, but it's been a long day
+
+I have a secret prototype task queue that I will share some day
+
+[22:02:42.151] <bakkot>
+I think so? Something like
+
+```
+let governor = new CountingGovernor(5);
+
+let tasks = data.map(
+  x => Promise.resolve(x)
+    .lazyThen(async () => { using _ = await governor.acquire(); return await doWork(x); }
+);
+```
+
+this gives you: task are not started until first polled, and no matter how many are being polled no more than 5 can be doing work at a time
+
+[22:02:59.535] <bakkot>
+but a real task queue would still be better I expect
+
+
+2024-12-04
+[10:10:00.287] <Aapo Alasuutari>
+I ran into a question I thought people here might know the answer to immediately: IEE754 can exactly represent integers in the inclusive range [-2^53, 2^53] yet JavaScript's safe integer min and max define the range as exclusive at both ends; why is that?
+
+[10:19:47.662] <nicolo-ribaudo>
+Because 2^53 and 2^53+1 are the same number, so you don't know if when you have a 2^53 you actually meant 2^53. It's not enough to be able to represent a number exactly, you want that representation to also not represent other numbers 
+
+[14:59:04.835] <Aapo Alasuutari>
+Ah, makes sense. Thank you.
+
+
+2024-12-07
+[20:46:09.240] <akaster>
+Does anyone here know how to propose changes to the table at <https://webassembly.org/features/>? It's missing Ladybird's LibWasm. and that's kind of sad because we're passing 100% of the tests from WebAssembly/testsuite
+
+[20:48:59.890] <akaster>
+NVM found it at WebAssembly/website on GitHub 😅
+
+
+2024-12-09
+[02:07:17.022] <Sacha Greif>
+as I'm going through the State of JS data, I see people mention Type Annotations, Type as Comments, and then also just "native types"
+
+[02:08:06.448] <Sacha Greif>
+I want to add links to help people understand the nuances between all these, but I wanted to double-check here first
+
+[02:08:14.621] <Sacha Greif>
+- Type Annotations: https://github.com/tc39/proposal-type-annotations
+
+[02:09:36.974] <Sacha Greif>
+now what's confusing to me is that "Type as Comments" seems to refer to the same proposal; even though I would've assumed based on the name something more like JSDoc with actual comments
+
+[02:10:10.597] <Sacha Greif>
+so are there competing proposals? or just that one?
+
+[02:23:06.191] <Rob Palmer>
+Types as Comments was renamed to Type Annotations. They mean the same thing. Both mean static types that do not affect the runtime execution.
+
+"Runtime types" or "native types" are not found in any proposal. Anyone requesting that probably wants runtime type checking which is not something being considered. 
+
+[02:25:52.393] <Rob Palmer>
+Typescript already supports a form of type-checking type annotations authored in JSDoc format inside JS comments.
+
+Some people may also wish for an evolution of that to use Terser syntax within JS comments. That is purely a TS consideration/feature. JS does not need to change - it already supports comments. 
+
+[02:38:02.483] <Sacha Greif>
+thanks, that makes sense!
+
+[04:28:46.409] <sirisian>
+Sacha Greif: https://github.com/Devographics/surveys/issues/62#issuecomment-1297815074 You had the same issue before.
+
+[04:29:09.309] <sirisian>
+Also there's an ECMAScript FAQ somewhere that covers this. Forgot where it is.
+
+[06:13:05.662] <Sacha Greif>
+oh you're right! although in the message above I was referring to the terms other people used in freeform answers, not the terms I use in the survey itself
+
+[06:14:15.301] <Sacha Greif>
+this is what the wording in the survey itself looks like
+
+[06:14:47.988] <Sacha Greif>
+now I see that the following question is confusing though
+
+[06:15:18.775] <Sacha Greif>
+I should not have mentioned "comments"
+
+[06:18:50.537] <Sacha Greif>
+I made a note to review this for next time: https://github.com/Devographics/surveys/issues/255#issuecomment-2527034916
+
+[06:23:26.210] <Sacha Greif>
+anyway sorry about the poor wording, maybe I can add a note in the results about not misinterpreting the data
+
+[06:46:08.933] <eemeli>
+Unless you look at the Extractors proposal and squint a bit. https://github.com/tc39/proposal-extractors/issues/20
+
+[11:52:17.055] <Rob Palmer>
+Given the champion's pushback on the idealness of using that feature for that use-case in that thread, I think for Sasha's purpose (mass comms to the wider ecosystem) it should not be highlighted.
+
+(However I appreciate that whenever we provide hooks to run arbitrary code, all sorts of use-cases are possible) 
+
+
+2024-12-11
+[05:16:25.629] <ljharb>
+Sacha Greif: i clicked on the survey link, and it says "This survey closed on December 13, 2024.". but that's 3 days from now. is the survey still open?
+
+[18:29:25.837] <TabAtkins>
+have to account for timezones. It's already Dec 13th in NeoTokyo
+
+
+2024-12-12
+[10:34:24.647] <Sacha Greif>
+yeah the time-space continuum has been a bit hectic ever since that giant baby exploded…
+
+[10:35:21.562] <Sacha Greif>
+but also I decided to close the survey early to publish the results as soon as possible; I didn't want to get too close to the holidays
+
+[10:35:31.534] <Sacha Greif>
+in fact a preview is available: https://state-of-js-2024.onrender.com/en-US/
+
+[17:03:51.435] <ljharb>
+ah ok, that's too bad
+
+[17:05:41.334] <nicolo-ribaudo>
+I'm very surprised that 10% of people in that survey are already using Temporal... A proposal not shipped anywhere yet  😅
+
+[17:10:14.563] <ljharb>
+lol yeah that seems very very suspicious
+
+[17:10:39.601] <ljharb>
+like if it's actually 10% of the survey respondents then i think that's strong evidence that the respondents aren't representative of the ecosystem :-/
+
+[18:14:50.480] <Ashley Claymore>
+I use it in chats all the time to show how much better things will be when we have it 
+
+[18:26:00.836] <shu>
+isn't there a polyfill
+
+[18:32:06.633] <Ashley Claymore>
+and it is being used  https://www.npmjs.com/package/temporal-polyfill?activeTab=dependents 
+
+[18:32:32.357] <shu>
+i'd suspect that's what the respondents meant then?
+
+[18:43:41.908] <littledan>
+I share ljharb's suspicion of the results
+
+[18:43:49.450] <littledan>
+they are still interesting!
+
+[18:45:31.353] <shu>
+0% uses TLA 💀
+
+[18:45:39.582] <shu>
+why did we build it dawg
+
+[18:54:38.514] <nicolo-ribaudo>
+> <@shuyuguo:matrix.org> 0% uses TLA 💀
+
+I know that at least 3 of those 13 people are in this room — react to this message to see if all of the 13 that voted for it are here!
+
+[21:30:48.416] <Chris de Almeida>
+I am not ashamed
+
+[22:09:50.982] <shu>
+how do you feel being part of the 100th percentile
+
+[22:36:00.188] <Chris de Almeida>
+statistically insignificant
+
+
+2024-12-13
+[00:17:13.019] <ljharb>
+88K weekly downloads is usage, but it's nowhere near even 0.1% of the JS ecosystem
+
+[00:17:50.821] <ljharb>
+i mean, i use TLA in application entrypoints
+
+[00:18:05.313] <ljharb>
+but only there, and only rarely
+
+[01:19:28.923] <Chris de Almeida>
+> <@ljharb:matrix.org> i mean, i use TLA in application entrypoints
+
+👆  this is the use case
+
+[02:46:19.417] <ljharb>
+i still think we should somehow restrict TLA to entrypoints 
+
+[09:26:50.387] <littledan>
+> <@ljharb:matrix.org> i still think we should somehow restrict TLA to entrypoints 
+
+We discussed that alternative and decided against it. For Bloomberg (and lots of AMD usage), TLA in non-entrypoints is really useful in certain cases, to avoid races against modules not yet being initialized.
+
+[09:27:39.867] <littledan>
+(But it’s not like we invented TLA—it was already there in the ecosystem for this reason)
+
+[20:31:54.018] <sirisian>
+> <@nicolo-ribaudo:matrix.org> I'm very surprised that 10% of people in that survey are already using Temporal... A proposal not shipped anywhere yet  😅
+
+I'm using it in probably 10 projects. I know we're not supposed to use it in production, but it's so much nicer. I even have a Temporal rrule library I made that's 80% working. (Turns out I didn't need it, so I haven't worked on it more). I should probably open source that.
+
+
+2024-12-17
+[01:09:59.872] <Sacha Greif>
+officially live. thanks for all the feedback and help! https://2024.stateofjs.com/en-US
+
+
+2024-12-19
+[18:04:09.476] <Ashley Claymore>
+https://es.discourse.group/ seems down. Or just me?
+
+[22:57:01.752] <bakkot>
+it was but seems to be back
+
+
+2024-12-20
+[16:16:35.500] <snek>
+can we get a TypedArray.prototype.equals
+
+[17:12:44.148] <bakkot>
+do you ever need that outside of tests?
+
+[17:12:48.697] <bakkot>
+I have never needed that outside of tests
+
+[17:44:42.886] <Michael Ficarra>
+what's it matter? people writing tests are valid users of the language
+
+[18:22:09.792] <bakkot>
+I am generally opposed to adding features to browsers which will not be used in browsers
+
+[18:22:32.542] <bakkot>
+I am happy to have it in WinterCG or whatever
+
+[18:29:17.800] <Michael Ficarra>
+does WinterCG add prototype methods to existing built-ins?
+
+[18:36:20.151] <bakkot>
+no reason they couldn't but also they could just add `assert.equals` and define its behavior for TAs
+
+[18:36:33.114] <bakkot>
+or whatever
+
+[21:47:37.867] <ljharb>
+we could certainly add a feature as normative optional, and HTML could make it prohibited in browsers
+
+[22:47:30.792] <Justin Ridgewell>
+> <@bakkot:matrix.org> I have never needed that outside of tests
+
+Yes, I wrote one a few months ago that’s used in prod. We’re doing basic crypto signature validations
+
+[23:41:09.899] <Justin Ridgewell>
+Or there’s another usecase for comparing values stored in History State, to detect the changing UI values.
+
+[23:41:29.887] <Justin Ridgewell>
+So used it twice in prod in the last 3 months.
+
+[23:51:56.438] <Rob Palmer>
+(Android Element client is dropping content. Jordan's message is missing. I can observe it only if I click into it to reply.)
+
+[23:52:37.946] <Rob Palmer>
+(And I swear I have not muted anyone) 
+
+[23:53:59.267] <rkirsling>
+Yeah I can confirm that
+
+
+2024-12-21
+[00:32:56.786] <ljharb>
+weird. text is
+> we could certainly add a feature as normative optional, and HTML could make it prohibited in browsers
+
+[00:49:44.927] <Rob Palmer>
+Yep. When I long press to reply, I see that text. 
+
+[00:51:34.679] <Rob Palmer>
+I am super curious to discover what programmatic condition causes this erasure.
+
+[00:53:09.159] <Rob Palmer>
+Please could someone else with an iPhone reply to the original message with the same text as Jordan. 
+
+[17:12:36.957] <snek>
+it would be very handy in this webtransport implementation i wrote. but fyi on "will not be used in browsers", browsers already have indexeddb.cmp which can compare typedarrays so its not new functionality for them.
+
+[17:13:26.399] <snek>
+my problem is actually that i'm not in a browser, or i'd just use that
+
+[17:15:00.820] <bakkot>
+it's true that browsers already contain a lot of garbage, indexeddb included, but I don't want that to be a reason to add more
+
+[17:15:58.605] <bakkot>
+("I have an actual use case in the browser" is a perfectly good reason, to be clear; I'm not saying I'm opposed to this, just that I want it to have at least some compelling motivating use cases in browsers specifically)
+
+[17:19:09.977] <snek>
+huh does using not work with destructuring :(
+
+[17:20:05.581] <snek>
+i don't know that the use cases are browser or non-browser specific. do you mean a use case specifically tailored to a browser or just something that isn't explicitly not browser?
+
+[17:20:27.219] <bakkot>
+not explicitly not browser
+
+[17:20:39.697] <bakkot>
+specifically I think of tests as being not-browser (for example)
+
+[17:20:55.083] <bakkot>
+or at least not-production-browser
+
+[17:21:50.480] <snek>
+there are a lot of results for indexedDB.cmp on github
+
+[17:22:15.168] <snek>
+though a good portion of them do actually involve real indexeddb usage
+
+
+2024-12-23
+[16:50:01.256] <Srayan Jana>
+ah webtransport
+
+[16:50:07.484] <Srayan Jana>
+someday you will be standarized
+
+[16:50:18.089] <Srayan Jana>
+for now i use webrtc datachannels which are a paiiin to set up
+
+
+2024-12-30
+[15:19:27.539] <Aapo Alasuutari>
+I've been interested in doing more struct-of-arrays type of JS coding recently, and there a TypedArray.equals check might be useful at times... Though I don't have a direct use case at hand.
+
+[17:17:15.787] <kriskowal>
+The question of standardizing deep equality begins with the question, “which deep equality?”, since it is not a problem that generalizes well. I think there’s an opportunity to introduce a protocol that looks like: `[Symbol.equals](other, childEquals=Object.is, seen=new Map)` but if I were holding my breath, I would have died ten years ago.
+
+[17:20:34.786] <kriskowal>
+This is the direction I would go because it doesn’t require the standardization of one deep equality with a name like `Object.equals` or `Reflect.equals`, but does allow for any kind of transitive equality, including shape validation, including graphs with cycles.
+
+[17:22:43.657] <kriskowal>
+And progress on such an effort could begin with a ponyfill. I am fond of how Python’s operators like `len` close over all the behavior of intrinsics and defer to to a “protocol” only when the type passes no known “brand check”. That would allow the language to evolve under the ponyfill. And it’s not a big ponyfill.
+
+[18:55:03.010] <bakkot>
+even equality of TAs is tricky to define (at least for the float ones) because of NaN
+
+[18:56:27.970] <bakkot>
+equality of ABs is at least straightforward, and there's a reasonable performance case for doing it natively (i.e. it can be implemented as memcmp)
+
+[18:58:44.451] <bakkot>
+I have been kind of kicking around the idea of adding more built-in comparators, so could do `arrayOfNumerics.sort(Number.compare)` or `.sort(Compare.numeric)` or whatever, and an AB comparator could live there I guess
+
+[18:59:29.586] <bakkot>
+(https://es.discourse.group/t/proposal-idea-descending-sort/889/7)
+
+[19:02:44.267] <kriskowal>
+Clearly, `.sort(Number.negate.compose(Number.compare))` #tdz
+
+[20:07:35.316] <gwen>
+> <@bakkot:matrix.org> even equality of TAs is tricky to define (at least for the float ones) because of NaN
+
+even w/o NaN, float equality is basically useless in practice except when some tolerance is introduced, and that tolerance tends to vary a lot from use case to use case
+

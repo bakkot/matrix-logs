@@ -1,0 +1,660 @@
+Thread 2023-01-18-01 in TC39 Async Context
+
+2023-01-18
+[13:57:20.170] <littledan>
+Would be cool to see if someone can build AsyncContext as a Node native module just based on that, or if there are limitations 
+
+[20:41:56.033] <James M Snell>
+Just a quick update here. I've implemented use of this api to store context for workers (https://github.com/cloudflare/workerd/pull/282).... it works well for promises in general but does have a limitation.
+
+[20:42:25.124] <James M Snell>
+Specifically, I'm currently not able to completely eliminate the use of the promise hook because the v8 api does not make the context propagation available for the unhandledrejection event handlers
+
+[20:42:57.857] <James M Snell>
+I end up having to still associate the current context frame with the promise in the promise hook and entering the frame manually when emitting those events
+
+[20:43:32.509] <littledan>
+> <@jasnell:matrix.org> Specifically, I'm currently not able to completely eliminate the use of the promise hook because the v8 api does not make the context propagation available for the unhandledrejection event handlers
+
+yep, that doesn't surprise me... this is what you need the init hook for, right?
+
+[20:44:09.461] <James M Snell>
+Second, I am capturing the async context when `queueMicrotask()` is called so that the context at the time queueMicrotask is called to schedule the callback is entered. v8 does not appear to propagate the stored context when invoking those scheduled tasks
+
+[20:44:39.206] <James M Snell>
+but otherwise, the v8 api is quite helpful. Thank you for pointing it out Justin Ridgewell 
+
+[20:45:03.366] <littledan>
+> <@jasnell:matrix.org> Second, I am capturing the async context when `queueMicrotask()` is called so that the context at the time queueMicrotask is called to schedule the callback is entered. v8 does not appear to propagate the stored context when invoking those scheduled tasks
+
+Sorry, could you explain this a little more?
+
+[20:45:46.917] <James M Snell>
+```
+als.run(123, () => queueMicrotask(() => console.log(als.getStore())));
+```
+
+[20:46:26.922] <James M Snell>
+I've implemented it such that when the scheduled microtask is run, `als.getStore()` returns the appropriate value
+
+[20:46:32.493] <littledan>
+> <@jasnell:matrix.org> ```
+> als.run(123, () => queueMicrotask(() => console.log(als.getStore())));
+> ```
+
+huh, I thought that would be the whole point of V8's API, to propagate over exactly that pattern... if it doesn't handle this, what does it do?
+
+[20:47:32.579] <James M Snell>
+I don't know. I could be doing something wrong here but in local testing it wasn't picking up the value
+
+[20:47:41.583] <James M Snell>
+I can play with it more
+
+[20:50:24.880] <Justin Ridgewell>
+They may not be integrating with the job queue correctly
+
+[20:50:45.000] <Justin Ridgewell>
+The intention of the hooks is for that to work without modifications, but they're only calling it for promises currently
+
+[20:50:59.641] <Justin Ridgewell>
+I'm not sure how Web APIs implement their calls
+
+[20:53:30.773] <James M Snell>
+yeah, definitely doesn't appear to be working
+
+[20:53:49.671] <Justin Ridgewell>
+> <@jasnell:matrix.org> Specifically, I'm currently not able to completely eliminate the use of the promise hook because the v8 api does not make the context propagation available for the unhandledrejection event handlers
+
+Looks like that's actually possible with `SetPromiseRejectCallback`:
+- https://source.chromium.org/chromium/chromium/src/+/main:v8/src/api/api.cc;l=9491-9495;drc=c53c026e6ee5083d71e1cd63607ecbae0c641678
+- called by https://source.chromium.org/chromium/chromium/src/+/main:v8/src/runtime/runtime-promise.cc
+
+[20:54:27.763] <littledan>
+> <@jridgewell:matrix.org> Looks like that's actually possible with `SetPromiseRejectCallback`:
+> - https://source.chromium.org/chromium/chromium/src/+/main:v8/src/api/api.cc;l=9491-9495;drc=c53c026e6ee5083d71e1cd63607ecbae0c641678
+> - called by https://source.chromium.org/chromium/chromium/src/+/main:v8/src/runtime/runtime-promise.cc
+
+Justin, that's one side (where you read the relevant asynccontext) but there's the other side separately (in the promise init hook, when you have to stash exactly that information)
+
+[20:55:35.099] <littledan>
+> <@jasnell:matrix.org> yeah, definitely doesn't appear to be working
+
+Yoav told me that, for web APIs, he added extra logic to save and restore the right thing when queueing [macro]tasks
+
+[20:56:48.576] <James M Snell>
+Will the promise reject callback be invoked while the appropriate stored continuation value is current?
+
+[20:57:06.481] <James M Snell>
+if so, I can absolutely capture it then
+
+[20:59:23.383] <Justin Ridgewell>
+Yes, it should be
+
+[20:59:28.438] <James M Snell>
+oh! yes, quick test appears that it does work! woo!
+
+[21:01:13.363] <littledan>
+Oh hi now I can see the thread
+
+[21:01:33.272] <James M Snell>
+> Yoav told me that, for web APIs, he added extra logic to save and restore the right thing when queueing [macro]tasks
+
+Justin Ridgewell in v8 or somewhere else?
+
+[21:02:01.800] <James M Snell>
+if in v8, it might be in a newer version than we're using maybe?
+
+[21:02:17.716] <Justin Ridgewell>
+Hm?
+
+[21:02:22.365] <littledan>
+> <@jasnell:matrix.org> Justin Ridgewell in v8 or somewhere else?
+
+This is in Chrome, not V8
+
+[21:02:32.817] <littledan>
+so you won't just pick it up
+
+[21:02:37.617] <James M Snell>
+ok yeah
+
+[21:03:09.484] <littledan>
+> <@jasnell:matrix.org> Will the promise reject callback be invoked while the appropriate stored continuation value is current?
+
+I don't expect this to work at all... I think we'd have to add something specifically to promises code to store exactly this thing
+
+[21:03:33.996] <James M Snell>
+Well, it does appear to be working in local testing
+
+[21:03:35.979] <littledan>
+this is why it's important that we document that unhandled rejection asynccontext is important!
+
+[21:03:40.340] <littledan>
+huh really? how so?
+
+[21:03:47.602] <littledan>
+Could you share your tests?
+
+[21:04:38.562] <James M Snell>
+```
+          jsg::AsyncContextFrame::Scope scope(js, jsg::AsyncContextFrame::current(js));
+          auto ev = jsg::alloc<PromiseRejectionEvent>(event, kj::mv(promise), kj::mv(value));
+          dispatchEventImpl(js, kj::mv(ev));
+```
+
+It's a bit obscure here but...
+
+`jsg::AsyncContextFrame::current()` is a wrapper around code that grabs the current stored continuation data from v8::Context
+
+[21:06:14.180] <James M Snell>
+In JavaScript...
+
+```
+const { AsyncLocalStorage } = async_hooks;
+
+const als = new AsyncLocalStorage();
+
+addEventListener('unhandledrejection', (event) => {
+  // Here we are making sure that the async context properly travels along with
+  // unhandled rejections.
+  if (event.reason === 'boom' && als.getStore() !== 123) {
+    throw new Error("Incorrect async store value");
+  }
+  if (event.reason === 'boom2' && als.getStore() !== 'ABC') {
+    throw new Error("Incorrect async store value");
+  }
+});
+
+addEventListener('rejectionhandled', (event) => {
+  if (als.getStore() !== 'ABC') {
+    throw new Error("Incorrect async store value");
+  }
+});
+
+export default {
+  async fetch(request) {
+    // The async context is captured when on(...) is called to register
+    // handlers.
+    als.run(123, () => {
+      Promise.reject("boom");
+    });
+
+    const p = als.run('ABC', () => {
+      return Promise.reject("boom2");
+    });
+
+    await scheduler.wait(1);
+
+    p.catch(() => {});
+
+    return new Response("ok");
+  }
+}
+```
+
+[21:06:50.856] <Justin Ridgewell>
+Try one that adopts the state of a rejected promise
+
+[21:06:56.442] <Justin Ridgewell>
+That'll be the tricky case
+
+[21:07:20.161] <Justin Ridgewell>
+`Promise.reject` is a sync rejection signal, so it's very easy to capture the current run state
+
+[21:07:21.379] <James M Snell>
+oh.. no, yeah, shoot
+
+[21:08:04.550] <James M Snell>
+spoke too soon. That case was failing
+
+[21:10:07.592] <James M Snell>
+boo ok
+
+[21:16:50.047] <Justin Ridgewell>
+Curious of your test case
+
+[21:17:00.136] <Justin Ridgewell>
+The spec flows work, maybe it's just a V8 impl bug
+
+[21:17:38.598] <Justin Ridgewell>
+The reject is either called sync (in which case, the context is still there), or it's queued in a job callback, in which case it would have been restored before calling reject
+
+[21:18:07.543] <James M Snell>
+I'll see if I can dig in a bit deeper soon
+
+[21:20:19.134] <Justin Ridgewell>
+```js
+new Promise((_, rej) => rej(1));
+new Promise(res => res(Promise.reject(1)));
+// technically equivalent to the previous one
+Promise.resolve().then(() => Promise.reject(1));
+```
+
+[22:23:21.356] <littledan>
+fun fact: Promise.reject is in fact the hard case, since you actually want to wait for the microtask queue to be exhausted before considering it truly an unhandled rejection
+
+[22:23:38.257] <littledan>
+the async case where the rejection happens after the responses have already been chained on--that's the easy case
+
+[22:24:16.505] <littledan>
+(this was quite tricky for people inside of Bloomberg to rediscover, at least)
+
+[22:29:00.441] <James M Snell>
+For the following case, what would you expect the `als.getStore()` value to be printed..
+
+```
+addEventListener('unhandledrejection', () =>{
+  console.log(als.getStore());
+})
+
+let reject;
+const p2 = als.run(123, () => new Promise((a,b) => reject = b));
+als.run(321, () => reject());
+```
+
+[22:30:29.403] <Justin Ridgewell>
+Ahh, I hadn't considered that `reject()` would be called in a different context
+
+[22:32:46.685] <Justin Ridgewell>
+I don't have an answer for this, it's not a usecase that we expose
+
+[22:33:06.378] <Justin Ridgewell>
+All user code is guaranteed to run inside the only context we care about
+
+[22:34:37.627] <James M Snell>
+not sure I grok that... in Node.js, `als.getStore()` in the unhandledrejection handler prints `123`
+
+[22:34:56.801] <James M Snell>
+because it grabs the async context reference on promise init and not promise reject
+
+[22:36:00.617] <Justin Ridgewell>
+I think that's reasonable, but the other way actually allows more expressiveness
+
+[22:36:31.363] <Justin Ridgewell>
+If you wanted to preserve the context for the `reject()`, you would export `return wrap(reject)`
+
+[22:37:05.998] <James M Snell>
+yeah, I'm a bit torn because honestly I do think it should return `321` in this case
+
+[22:37:12.043] <Justin Ridgewell>
+I wonder if node had a use case to choose init-time
+
+[22:37:40.985] <James M Snell>
+I'm not entirely convinced this case was considered
+
+[22:38:10.371] <James M Snell>
+I'm going to open an issue in Node.js to discuss
+
+[22:38:21.252] <Justin Ridgewell>
+👍️, please link
+
+[22:42:04.220] <littledan>
+> <@jasnell:matrix.org> For the following case, what would you expect the `als.getStore()` value to be printed..
+> 
+> ```
+> addEventListener('unhandledrejection', () =>{
+>   console.log(als.getStore());
+> })
+> 
+> let reject;
+> const p2 = als.run(123, () => new Promise((a,b) => reject = b));
+> als.run(321, () => reject());
+> ```
+
+I would say, 123. I guess I'd predict that the V8 API that Justin linked to would log undefined.
+
+[22:42:24.840] <littledan>
+This is actually important for Bloomberg's (admittedly weird) use case
+
+[22:42:38.744] <James M Snell>
+https://github.com/nodejs/node/issues/46262
+
+[22:43:28.628] <Justin Ridgewell>
+I think it'd log `321`, no?
+
+[22:44:36.846] <Justin Ridgewell>
+`reject` there is https://tc39.es/ecma262/multipage/control-abstraction-objects.html#sec-promise-reject-functions, which immediately invokes https://tc39.es/ecma262/multipage/control-abstraction-objects.html#sec-rejectpromise, which triggers the hook API
+
+[22:45:09.471] <James M Snell>
+Yeah, it logs `321`
+
+[22:46:34.072] <Justin Ridgewell>
+You would need to store the current context until the actual `unhandledrejection` event is fired, but you can do that as part of the hook
+
+[22:47:17.344] <Justin Ridgewell>
+> https://github.com/nodejs/node/issues/46262
+
+Nit: "promise is resolved" should say "promise is settled"
+
+[22:47:58.046] <littledan>
+yeah, this is exactly the thing that I raised a week or two ago; I'm glad we're coming back to it since apparently we were talking past each other then
+
+[22:48:45.205] <littledan>
+I was arguing, we should include something about the kInit storage in the spec (even though it's not visible without the unhandled rejection tracking)
+
+[22:48:46.175] <James M Snell>
+My intuition is that what you really want is the context at the point either `resolve()` or `reject()` is called
+
+[22:49:02.804] <Justin Ridgewell>
+I remember. I think we should specify this as part of the proposal, I'm just interested in how we can implement this for workerd given what we already have
+
+[22:49:26.449] <James M Snell>
+it's trivial for me to make it work either way now. 
+
+[22:49:41.305] <James M Snell>
+currently I have the Promise hook in place to set the context on kInit
+
+[22:50:00.325] <James M Snell>
+but I have a pending set of changes that eliminates the promise hook and captures it on the rejection handler, which is working great
+
+[22:52:39.912] <littledan>
+> <@jridgewell:matrix.org> I remember. I think we should specify this as part of the proposal, I'm just interested in how we can implement this for workerd given what we already have
+
+what do the spec sections that you cited have to do with workerd?
+
+[22:52:52.914] <littledan>
+> <@jasnell:matrix.org> but I have a pending set of changes that eliminates the promise hook and captures it on the rejection handler, which is working great
+
+wait, does this work to implement either set of semantics, or just the 321 one?
+
+[22:53:47.375] <James M Snell>
+it's either or, not both
+
+[22:54:02.754] <James M Snell>
+my pending changes removes the promise hook
+
+[22:54:25.788] <Justin Ridgewell>
+workerd uses v8, and v8 exposes these hooks for implementers.
+
+[22:55:01.925] <Justin Ridgewell>
+I think we should specify a behavior instead of allowing implementers to implement on their own
+
+[22:55:16.354] <James M Snell>
+For this case, I think we have to
+
+[22:55:38.249] <littledan>
+will this be a publicly visible PR?
+
+[22:55:45.980] <James M Snell>
+yes
+
+[22:56:14.272] <Justin Ridgewell>
+https://github.com/cloudflare/workerd/pull/282
+
+[22:58:16.430] <James M Snell>
+Specifically, I think by default, we should capture the context on settle not kInit. So the answer by default should be `321`. If you want `123`, then use `wrap` around `reject` as suggested by Justin. Or, if we are using a mechanism like Node.js' `AsyncResource`, we can do something like:
+
+```
+class Foo extends AsyncResource {
+  constructor() {
+    this.deferredPromise = createDeferredPromise();
+  }
+
+  resolve() { this.runInAsyncScope(() => this.deferredPromise.resolve()) }
+  reject() { this.runInAsyncScope(() => this.deferredPromise.reject()) }
+}
+```
+
+[22:59:04.192] <James M Snell>
+This gives us the most flexibility because it allows us either option
+
+[23:00:45.119] <littledan>
+Can we have a parallel thread about the same question in legendecas's repo? I'd feel more comfortable sharing my thoughts there (since they're more related to Bloomberg's use case than Node stuff)
+
+[23:09:34.078] <Justin Ridgewell>
+https://github.com/legendecas/proposal-async-context/issues/16
+
+[23:42:57.674] <Justin Ridgewell>
+This is also an interesting case because `unhandledrejection` will be the only event API that does not preserve the context at the time of registration...
+
+[23:44:20.474] <littledan>
+It would indeed be special, but Yoav found that, in DOM, some events naturally wanted to restore the context when they were registered, whereas others should *not* do so and leave in place the context that triggered them
+
+[23:44:34.746] <littledan>
+(I don't know details, but when we get back in touch with him, I'm really excited to hear his thoughts.)
+
+[23:44:49.139] <littledan>
+this is sort of a third case, to be sure
+
+[23:45:15.840] <littledan>
+but I think we agree it's disagreeing somehow, whether we go with 321 or 123
+
+[23:47:40.824] <James M Snell>
+Going through this, I'm more and more convinced the answer should be `321`
+
+[23:48:35.236] <James M Snell>
+if we're saying that the context is rightfully captured when the `then()` is called, or when `await` is called.. invoking an unhandledrejection handler falls into the equivalent category of "continuation handler"... it's just a different kind of continuation
+
+[23:53:14.744] <littledan>
+I need to pull in an expert in how Bloomberg's system currently works before we make a call for the proposal in general; this whole thing might be unusable to us if the answer is 321
+
+
+2023-01-19
+[00:00:39.735] <James M Snell>
+I'd be curious as to why. Even if the answer is `321` by default, you should still be able to get `123` as the result by wrapping `resolve`
+
+```
+// should print 123
+addEventListener('unhandledrejection', () => console.log(als.getStore()));
+
+let reject;
+als.run(123, () => new Promise((a,b) => reject = AsyncResource.bind(b)));
+als.run(321, () => reject());
+```
+
+[00:01:56.810] <littledan>
+yeah, I guess so, I'd just rather this be based on analyzing how our codebase works today to double-check, rather than just hand-waving
+
+[00:02:20.054] <James M Snell>
+yep, understood
+
+[00:02:23.423] <littledan>
+(and I feel like we need an analogous analysis for the Node ecosystem)
+
+[00:21:37.355] <Justin Ridgewell>
+> <@littledan:matrix.org> It would indeed be special, but Yoav found that, in DOM, some events naturally wanted to restore the context when they were registered, whereas others should *not* do so and leave in place the context that triggered them
+
+Interesting, I think we definitely need to meet with them to figure out what cases these are
+
+[00:22:05.780] <Justin Ridgewell>
+Chengzhong Wu I think is setting up a meeting with Yoav already?
+
+[00:22:29.138] <James M Snell>
+Node.js specifically introduced `EventEmitterAsyncResource` for those kinds of use cases
+
+[00:26:02.915] <James M Snell>
+by default, `emitter.emit('...')` will propagate the context where `emit()` is called. With an `EventEmitterAsyncResource`, however, the context is captured when the emitter is created and that's what is propagated when `emit()` is called
+
+[00:27:42.719] <littledan>
+but, unhandledRejection is a third behavior, right?
+
+[00:28:14.029] <James M Snell>
+yep, because it's a singular event on an emitter that otherwise acts like the default
+
+[00:29:06.423] <James M Snell>
+```
+process.on('foo', () => console.log(als.getStore()); // context at emit
+process.on('unhandledRejection' () => console.log(als.getStore()); // context at promise create
+```
+
+[00:29:18.972] <James M Snell>
+same object, two very different behaviors
+
+[00:31:38.280] <littledan>
+makes sense. Ultimately, whether we go with `123` or `321`, `unhandledRejection` is still special, right?
+
+[00:31:45.020] <James M Snell>
+yep
+
+[08:30:14.052] <Andreu Botella>
+Is it special because the mere fact of rejecting causes a macrotask, as opposed to other macrotasks which have to be triggered from a call to a runtime API?
+
+[13:26:20.589] <littledan>
+I think the specialness here is unrelated to it being a macro task vs micro or sync, and more that we turn out to want this somewhat weird state restored for unique reasons
+
+[13:27:55.858] <littledan>
+Anyway, as Daryl from my team wrote on the local issue, it turns out our use case works fine whether the answer is 123 or 321 (though Daryl shares my intuition that 123 feels nicer, maybe related to the fact that he has spent much more time than me on the current 123 implementation)
+
+[16:31:32.335] <James M Snell>
+I think in the overwhelming majority of cases the promise is going to reject in the appropriate context. The only case where I've seen this issue so far is the deferred reject where the reject is called in a different context. If the model were set up to handle returning `321` in that case, the more usual cases would still resolve correctly.
+
+[16:31:57.833] <James M Snell>
+and it would still be possible to implement it so that `123` was returned if that's really what you wanted
+
+[18:27:22.063] <littledan>
+So the `321` semantics significantly simplify the implementation?
+
+[18:27:32.985] <littledan>
+and this is part of the motivation?
+
+[18:28:07.934] <littledan>
+it's hard for me to see the part of it which is more intuitive with 321, but if it's easier to implement (avoiding the kInit hook?) then I'm sold
+
+[18:28:33.899] <littledan>
+do we need anything more than the small V8 API? e.g., the resolve hook
+
+[18:28:44.098] <littledan>
+err, reject hook
+
+[18:29:04.991] <littledan>
+or this is handled by the relevant V8 API being synchronous?
+
+[18:29:11.335] <Justin Ridgewell>
+V8 could implement efficiently (all promises will require another slot to hold the context pointer). It's inefficient for embedders to do this
+
+[18:29:38.867] <littledan>
+yeah, I'm convinced that either option could be implemented efficiently; this is more about curiousity
+
+[18:29:48.689] <littledan>
+what is it that V8 would have to implement, if all we want is 321?
+
+[18:31:54.645] <Justin Ridgewell>
+V8 wouldn't need to implement anything, it already has the necessary hooks for us. Embedders will need to capture the context when V8 triggers the ProjectReject hook.
+
+[18:32:54.216] <Justin Ridgewell>
+If we want 123 behavior, then V8 needs to store the context on each promise allocation, and provide a method for embedders to access that when they V8 triggers the PromiseReject hook.
+
+[18:36:28.326] <littledan>
+right, OK
+
+[18:40:28.692] <littledan>
+so this works because the V8 API's SetPromiseRejectCallback is invoked synchronously (giving us all the context we need)
+
+[18:46:49.796] <Justin Ridgewell>
+Correct
+
+[18:53:16.072] <James M Snell>
+Yeah, the promise kinit hook is unnecessary if v8 will capture the context for us on promise creation and give an API to retrieve it
+
+[18:53:54.941] <littledan>
+right but we're thinking that we don't even need that, if we build consensus around 321
+
+[18:53:57.469] <littledan>
+right?
+
+[18:54:42.543] <James M Snell>
+Correct
+
+[18:55:06.695] <James M Snell>
+There is one additional bit of complexity to support multiple AsyncContext instances. That is, for ALS, the context stored is actually a map of ALS instances to the current values associated with each. 
+
+[18:55:52.362] <Justin Ridgewell>
+Why's that a problem?
+
+[18:55:59.310] <James M Snell>
+That's minor tho. But it would be convenient if the v8 API allowed me to store an embedder value directly rather than a v8::Value
+
+[18:56:05.592] <James M Snell>
+Not a problem, just a detail
+
+[18:56:54.852] <littledan>
+yeah, that's exactly what Justin's code does, I think
+
+[18:57:00.953] <littledan>
+definitely necessary!
+
+[19:44:11.724] <littledan>
+oh yeah I guess basically V8 should remove the existing API and just provide a higher AsyncContext API (or make it an assertion failure to use them both at once)
+
+[19:44:51.556] <littledan>
+for Bloomberg's use case, we really want a C++-accessible API for all of this. I think that would be necessary for the browser-internal cases as well.
+
+[19:59:44.213] <littledan>
+> <@littledan:matrix.org> yeah, that's exactly what Justin's code does, I think
+
+oh sorry I misunderstood this comment; ignore me
+
+[23:58:53.411] <Justin Ridgewell>
+Oh god, thenables are broken!
+
+[23:59:35.632] <Justin Ridgewell>
+```js
+const ctx = new AsyncContext()
+
+const queue = [];
+
+const thenable = {
+  then(onRes, _onRej) {
+    queue.push("thenable: " + ctx.get());
+    onRes();
+  },
+};
+
+const out = ctx.run(1, () => {
+  queue.push("new Promise");
+  const p = new Promise(res => res(thenable));
+
+  queue.push("p.then");
+  const p2 = p.then(() => thenable);
+
+  queue.push("p2.then");
+  return p2.then(() => {
+    queue.push("promise: " + ctx.get());
+  });
+});
+
+queue.push("out.then");
+out.then(() => {
+  queue.push("done");
+  //hook.disable();
+  console.log(queue);
+});
+```
+
+[23:59:56.759] <Justin Ridgewell>
+```
+[
+  'new Promise',
+  'p.then',
+  'p2.then',
+  'out.then',
+  'thenable: undefined',
+  'thenable: undefined',
+  'promise: 1',
+  'done'
+]
+```
+
+
+2023-01-20
+[00:01:55.865] <Justin Ridgewell>
+Because it uses `EnqueueMicrotask`, which doesn't preserve the context: https://source.chromium.org/chromium/chromium/src/+/main:v8/src/builtins/promise-resolve.tq;l=189;drc=4c61bb3131b7951ed2ed896b4df6110b1e5c072f
+
+[02:31:55.589] <littledan>
+So the question then is, is this fixable with V8 changes?
+
+[03:02:03.537] <Justin Ridgewell>
+Yes, this is due to V8 not fully implementing the host hooks
+
+[03:02:47.255] <Justin Ridgewell>
+All jobs should carry the `[[HostDefined]]` slot (what they're calling `continuation_preserved_embedder_data`), but currently only Promise jobs do it
+
+[03:48:24.502] <littledan>
+Note that the job system in the JS spec has historically contained certain… standing disagreements between layers
+
+[03:48:42.313] <littledan>
+The V8 API can do whatever it wants; there is no obligation to match the JS spec
+
+[03:49:02.629] <littledan>
+Anyway this is to say that I don’t know what “all jobs” means
+

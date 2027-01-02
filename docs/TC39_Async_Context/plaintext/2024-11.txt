@@ -1,0 +1,675 @@
+2024-11-11
+[17:02:16.042] <Chengzhong Wu>
+> <@legendecas:matrix.org> after the timezone change, the meeting time now is 4pm-5pm UTC. The proposed new time is 5pm-6pm UTC
+
+Reminder: the updated meeting time tomorrow will be 5pm-6pm UTC
+
+[17:02:47.779] <Chengzhong Wu>
+Thank you Chris de Almeida for the help!
+
+
+2024-11-12
+[18:12:47.129] <Chengzhong Wu>
+Given that meeting time conflicts were raised, and the next plenary in 3 weeks, how do people think about switching on/off weeks for meetings (other bi-weekly) starting next week?
+
+
+2024-11-13
+[04:40:48.869] <Steve Hicks>
+In terms of events that we wanted to set to dispatch-context from the start, there was mention of same-window `postMessage` (I assume it's nonsense to talk about preserving context when messaging a different window?).  Would `MessageChannel` also be covered here?  (the reason I ask is that I'm working on a userland `aroundEach` for Jasmine - it mostly works, but only if I polyfill context propagation for `MessagePort.prototype.onmessage`)
+
+[11:58:14.909] <Chengzhong Wu>
+agree, these tasks are pretty similar and I think we should apply the same policy on them. Contexts should not be preserved across agents. But if the async context variable is explicitly passed to a different window, I don't see it to be a problem to preserve the context.
+
+[11:58:36.382] <nicolo-ribaudo>
+> <@stephenhicks:matrix.org> In terms of events that we wanted to set to dispatch-context from the start, there was mention of same-window `postMessage` (I assume it's nonsense to talk about preserving context when messaging a different window?).  Would `MessageChannel` also be covered here?  (the reason I ask is that I'm working on a userland `aroundEach` for Jasmine - it mostly works, but only if I polyfill context propagation for `MessagePort.prototype.onmessage`)
+
+Given that there is a use case we can surely include it in the list
+
+[11:59:14.769] <nicolo-ribaudo>
+> <@legendecas:matrix.org> agree, these tasks are pretty similar and I think we should apply the same policy on them. Contexts should not be preserved across agents. But if the async context variable is explicitly passed to a different window, I don't see it to be a problem to preserve the context.
+
+Yeah I think context preservation should work across realms in the same agent: if they can pass (some) objects to each other, they should be able to preserve the context
+
+[12:00:44.095] <Andreu Botella>
+Part of the reason why we focused on same-window `postMessage` is because that is sometimes used as a scheduler
+
+[12:01:30.264] <Andreu Botella>
+but yeah, it makes sense to extend that to other windows in the same agent, or to `MessageChannel`
+
+[16:46:35.695] <snek>
+i've been playing around with async context and disposables, and i realized they don't really work well together because we don't restore the context around suspend points (except in async generators?). curious if anyone else has thought about this at all.
+
+[16:48:14.573] <Chengzhong Wu>
+async context variable disposable needs https://tc39.es/proposal-async-context/#sec-generatorresume to play well with generator/yield
+
+[16:54:31.964] <snek>
+more specifically i was hoping these two examples would behave the same, but the second one doesn't work because you'd have to restore the context "inside" await, after it sets the adds the promise reaction and before it returns to the caller. https://gist.github.com/devsnek/2eee5001144f7e39513e3694ca6b3e8d
+
+[18:40:59.746] <Steve Hicks>
+I'm not sure I quite understand your example.  You've written `[[AsyncContext]] = 'FOO'` but (syntax aside) the current proposal doesn't allow just setting the context.  Are you assuming something like
+
+```javascript
+{
+  using _ = asyncVar.setWithDisposable('FOO');
+  foo();
+}
+```
+
+or are you thinking of something else entirely?
+
+[18:49:55.649] <Steve Hicks>
+That said, we're currently thinking about the impact of whether `yield` preserves context (i.e. the initialization context from the initial generator call), or whether it brings in the context from the surrounding `next()` caller (i.e. the dispatch context).  If it uses initialization context then context is sensibly block-scoped, and `using` makes a lot more sense.  If context might change across a `yield` then it's a lot less clear that `using` is at all viable, since the state to clean up at the end of the block scope may have changed out from under it.  So if `yield` exposes the dispatch context, then we're back to reconsidering what an `enterWith` or `set` semantics might look like.  In particular is the question of whether `set` in an inner/outer function body should change the value out from under an outer/inner function.  I.e.
+```javascript
+async function f() {
+  g();  // n.b. not awaited
+  x.set(2);
+  await 1;
+  console.log(y.get()); // 3 ?
+}
+async function g() {
+  await 1;
+  console.log(x.get()); // 2 ?
+  y.set(3);
+}
+```
+
+[18:51:40.257] <Steve Hicks>
+and how exactly one sets the boundaries on where mutations _do_ affect
+
+[19:01:42.265] <nicolo-ribaudo>
+snek I'm also not fully understanding your question, but it _seems_ similar to a discussion we had in the past:
+
+```js
+runWithContext(1, async () => {
+  console.log(getContext()) // 1
+  await new Promise(resolve => runWithContext(2, resolve));
+  console.log(getContext()) // ?
+});
+```
+
+Is answering what the second `getContext()` call logs the same as answering your question?
+
+[19:03:47.393] <snek>
+> <@stephenhicks:matrix.org> I'm not sure I quite understand your example.  You've written `[[AsyncContext]] = 'FOO'` but (syntax aside) the current proposal doesn't allow just setting the context.  Are you assuming something like
+> 
+> ```javascript
+> {
+>   using _ = asyncVar.setWithDisposable('FOO');
+>   foo();
+> }
+> ```
+> 
+> or are you thinking of something else entirely?
+
+yes i am thinking about a disposable like that
+
+[19:04:40.555] <snek>
+except this doesn't work with async functions because they don't restore the scope on awaits, you're forced to wrap the function.
+
+[19:13:50.465] <nicolo-ribaudo>
+Async functions capture the scope right before pausing and restore them when resuming:
+
+- right before pausing, step 7 of await (https://tc39.es/ecma262/#await) calls PerformPromiseThen
+- step 7 of PerformPromiseThen (https://tc39.es/proposal-async-context/#sec-performpromisethen) takes a snapshot of the async context
+
+- when the promise is resolved, step 1.d of the reaction job created in NewPromiseReactionJob (https://tc39.es/proposal-async-context/#sec-newpromisereactionjob) restores the context before running the code after the await
+
+[19:14:50.926] <snek>
+that's not exactly what i'm talking about
+
+[19:16:06.426] <snek>
+its about code that effectively uses `enterWith`
+
+[19:18:03.415] <snek>
+i'm referring to specifically when the async function is suspended, it does not restore the context. additionally, as you noted, the promise reactions capture and restore their context. i'm basically suggesting that async function body evaluation should do the same.
+
+[19:18:59.285] <nicolo-ribaudo>
+Oh you mean that before pausing they restore the context that was active before that the code in the async function run?
+
+[19:19:17.517] <snek>
+yes
+
+[19:19:43.197] <snek>
+this is only relevant if you can "mutate" async variables though, which the proposal currently does not allow
+
+[19:19:58.063] <nicolo-ribaudo>
+Ok -- just within the current AsyncContext itself this seems to be only editorial right? It's not observable, and it only becomes observable if somebody builds a new API that behaves like async context and uses the same propagation mechanism
+
+[19:20:49.859] <snek>
+idk if i'd call it editorial but yes the functionality would be something the host could build on top of, not something the js api currently exposes
+
+[19:22:21.859] <Justin Ridgewell>
+There are various changes to the spec we’ll need to make if we ever add `using` support. Right now they’re not necessary to make.
+
+[20:54:11.067] <Steve Hicks>
+But if we're contemplating either (1) making `yield` bring in the dispatch-context, or (2) exposing `enterWith`, then it's possible that we're already painting ourselves into a corner where `using` is a non-starter.
+
+[20:54:49.538] <Steve Hicks>
+To be clear, this I'm not convinced that this is a problem, but I do think it's worth at least some thought
+
+[20:56:00.594] <Steve Hicks>
+In particular, if you have `enterWith` then presumably you can implement `using` semi-reasonably in userland.
+
+[20:56:37.828] <snek>
+using can be done in terms of enterWith, but you will get behavior that is probably not what you want unless the context is restored properly at suspend points
+
+[20:56:55.210] <nicolo-ribaudo>
+I'd really prefer that, if we do one of those two in the language, we do `using`. It's much harder to make mistakes with it
+
+[20:57:47.619] <snek>
+i am generally a fan of what `using` can enable with this, for example `using span = tracer.createSpan()`. all i'd ask for at this point is that we don't prevent that from happening in the future.
+
+[21:00:07.295] <Steve Hicks>
+IIRC, The concern with `using` today was that it wasn't sufficiently hermetic.
+
+[21:00:45.755] <Steve Hicks>
+i.e. what happens if you write `tracer.createSpan()[Symbol.enter]()` and then never dispose it?
+
+[21:01:20.628] <Steve Hicks>
+Of course, that's less concerning if `enterWith` is already a possibility
+
+[21:01:43.778] <Steve Hicks>
+(effectively the above _is_ `enterWith` IIUC)
+
+[21:02:10.533] <snek>
+yes i would say this is equiv to providing enterWith
+
+[21:02:53.027] <snek>
+though if we start to seal up some of the things like context leaking out of suspends, the "never dispose" problem becomes less and less of a danger to callers
+
+[21:02:57.532] <nicolo-ribaudo>
+I did have concerns with `using` because the proposal makes it trivial to just forget `using`. However, `using` with some check that you actually get Symbol.dispose would be much better than enterWith, since it makes it hard to *accidentally* forget to close the context
+
+[21:03:25.656] <Steve Hicks>
+but it still leaves the question of what happens if you write
+```
+const d1 = v.enter(1);
+d1[Symbol.enter]();
+const d2 = v.enter(2);
+d2[Symbol.enter]();
+d1[Symbol.dispose]();
+d2[Symbol.dispose]();
+```
+?
+
+[21:04:37.456] <Steve Hicks>
+> <@devsnek:matrix.org> though if we start to seal up some of the things like context leaking out of suspends, the "never dispose" problem becomes less and less of a danger to callers
+
+Not sure what you mean about context leaking out of suspends - IIUC this is already sealed up, though `enterWith` _could_ (depending on spec) cause a problem
+
+[21:05:04.720] <snek>
+yes i mean if this functionality exists
+
+[21:05:34.962] <ljharb>
+as a separate topic, i don't really grok the details of the proposal personally, but it seems like a number of node core collaborators are unhappy with the design of the proposal (in ways i also don't understand). i don't think it would be appropriate to advance an implementation that isn't also useful in node, so before seeking advancement, can yall please ensure their concerns are explained and hopefully addressed?
+
+[21:06:39.045] <nicolo-ribaudo>
+As far as I understand, the "problem with Node.js" is that they have two APIs for setting the context, and this proposal is only defining one leaving the second one as a follow-up proposal
+
+[21:06:45.270] <Steve Hicks>
+> <@nicolo-ribaudo:matrix.org> I did have concerns with `using` because the proposal makes it trivial to just forget `using`. However, `using` with some check that you actually get Symbol.dispose would be much better than enterWith, since it makes it hard to *accidentally* forget to close the context
+
+At the time we were talking about forcing the use of `using` so that it was syntactically guaranteed to be correct - but Ron Buckton had an issue with composability.  snek's example of `tracer.createSpan()` exactly demonstrates the composability problem, since `createSpan` would need to call `[Symbol.enter]` and `[Symbol.dispose]` directly rather than syntactically.
+
+[21:07:52.249] <nicolo-ribaudo>
+> <@stephenhicks:matrix.org> but it still leaves the question of what happens if you write
+> ```
+> const d1 = v.enter(1);
+> d1[Symbol.enter]();
+> const d2 = v.enter(2);
+> d2[Symbol.enter]();
+> d1[Symbol.dispose]();
+> d2[Symbol.dispose]();
+> ```
+> ?
+
+In this example, I'm hoping we can make it throw at the second dispose call somehow
+
+[21:08:33.762] <nicolo-ribaudo>
+I haven't thought about it enough to say how
+
+[21:13:47.634] <Steve Hicks>
+Independently, I think snek's original question was how do the following two snippets work?
+
+```javascript
+async function f() {
+  await 1;
+  console.log(v.get());
+}
+{
+  using _ = v.enter(2);
+  f();
+}
+```
+
+and
+
+```javascript
+async function f() {
+  using _ = v.enter(2);
+  await 1;
+}
+f();
+console.log(v.get());
+```
+
+[21:14:52.764] <snek>
+well i know how they work given the current spec text
+
+[21:15:15.685] <Steve Hicks>
+they don't work at all under the current spec text
+
+[21:15:21.773] <Steve Hicks>
+because `enter` isn't a thing
+
+[21:15:44.406] <snek>
+yes i mean assuming that such a thing existed
+
+[21:16:14.643] <Steve Hicks>
+gotcha - I think introducing `enter` would absolutely require substantial changes to account for it
+
+[21:17:15.418] <Steve Hicks>
+and there's a few different options for what those changes look like
+
+[21:19:10.247] <snek>
+i think its pretty simple in terms of the spec, store context on the asyncfn/generator object when started and swap back to it whenever a suspend happens.
+
+[21:20:33.434] <snek>
+but we don't need to deal with it right now, i was just more curious about previous thoughts in this space and ensuring that we don't prevent this from happening in the future
+
+[21:22:23.517] <Steve Hicks>
+I don't quite understand what you mean by "whenever a suspend happens" - I would have expected to swap back to it when it _resumes_?  But the conversation yesterday was motivated by iterator helpers - if we decide that they should behave like synchronous events then it would be more consistent for generators to _not_ swap back to the initiating context on resume - for one thing, that would make it impossible to write `Iterator.prototype.map` as a generator, which seems surprising.
+
+[21:23:15.279] <Steve Hicks>
+There was a side benefit that removing the context swap on `yield` makes the spec simpler and is also probably easier and more performant for implementations
+
+[21:24:17.304] <snek>
+when resuming, the context is already handled by promise reaction jobs.
+
+[21:24:29.374] <Steve Hicks>
+not for generators
+
+[21:24:55.119] <nicolo-ribaudo>
+It would probably be clearer snek if you remove the top-level await from your example 
+
+[21:24:58.146] <nicolo-ribaudo>
+That's what confused me
+
+[21:25:10.101] <nicolo-ribaudo>
+Just delete the await keyword
+
+[21:25:24.205] <Steve Hicks>
+but then I'm also that much more confused because you're concerned with what the context will be outside the asyncfn body?
+
+[21:25:34.467] <snek>
+well its interesting both with and without the await keyword, i guess. but those are different things.
+
+[21:27:02.234] <Steve Hicks>
+(my understanding is that it gets restored to whatever it was immediately before the body was entered - which is either the same thing if it's the first entry, or else it's the empty/top context from the microtask queue)
+
+[21:27:36.097] <snek>
+the current semantics are this https://gc.gy/f5b45fb1-6bd7-4357-ba4f-95ee1e20c464.png
+
+[21:27:38.557] <Steve Hicks>
+but maybe that's what you're getting at - the first entry wouldn't restore anything?
+
+[21:28:19.789] <snek>
+get/setAsyncContext being exactly equiv to agent.[[AsyncContext]]=whatever
+
+[21:29:06.732] <Steve Hicks>
+and you're saying you want it to be `undefined`?
+
+[21:30:08.185] <snek>
+i think that's what i would expect it to be, yes
+
+[21:31:38.508] <snek>
+(updated above to a slightly more rigorous example)
+
+[21:32:09.376] <Justin Ridgewell>
+Updated what?
+
+[21:32:11.449] <Steve Hicks>
+I agree, I think that makes the most sense, but I wonder if that would require an unacceptable amount of function call overhead?
+
+[21:32:45.340] <snek>
+i can't speak for all engines but in v8 at least its a single cpu instruction
+
+[21:32:59.185] <snek>
+> <@jridgewell:matrix.org> Updated what?
+
+sorry, i meant the above screenshot
+
+[21:33:11.760] <Justin Ridgewell>
+There is a change to `await` that needs to happen to prevent the using scope from leaking out in:
+```
+async function f() {
+  using _ = v.enter(2);
+  await 1;
+}
+f();
+console.log(v.get());
+```
+`f()` synchronous execution ends at the `await`, and we need to cleanup any using mutations before resuming past the `f()` call.
+
+[21:33:37.035] <Justin Ridgewell>
+> <@devsnek:matrix.org> sorry, i meant the above screenshot
+
+There’s a screenshot?
+
+[21:34:14.404] <snek>
+~13 messages up. i also posted a more abstract gist much further above 
+
+[21:35:30.996] <Chengzhong Wu>
+For disposable in an async function, only mutations before the first `await` need to be restored when exiting the function frame. Not all `await` tho.
+
+[21:36:16.063] <snek>
+oh yeah i was thinking about that before. all subsequent mutations happen within microtasks so they're already restored right?
+
+[21:36:38.149] <Chengzhong Wu>
+they will be overridden in the next task anyway
+
+[21:37:13.868] <Justin Ridgewell>
+Wow, Cinny is missing a huge part of the conversation
+
+[21:37:19.326] <snek>
+i was also playing with this, not that i intend to merge it but if anyone is curious https://chromium-review.googlesource.com/c/v8/v8/+/6020635
+
+[21:37:38.038] <snek>
+> <@jridgewell:matrix.org> sent an image.
+
+yikes
+
+[21:38:45.908] <shu>
+haha love2matrix
+
+[21:40:31.157] <snek>
+at the very least, it seems we're all on the same page that changes would be needed for this. and that there are some concerns around those changes.
+
+[21:42:25.112] <Chengzhong Wu>
+yes, more changes additional to the current spec are needed
+
+[21:42:45.485] <Chengzhong Wu>
+it should be a follow-up proposal
+
+[22:51:22.121] <Steve Hicks>
+My concern with a follow-up proposal is that it would send polyfills back to square 1 - i.e. you couldn't leverage the working earlier-spec'd AsyncContext and get the new behavior.  And worse, the polyfill would be impossible without instrumenting _every_ function in the entire program, rather than just async/generators.  I know we don't want to block on polyfill feasibility, but that's potentially a pretty big problem for me at least.
+
+[22:51:57.819] <Steve Hicks>
+(As it is, I'm already at a bit of a loss w.r.t. how I'm going to polyfill the context-propagation in MessageChannel...)
+
+
+2024-11-14
+[00:48:09.380] <Justin Ridgewell>
+If it's limited to scoped `using` and not general mutability, I think you can polyfill on top of `AsyncContext` and only instrument `await` and `yield` statements.
+
+[00:49:33.024] <Justin Ridgewell>
+I know we talked about this before and I said otherwise, but I can't remember why I said it wasn't possible before.
+
+[04:18:11.411] <Steve Hicks>
+But I think that's the problem - it can't be limited to scoped `using` because of composability: you need to be able to write
+```javascript
+function enterSpan(id) {
+  const span = new Span({id, parent: currentSpan.get()});
+  span[Symbol.dispose] = currentSpan.enter(span)[Symbol.dispose];
+  log('new span', currentSpan.get());
+  return span;
+}
+```
+That function gives no syntactic indication that it needs any extra transpilation... in fact, thinking about it further, it violates the principle that functions you call shouldn't be able to change your context.
+
+[04:23:43.628] <Justin Ridgewell>
+That example wouldn't be possible, but using `using span = enterSpan(…)` could be
+
+[04:24:04.462] <Steve Hicks>
+how would you define `enterSpan` in that case?
+
+[04:35:00.339] <Justin Ridgewell>
+The same?
+
+[04:35:56.630] <Justin Ridgewell>
+The difference is you expected `enterSpan` to cause the mutation, and I'm expecting the `using span …` to do it
+
+[17:06:08.737] <Steve Hicks>
+This is the `disposable[Symbol.enter]()` idea, but AIUI, it's a non-starter if it only works syntactically - i.e. you still need to be able to call it reflectively for composability.
+
+[17:07:12.223] <Steve Hicks>
+Case in point: `Span.prototype[Symbol.enter]` would need to call `AsyncContext.Mutation.prototype[Symbol.enter]` transitively.
+
+[17:07:20.482] <Steve Hicks>
+and it couldn't use `using` syntax for that.
+
+[17:27:56.589] <nicolo-ribaudo>
+For `using` with `Symbol.enter`/`Symbol.dispose`, I don't think we need to enforce it syntactically. Does this provide enough guarantees, or are there still ways to mess up the context and not get an explicit error about it?
+
+```js
+function enterWith(variable, value) {
+  let oldContext, updatedContext
+
+  return {
+    [Symbol.enter]() {
+      if (oldContext) throw new Error("Cannot enter twice");
+      oldContext = AsyncContextSnapshot();
+      updatedContext = { ...oldContext, [variable]: value };
+
+      AsyncContextSwap(updatedContext);
+    },
+    [Symbol.dispose]() {
+      if (!oldContext) throw new Error("Cannot dispose before entering");
+
+      const current = AsyncContextSnapshot();
+      if (current !== updatedContext) {
+        throw new Error("Cannot dispose, as it's not the current context");
+      }
+
+      AsyncContextSwap(oldContext);
+    }
+  }
+}
+
+AsyncContext.Variable.prototype.run = function (value, callback) {
+  const oldContext = AsyncContextSnapshot();
+  const updatedContext = { ...oldContext, [this]: value };
+
+  AsyncContextSwap(updatedContext);
+  try {
+    return callback();
+  } finally {
+    const current = AsyncContextSnapshot();
+    AsyncContextSwap(oldContext);
+
+    if (current !== updatedContext) {
+      throw new Error(".run ended before that its context was restored");
+    }
+  }
+}
+
+{
+  // context: root
+
+  x1[Symbol.enter]();
+  // context: x1
+
+  x2[Symbol.enter]();
+  // context: x2
+
+  x1[Symbol.dispose](); // error: "Cannot dispose, as it's not the current context"
+}
+
+
+{
+  // context: root
+
+  x1[Symbol.enter]();
+  // context: x1
+
+  myVar.run("foo", () => {
+    // context: foo
+
+    x1[Symbol.dispose](); // error: "Cannot dispose, as it's not the current context"
+  })
+}
+
+{
+  // context: root
+
+  myVar.run("foo", () => {
+    // context: foo
+
+    x1[Symbol.enter]();
+    // context: x1
+  }); // closes the foo context, then error: ".run ended before that its context was restored"
+}
+```
+
+[17:33:10.763] <nicolo-ribaudo>
+And you can still leak _a little bit_, but:
+- `.run` is a hard boundary you cannot leak accross
+- if you leak, basically as soon as some other context ends you'll get an error
+
+[17:33:39.991] <nicolo-ribaudo>
+And the error could point to the stack trace of where you did `enter` without then disposing it
+
+[17:34:17.835] <Steve Hicks>
+I think you need to store two locals - one for `oldContext` and one for `updatedContext` and then line 15 wants to compare `current !== updatedContext`
+
+[17:34:40.577] <nicolo-ribaudo>
+True, right (updated)
+
+[17:37:57.551] <Steve Hicks>
+And then the idea is that
+```javascript
+async function f() {
+  using _ = enterWith(v, 2);
+  await 1;
+}
+{
+  using _ = enterWith(v, 1);
+  f();
+}
+```
+would work because the suspension would restore the entry context?  But if `f` were an ordinary function that leaked then the dispose after `f()` would fail.
+
+[17:38:43.663] <nicolo-ribaudo>
+Yes and yes
+
+[17:38:50.631] <Steve Hicks>
+And any non-syntactic access to the protocol _should_ still at least be sound
+
+[17:39:14.439] <nicolo-ribaudo>
+And the whole program should also have a check at the end that checks you didn't forget to close anything
+
+[17:39:16.891] <Steve Hicks>
+I don't think you strictly need `Symbol.enter` for these checks.
+
+[17:39:29.648] <nicolo-ribaudo>
+So that even a program that just does `x1[Symbol.enter]()` throws when it ends
+
+[17:39:49.027] <Steve Hicks>
+though it would certainly be nicer to have
+
+[17:39:52.019] <nicolo-ribaudo>
+> <@stephenhicks:matrix.org> I don't think you strictly need `Symbol.enter` for these checks.
+
+Yeah, you can also just have two functions that you call to activate and deactivate the context
+
+[17:43:39.105] <Steve Hicks>
+So does `run` also verify that the "outgoing" context hasn't changed?
+
+[17:44:30.690] <Steve Hicks>
+And is there any precedent for this sort of behavior where we allow the unsound thing to happen, but only throw an error later after it becomes more obvious?
+
+[17:45:14.096] <nicolo-ribaudo>
+> <@stephenhicks:matrix.org> So does `run` also verify that the "outgoing" context hasn't changed?
+
+Yes, but still restores the correct one before throwing, so that try/catch+run always guarantees that a bad function can be run properly without it messing anything up
+
+[17:49:52.680] <Steve Hicks>
+This would work fine with generators if `yield` had the same behavior as `await`; otherwise, it would effectively make a `yield` within an `enterWith` block be an error.
+
+[17:50:26.234] <Steve Hicks>
+unless the generator was fully iterated in a single outer context
+
+[17:52:50.552] <Steve Hicks>
+one could imagine a weird solution where the `yield` would somehow capture the mutations and replay them on top of the new re-entered context, but that doesn't seem reasonable
+
+[17:55:11.845] <nicolo-ribaudo>
+Agree — I think we need to make yield capture/restore if we don't want to prevent enterWith from happening in the future 
+
+[17:55:44.104] <Steve Hicks>
+This makes it impossible to implement dispatch-context iterator helpers (in userland) as generators
+
+[17:56:48.813] <nicolo-ribaudo>
+In a world with enterWith, could we do something like this with a metaproperty?
+
+```
+let x = yield foo;
+using _ = yield.nextCallerContext
+```
+
+[17:57:14.078] <nicolo-ribaudo>
+Where yield.nextCallerContext gives you the context of the .next call
+
+[17:57:19.623] <nicolo-ribaudo>
+And you can "enter a snapshot"
+
+[17:58:55.680] <Steve Hicks>
+that seems feasible
+
+[18:12:11.702] <Steve Hicks>
+So I guess that leaves ^ as my main concern - do we think this sort of thing could actually land?
+
+[18:13:07.984] <nicolo-ribaudo>
+I don't know, nothing comes immediately to my mind 
+
+[18:13:12.382] <nicolo-ribaudo>
+I'll look around 
+
+[18:13:37.777] <Steve Hicks>
+(and aside, I'm a little sad that I won't be able to rip out the over-complicated transpilation for generators)
+
+[18:18:24.423] <nicolo-ribaudo>
+Instead of transpiling the generator, could you wrap it in a function that calls .next setting the original generator  context first?
+
+[19:49:28.906] <Steve Hicks>
+That's an interesting idea, I'll need to look into that.
+
+[19:51:20.524] <Steve Hicks>
+it's a little awkward for class methods, but I think we do something similar when downleveling async methods
+
+[22:19:51.275] <Steve Hicks>
+I prototyped a quick proof-of-concept that it's possible to leverage most of an existing implementation and add a disposable `enterWith` by just replacing `AsyncContext.Variable` with a new implementation that indirects through a single "real" variable: https://gist.github.com/shicks/0cd7e9b06535793c137934cc52ed12ce
+
+[22:20:50.323] <Steve Hicks>
+I don't think an analogous approach would work for `yield.nextCallerContext` - you'd be forced to at least go back to transpiling all generators (to wrap with a function that set the nextCallerContext in some reasonable way)
+
+Scratch that - you need to transpile the keyword anyway, and if you do so, you only need to wrap that particular generator.
+
+
+2024-11-18
+[16:54:39.065] <Steve Hicks>
+Are we still planning on moving the biweekly meeting to tomorrow?
+
+[16:55:49.399] <Steve Hicks>
+Justin Ridgewell
+
+[16:58:38.310] <Andreu Botella>
+I think Chengzhong Wu is OOO this week, and he hadn't realized that when talking about moving the meeting last week
+
+[17:17:28.864] <Steve Hicks>
+gotcha, so tldr is we're keeping next week?
+
+[17:17:48.750] <Andreu Botella>
+if no one opposes
+
+[17:18:09.073] <Steve Hicks>
+I'm fine with that, though I'm still hoping to swap weeks at some point
+
+[21:39:14.126] <Justin Ridgewell>
+Let’s keep tomorrow’s and we’ll change next week?
+
+[21:45:21.043] <Steve Hicks>
+Tomorrow would be changing, next week is status quo.  If we don't meet tomorrow then we need to meet next week so that we can get a meeting in before plenary in 2 weeks.  We can bring it up again after that.
+
+[21:46:05.579] <Justin Ridgewell>
+Sorry, let’s keep next weeks and then switch after that
+

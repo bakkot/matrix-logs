@@ -1,0 +1,193 @@
+2026-08-01
+[09:02:16.218] <nicolo-ribaudo>
+Yes, it's synthesizing a fresh module namespace exotic object. It was originally deduping using as cache key the sorted list of bindings, but after receiving some feedback we stopped doing that because:
+- the cache is more complex than the one for normal namespaces (up to 2^<number of exports> entries, multi-keyed) for an expected much lower hit rate
+- some delegates felt like the syntax `{ ... } as x` is "creating" a new object, rather than returning something existing of the module
+
+
+2026-08-04
+[13:14:50.910] <peetk>
+Is "Apply Suggestion" on the ecma262 repo disabled or something, or is it just me?
+
+[13:20:23.699] <bakkot>
+It's just broken on GitHub's end, has been forever 
+
+[14:01:51.698] <peetk>
+damn. that sucks lol
+
+[14:02:05.469] <peetk>
+it works on other repos
+
+[14:47:31.115] <nicolo-ribaudo>
+Yeah it's broken specifically in ours
+
+[14:47:36.096] <nicolo-ribaudo>
+Because we have a large file
+
+[14:52:53.805] <rkirsling>
+it _is_ crazy that it's still busted after all these years though
+
+
+2026-08-12
+[12:18:31.645] <Jesse>
+looks like we have a spam issue: https://github.com/tc39/proposal-fma/issues/3 . Can someone here take care of it, or can only the repo owner do that?
+
+
+2026-08-13
+[20:53:02.921] <bakkot>
+I wonder if we could get away with making the `Atomics` methods not coerce. Surely no one is doing that? Emscripten isn't at any rate (except possibly `undefined`, which is a little harder to tell) and it's the primary consumer afaik. And it's definitely a place I'd expect to find engine/spec bugs (e.g. https://github.com/tc39/ecma262/pull/3926)
+
+
+2026-08-21
+[14:21:07.463] <nicolo-ribaudo>
+Hey, we're trying to gather some temperature regarding an option name, for the dynamic import form of `import { ... } as ns from "x"` in the export defer proposal.
+
+I have a google form with a few options, I'd appreciate if y'all could select how you feel about them. Consider this like an async temperature check :) It's not a vote, but it will help us come with a recommendation at the next meeting.
+
+https://docs.google.com/forms/d/e/1FAIpQLSfCURrVKg0R8e6AwO0M2eLRom2xi5sFCKB77l5Wlb0j7TlMEQ/viewform
+
+[14:30:57.622] <Michael Ficarra>
+your form settings are broken
+
+[14:31:38.052] <Michael Ficarra>
+I can't feel the same way about more than one option
+
+[16:32:00.138] <nicolo-ribaudo>
+Sorry, it should be fixed now
+
+
+2026-08-24
+[15:34:44.258] <nicolo-ribaudo>
+Thanks to all those that voted! Multiple people int he comments suggested "only"; I edited the poll to also include that one. You can re-vote if you want, but I'll keep into account that the option was added later anyway.
+
+(I'll be on vacation the next two weeks, I'll then check the results when I'm back and present them to plenary :) )
+
+https://docs.google.com/forms/d/e/1FAIpQLSfCURrVKg0R8e6AwO0M2eLRom2xi5sFCKB77l5Wlb0j7TlMEQ/viewform
+
+[22:30:07.040] <bakkot>
+so, the thenable curtailment proposal offers an interesting new capability (for spec consumers): it detects whether user code might be involved in looking up `.then`; if the answer is no, then if you tack on a `typeof (obj.then) !== 'function'` then you can safely detect objects which definitely aren't thenables
+
+[22:31:38.050] <bakkot>
+I am looking at this because in the async iterator helpers proposal I want to have a fast path for (at least) `.filter(fn)` where `fn` returns booleans; right now the fast path only works with primitives, buuuuuut we could extend it to almost all non-thenable objects using the above
+
+[22:31:51.738] <bakkot>
+not particularly relevant for `.filter` but very relevant for `.map`
+
+[22:32:07.050] <bakkot>
+fast path meaning, not `await`ing the result of `fn`
+
+[22:33:11.086] <bakkot>
+(which does not release zalgo because you're always going to be `await`ing the result of the pull from upstream and returning a Promise, so this is about N->N-1 microtask turns, never N->0)
+
+[22:34:10.090] <bakkot>
+interested to hear thoughts on this, particularly from people who care about Proxy transparency (since Proxies can never pass the "definitely not thenable" check)
+
+[22:47:19.879] <bakkot>
+though I suppose since we're going to be invoking `.then` either way, we don't actually need the above check and could instead use a fast path along the lines of
+
+```
+if (val && typeof val === 'object') {
+  const { then } = val;
+  if (typeof then === 'function') {
+    then.call(val, continuation);
+  }
+} else{
+  continuation(val);
+}
+```
+
+
+2026-08-26
+[23:20:33.495] <bakkot>
+TIL `[].indexOf(0, { valueOf() { console.log('hit'); } }) // does not print 'hit'`
+
+
+2026-08-28
+[02:11:11.176] <ljharb>
+p sure i can understand the logic that led to that behavior, but i'd def argue it should either unconditionally coerce or not coerce at all
+
+[02:34:35.979] <bakkot>
+yeah, it violates the general principle of validating/coercing the receiver and arguments up front before doing any of the logic
+
+[02:34:40.008] <bakkot>
+which we should write down...
+
+[16:26:45.537] <Aki>
+am I misunderstanding how ecmarkup biblios work, or do IDs need to be unique across all locations/sources, even if you're including several biblios?
+
+[16:26:52.059] <Aki>
+(the docs are a little out of date)
+
+[16:46:28.261] <peetk>
+hello! JSON.parseImmutable has a new name and spec: https://github.com/tc39/proposal-json-parseimmutable we are going with the options-bag idea discussed at the last plenary. since it was already widely discussed then, we're thinking of bringing it for Stage 2.7 at the September/October plenary. can anyone volunteer as stage 2.7 spec reviewers?
+
+[16:51:14.487] <Chris de Almeida>
+ljharb and rkirsling were the original stage 2 reviewers. that was back in 2022, but they are technically still on the hook  😁
+
+[19:02:18.492] <ljharb>
+sure, i'll rereview
+
+[21:36:23.918] <eemeli>
+Given how much I pushed for the now-proposed API shape, it's perhaps only fair that I also volunteer to review, if you need another. However, I won't be able to participate in the September call, so feedback will be on GitHub only if you're asking for stage advancement then.
+
+
+2026-08-29
+[11:18:04.438] <Ashley Claymore>
+The more review eyes the better! Thanks eemeli 
+
+
+2026-08-30
+[02:02:04.809] <rkirsling>
+I don't think I can agree with that assessment; if the intention was to support R&T and the new approach doesn't even involve Composites, then this is effectively an unrelated proposal 
+
+    [thread: 4 messages, see threads/2026-08-30-01.txt]
+
+
+2026-08-31
+    [4 new messages in thread from 2026-08-30, see threads/2026-08-30-01.txt]
+
+[16:02:54.870] <bakkot>
+`DataView.prototype.byteLength` throws if the backing buffer is out of bounds; `%TypedArray%.prototype.byteLength` just returns 0. how do we feel about making DataView also return 0
+
+[16:03:36.205] <bakkot>
+`ArrayBuffer.prototype.byteLength` also returns 0 as of https://github.com/tc39/ecma262/pull/2164 (used to be spec'd to throw)
+
+[16:04:51.979] <bakkot>
+generally I like louder errors but this inconsistency is quite surprising to me
+
+[16:04:58.571] <bakkot>
+this came up in the context of https://github.com/whatwg/webidl/pull/1529
+
+[16:33:28.358] <ljharb>
+if anyone's using it as a brand check, that would break them - i'd have to make changes to https://www.npmjs.com/package/data-view-byte-length for sure
+
+[16:49:29.239] <bakkot>
+it would only break if using it as a brand check for a DataView backed by a detached or oob buffer, which seems unlikely?
+
+[16:50:58.793] <bakkot>
+although actually even then it's somewhat hard to come up with a scenario where it breaks them using it as a brand check
+
+[16:56:33.034] <ljharb>
+a predicate with a try/catch, so only an exception returns false
+
+[16:56:49.399] <ljharb>
+but you're right that it's less likely since it's just detached or oob - just not zero
+
+[17:00:39.346] <bakkot>
+currently you get an exception if it is not a DataView _or_ if it is a DataView backed by an oob buffer, and the proposed change would be to make it so you only get an exception if it not a DataView, and that seems probably more like what you want?
+
+[17:00:47.927] <bakkot>
+if you're doing a brand check
+
+[17:15:40.356] <ljharb>
+ah true. in my predicate i use the buffer accessor anyways, not byte length. so it indeed might not break anyone
+
+[22:51:02.432] <James M Snell>
+On the `Error` code property proposal... I won't be in tokyo this time so won't be asking to advance it until the next plenary. However, the discussion around the claimed conflict with DOMException https://github.com/tc39/proposal-error-code-property/issues/2#issuecomment-5479041138 really has me for a bit of a loss and I want to get a sense of where folks here are at on the discussion.
+
+[23:45:30.499] <Michael Ficarra>
+on a scale from Anne to James, I am James
+
+[23:46:42.121] <Michael Ficarra>
+unless we can get a better articulated objection, I don't see how this feedback can be acted upon
+

@@ -1,0 +1,112 @@
+2026-06-10
+[04:43:17.414] <bakkot>
+https://github.com/oven-sh/WebKit/pull/249
+
+[08:03:46.138] <Ashley Claymore>
+Wouldn't this require all MOP ops to be thread safe. Which sounds like it would add some overhead 
+
+[08:54:15.122] <Mathieu Hofman>
+I'm pretty sure the spec doesn't allow the implementation to actually do this.
+
+[08:59:51.839] <Ashley Claymore>
+Personally I'm still hoping for https://github.com/tc39/proposal-structs and being able to start a worker using `import source`
+
+[20:25:47.961] <Mathieu Hofman>
+> <@mhofman:matrix.org> I'm pretty sure the spec doesn't allow the implementation to actually do this.
+
+I suppose that nothing specifies that the memory backing non shared data blocks cannot be accessed by concurrent agents, but pretty much all spec algorithms assume there is no concurrent agent access.
+
+The thing is Moddable actually does have multiple agents running on the same Realm, but the only shared objects are deeply and transitively immutable, so any mutable memory is still per agent and not shared.
+
+I think we should have an explicit invariant similar to the liveness one that  defined observable garbage collection so that a host can only create agents such that a program in a single agent can only observe an execution as if there was no other agent running concurrently (notwithstanding shared array buffer)
+
+
+2026-06-11
+[09:07:35.053] <snek>
+i wish the blog post had come alive by any other means
+
+[09:07:43.653] <snek>
+because i think js does really need this
+
+[09:09:23.120] <snek>
+i don't think anything disallows it as such but i would imagine that if you aren't careful with the implementation there are ways to hit spec assertions
+
+[16:29:06.448] <bakkot>
+it's always been a little unclear whether spec assertions constrain implementations or not
+
+[16:30:15.721] <bakkot>
+technically they're supposed to describe invariants which hold anyway, so if an implementation is otherwise allowed to do something but it would violate an assertion, that's an inconsistency in our spec and we should spell out an actual restriction on implementations which forbids them doing whatever it is
+
+[19:48:44.689] <Richard Gibson>
+I'm curious as to how we would do that. For example, consider the assertions in [AddValueToKeyedGroup](https://tc39.es/ecma262/multipage/abstract-operations.html#sec-add-value-to-keyed-group) and [Symbol.for](https://tc39.es/ecma262/multipage/fundamental-objects.html#sec-symbol.for)—they could be violated if two threads race with the same argument(s), fail to find an existing element, and each end up appending a List element with the same keying data. Where would we specify a restriction enforcing the validity of those assertions that obviously connects to them? Maybe in [Agents](https://tc39.es/ecma262/multipage/executable-code-and-execution-contexts.html#sec-agents)?
+
+[20:45:46.273] <bakkot>
+Probably there, yes; I'm thinking something along the lines of "Values created within one agent cannot be accessed by another agent, with the exception of the values which belong to an entire agent cluster as specified in \[the agent clusters section\]."
+
+[22:00:10.478] <Mathieu Hofman>
+That seems stronger than what I suggested. But also an implementation can always actually share values if the fact they're shared is not observable to the program? Still to be closer, I'd prefer a wording closer to what I believe should be the constraint: no observable synchronous cross thread value changes outside of explicit shared values.
+
+[22:02:45.654] <Mathieu Hofman>
+> <@devsnek:matrix.org> because i think js does really need this
+
+I can understand that some programs have a use case for shared memory concurrency beyond SAB, but unrestricted shared memory concurrency on existing object values is not the answer. The shared struct proposal exists to come up with a solution that still lets program authors understand where shared access may happen.
+
+[22:06:17.039] <Mathieu Hofman>
+And apparently the approach in that PR also allows scope bindings to also change 🤯
+
+[22:56:18.500] <bakkot>
+An implementation can do whatever it wants under the hood; the spec only constraints observables. But yes, we could find some other wording. I would tweak your suggestion to something like "with the exception of shared data blocks, no observable value changes while the execution context stack is not empty except as a result of a specific algorithm step being executed by the current executing thread"; no need to introduce the notion of a "cross thread value" into it.
+
+
+2026-06-12
+[00:12:43.330] <Mathieu Hofman>
+That's much better indeed
+
+[07:10:15.947] <sirisian>
+I just checked the logs to see, and you guys did see that pull request. We were talking about that in here ages ago. Seeing the amount of work it takes to get that actually setup, I can see why others were hesitant on the concept despite it being so much better for developers.
+
+[16:02:31.039] <ljharb>
+"better for developers" isn't even a given imo
+
+[18:59:09.130] <sirisian>
+Is there a better design? My biggest pain point with workers has always been the setup. Old setup I pasted to someone a few years ago: https://gist.github.com/sirisian/df6666349b1fd4eaf831834169052c6f In my ad-hoc examples where I need threads it's always the most awkward code. I did a PPO project last week with Claude and it used the same basic setup for 24 threads. I have a multithreaded noise library I used sometimes that filled with this kind of code and the function passing stringifying is awkward. Even the URL.createObjectURL approach some use has the same awkward export string wrapping. Fine if one has everything separated in files though, but that it was never designed for a single file use has always been strange as no other language has this approach.
+
+    [thread: 2 messages, see threads/2026-06-12-01.txt]
+
+[19:03:50.996] <nicolo-ribaudo>
+https://github.com/tc39/proposal-module-expressions tries to solve the multi file problem 
+
+[19:04:23.971] <nicolo-ribaudo>
+And then there would be to be some promise-based library that abstracts away postMessaging to call functions in the worker 
+
+[20:39:44.462] <bakkot>
+or, ideally, carefully designed shared-memory objects which could avoid the overhead of copying things back and forth https://github.com/tc39/proposal-structs
+
+
+2026-06-13
+    [2 new messages in thread from 2026-06-12, see threads/2026-06-12-01.txt]
+
+
+2026-06-25
+[11:16:31.291] <Jack Works>
+hi! I wonder in which case `Await` might return NormalCompletion<\~empty\~>?
+This was in the initial definition when `Await` become an AO.
+
+https://github.com/tc39/ecma262/pull/2959
+
+[13:18:12.702] <Ashley Claymore>
+If I was a fuzzer I'd start with `await debugger`
+
+
+2026-06-28
+[22:50:46.875] <bakkot>
+the return value there is somewhat confused in several senses currently, I would just ignore that
+
+[22:51:03.575] <bakkot>
+see conversation at https://matrixlogs.bakkot.com/TC39_Editors/2026-06-26
+
+
+2026-06-29
+[02:34:04.096] <Jack Works>
+thank you 👀
+

@@ -1,0 +1,360 @@
+2024-01-15
+[17:24:29.827] <nicolo-ribaudo>
+I'm trying to use `using` declarations in a real project -- I like the feature but oh I hate so much that we decided to require a binding name
+
+[17:24:42.299] <nicolo-ribaudo>
+https://github.com/nicolo-ribaudo/babel/pull/10/files?w=1
+
+[17:25:13.709] <nicolo-ribaudo>
+```js
+        using _1 = this.withState("inType", true);
+        // Temporarily remove a JSX parsing context, which makes us scan different tokens.
+        using _2 = this.withState("context", this.state.context.slice(0, 1));
+```
+
+[17:25:22.231] <nicolo-ribaudo>
+<del>I did not use `using _3` yet :)</del> EDIT: spoke too son, I'm at `_4` now
+
+[18:30:59.735] <Ashley Claymore>
+You could `using stack = new DisposableStack();` and then `stack.use` multiple times without needing to name them  
+
+[18:32:49.357] <Ashley Claymore>
+did the proposal have anonymous `using` before and the we removed it? Or am I hallucinating that like a LLM
+
+[18:36:21.963] <Ashley Claymore>
+https://github.com/tc39/proposal-explicit-resource-management/issues/65
+
+[23:45:18.123] <littledan>
+> <@aclaymore:matrix.org> did the proposal have anonymous `using` before and the we removed it? Or am I hallucinating that like a LLM
+
+Yes, it had using void
+
+[23:45:53.781] <littledan>
+IMO we should figure out how to make _ work well for this purpose. Nicolo had some good ideas about semantics.
+
+
+2024-01-16
+[20:27:42.516] <TabAtkins>
+We've been considering `void` as a no-binding matcher in Pattern Matching; that might work here? `using void = ...;`
+
+[20:27:55.667] <TabAtkins>
+Oh lol littledan just said that
+
+[20:42:41.691] <littledan>
+I think void would be a little funny for this purpose given that it’s an operator
+
+[20:42:54.124] <littledan>
+And this case shows it would be nice to be accessible outside of pattern matching 
+
+[21:07:01.605] <bakkot>
+crazy thought: `_` as an identifier can be redeclared as long as it's never referred to (and there's no direct `eval`s in scope, I guess?)
+
+[23:09:50.182] <littledan>
+> <@bakkot:matrix.org> crazy thought: `_` as an identifier can be redeclared as long as it's never referred to (and there's no direct `eval`s in scope, I guess?)
+
+That was Nicolo’s idea, except that if you do refer to it, you get a runtime error 
+
+[23:10:20.545] <littledan>
+And I guess we don’t enforce in the old sloppy constructs 
+
+[23:10:22.795] <bakkot>
+don't love the idea of a local binding which throws when referenced
+
+[23:10:33.404] <bakkot>
+reading local bindings should not be side-effecting
+
+[23:10:37.774] <littledan>
+Why? We already have TDZ
+
+[23:10:43.378] <bakkot>
+hm, I guess
+
+[23:10:47.570] <littledan>
+It would literally be in TDZ 
+
+[23:10:49.137] <bakkot>
+for now, anyway
+
+[23:11:01.429] <littledan>
+Ah!
+
+[23:11:14.826] <bakkot>
+I would prefer a static error but runtime is also ok I guess
+
+
+2024-01-17
+[07:14:07.777] <ljharb>
+are you suggesting your crazy thought be a change in the lang, making `_` special?
+
+[07:28:54.698] <Andreu Botella>
+I wonder if having an optional form without an identifier would be possible, from a parsing standpoint
+```js
+using ident = expression(1);
+using expression(2);
+```
+
+[14:29:23.352] <littledan>
+> <@ljharb:matrix.org> are you suggesting your crazy thought be a change in the lang, making `_` special?
+
+yes
+
+[14:30:05.029] <littledan>
+> <@abotella:igalia.com> I wonder if having an optional form without an identifier would be possible, from a parsing standpoint
+> ```js
+> using ident = expression(1);
+> using expression(2);
+> ```
+
+Aside from not solving the more general problem, this faces the syntactic misfortune of not working if the expression that you're using begins with (
+
+[16:04:24.272] <ljharb>
+ah, well that's certainly a nonstarter then
+
+
+2024-01-20
+[03:56:11.782] <rbuckton>
+> <@abotella:igalia.com> I wonder if having an optional form without an identifier would be possible, from a parsing standpoint
+> ```js
+> using ident = expression(1);
+> using expression(2);
+> ```
+
+See https://github.com/rbuckton/proposal-void-binding, which I plan to discuss at an upcoming TC39 meeting. This was originally part of the `using` proposal and was pulled out to serve as a broader independent proposal.
+
+[03:59:29.617] <Jessidhia>
+Discards in array binding and assignment patterns (i.e., const [void, a, void] = iter) to explicitly mark elisions and avoid trailing , confusion ([a, ,]).  amusingly there is a comma confusion here (should be [, a,])
+
+[08:26:58.037] <Jack Works>
+working on simple Go To Definition functionality
+
+[09:44:21.986] <Domenic>
+The proposal-void-binding is compelling in how it lists lots of cases where this would be moderately useful. Still, for the original case of `using`, `using void = new UniqueLock(mutex)` feels sadly lame, compared to `using new UniqueLock(mutex)`. I think because, unlike cases such as parameter bindings or destructuring, I'm not trying to express "don't put anything in this slot"; I'm actually trying to avoid the "slot" (binding) concept at all, and just say "I am using this resource".
+
+[09:46:47.675] <Domenic>
+So to me it feels like a tradeoff between trying to create a generally useful void-binding concept, versus making the using-a-resource case more idiomatic with specialized syntax like `using! expression` or something else. Since it's maybe not possible to create something both unambiguous and not-super-weird-looking, I guess `using void =` is probably the best place to end up. Still sad.
+
+
+2024-01-21
+[01:03:32.830] <littledan>
+Yeah, I am sympathetic to a form that doesn’t look like binding. But outside of that, Domenic do you have an opinion on void vs _ ?
+
+[01:04:50.906] <Domenic>
+Not really, void seems kind of cute
+
+[05:10:49.101] <Kris Kowal>
+I favor void over _. It’s a keyword, albeit a lost keyword, and this use is analogous.
+
+
+2024-01-22
+[13:56:23.833] <littledan>
+yeah I guess I'm probably over-indexing on the operator syntax of void in my skepticism of void. "lost" is a good characterization. But still, _ has recognition from other languages.
+
+[14:29:28.507] <Jan Olaf Martin>
+> <@littledan:matrix.org> yeah I guess I'm probably over-indexing on the operator syntax of void in my skepticism of void. "lost" is a good characterization. But still, _ has recognition from other languages.
+
+I'm not sure if the recognition from other languages outweighs the established use(s) of `_` in the JS ecosystem. I assume most JS devs would associate it with "bag of utility functions", not necessarily with "unused".
+
+[15:06:29.898] <littledan>
+Yeah, that's fair. At least the _ is *locally* unambiguous/compatible
+
+[15:06:50.440] <littledan>
+really, `void` for this purpose is even somehow more apt than `void` for C, isn't it
+
+[15:10:53.307] <Kris Kowal>
+Use of _ I’ve encountered is not as a black hole (void) but as a readable reference to the last thing bound. 
+
+[15:11:39.356] <littledan>
+oh yeah I guess overloading both of those in the same thing is weird
+
+[16:09:57.843] <snek>
+I feel like _ is off the table since it's already a valid identifier 
+
+[16:12:24.394] <littledan>
+the idea is to stay with its current semantics wherever valid, and just introduce a TDZ or syntax error (*for usage, not definition*) when bound in an invalid duplicate way (eg strict mode parameters)
+
+[17:32:44.671] <ljharb>
+i don’t think moving towards scala’s “21 different meanings for _” would be an improvement
+
+[17:47:24.660] <littledan>
+OK I'm convinced. So who's bringing the void proposal to committee?
+
+[17:47:39.880] <littledan>
+We can do it separately from pattern matching, right? it'd just compose well
+
+[17:48:22.973] <bakkot>
+> So who's bringing the void proposal to committee
+
+per https://github.com/tc39/agendas/blob/main/2024/02.md, rbuckton 
+
+[17:50:38.038] <bakkot>
+I also like the "ignore a parameter to a callback" use case
+
+[17:50:42.744] <rbuckton>
+I would prefer `_`, but picked `void` due to concern's like ljharb's. At the very least, `void` in this sense has a similar semantic meaning. A `void` expression _discards_ a result, while a `void` binding _discards_ the binding.
+
+[17:51:38.532] <littledan>
+> <@rbuckton:matrix.org> I would prefer `_`, but picked `void` due to concern's like ljharb's. At the very least, `void` in this sense has a similar semantic meaning. A `void` expression _discards_ a result, while a `void` binding _discards_ the binding.
+
+yeah, the complexity is that extractors/pattern matching may introduce expressions in the LHS
+
+[17:51:48.675] <rbuckton>
+Callback parameters, excluding things from `...`, explicit Elision (i.e., `const [a, void] = iter` vs `const [a, , ] = iter` due to trailing `,`), all seem good to me :)
+
+[17:52:25.660] <rbuckton>
+I plan to handle `void` vs `void expression` in things like destructuring via a cover grammar.
+
+[17:52:39.499] <bakkot>
+yeah `void` instead of holes in array destructuring is a definite improvement also
+
+[17:52:49.862] <rbuckton>
+So this is designed to dovetail with pattern matching and extractors, which are specifically called out in the explainer.
+
+[17:54:41.119] <rbuckton>
+I'm debating on `void` for explicit elision in array literals as well, since `[0, ,]` and `[a, void 0]` are subtly different.
+
+[17:56:06.141] <rbuckton>
+```js
+var ar1 = [0, , ];
+var ar2 = [0, void 0];
+ar1.length; // 2;
+ar2.length; // 2;
+ar1[1]; // undefined
+ar2[1]; // undefined
+1 in ar1; // false <---
+1 in ar2; // true
+```
+
+[17:57:10.462] <bakkot>
+I suspect you can just update the existing cover grammar; it already has to deal with stuff like `[ { m(){} } ]` being legal only in expression position and `[{ a = 0 }]` only being legal in binding/assignment target position
+
+[17:57:41.262] <rbuckton>
+> <@bakkot:matrix.org> I suspect you can just update the existing cover grammar; it already has to deal with stuff like `[ { m(){} } ]` being legal only in expression position and `[{ a = 0 }]` only being legal in binding/assignment target position
+
+I have a rough outline of that in the explainer under the Grammar heading.
+
+[17:59:34.208] <bakkot>
+ah, nice
+
+[18:03:02.111] <bakkot>
+> <@rbuckton:matrix.org> I'm debating on `void` for explicit elision in array literals as well, since `[0, ,]` and `[a, void 0]` are subtly different.
+
+my answer to this would be no: no one should be writing array holes on purpose, so we shouldn't provide new syntax to help them
+
+[18:03:14.674] <bakkot>
+I'm not dead set against it, I just don't want it
+
+[18:37:55.245] <rbuckton>
+I agree that no one should write them on purpose, but people can and do. I would only consider supporting it if full parity for explicit _Elision_ is necessary for advancement. i.e., if to have `[a, void, b] = [1, , 3]` I must also have `[1, void, 3]`, then I believe the `void` in `[1, void, 3]` *must* be equivalent to `[1, , 3]`, else it is not truly an in-place replacement for _Elision_.
+
+[18:38:42.565] <rbuckton>
+But I'm fine with not having it if there isn't a hard requirement for it from other delegates.
+
+[19:15:00.062] <littledan>
+yes, I agree that we shouldn't make `void` in certain expression context another way to say `void 0`.
+
+[19:15:13.133] <littledan>
+that seems complicated and unmotivated
+
+[19:16:15.782] <bakkot>
+if I have understood correctly the idea would be an _elision_ (i.e. a hole), not `undefined`; those are different
+
+[19:31:25.915] <littledan>
+yes, so I agree with Ron that it shouldn't do `undefined`. This seems to be a sort of strawperson that no one is arguing for.
+
+[19:31:52.299] <littledan>
+but having another way to type holes also seems not so motivated
+
+
+2024-01-30
+[02:19:34.856] <jmdyck>
+Does anyone know why ScriptEvaluation asserts that the execution context stack (on exit and presumably entry) isn't empty?
+
+[02:20:22.652] <jmdyck>
+I can understand why HTML might want it to be the case, but that's HTML's problem.
+
+[02:21:04.894] <jmdyck>
+Why does EcmaScript care whether it's empty or not?
+
+[02:35:00.238] <bakkot>
+I would guess it is just there as a consistency check: every time a context is added, it is later removed
+
+[02:37:20.147] <snek>
+i think the spec assumes you have an outer execution context that is kept with the realm
+
+[02:37:33.577] <snek>
+but
+
+[02:37:48.761] <snek>
+i don't think its really necessary 
+
+[02:38:36.268] <jmdyck>
+@bakkot: Hm, asserting non-empty on exit isn't a very good way to achieve that consistency check.
+
+[02:39:05.985] <snek>
+we already have that consistency check built into the stack operation itself
+
+[02:40:07.839] <snek>
+> Suspend scriptContext and remove it from the execution context stack.
+
+presumably if this is a stack, there's only one thing you can remove 
+
+[02:41:31.591] <jmdyck>
+I don't think there was a suggestion of ambiguity as to what to remove
+
+[02:42:44.298] <jmdyck>
+It would be useful to assert, e.g. that ScriptEvaluation leaves the EC stack the way it found it.
+
+[02:43:19.991] <snek>
+idk if it would be more useful than any other op that modifies the stack
+
+[02:43:46.543] <snek>
+(which is not to say it wouldn't be useful)
+
+[02:44:35.950] <jmdyck>
+Some stack-manipulating AOs do this by grabbing the running execution context before pushing, then after popping, saying that the pop restores the former running EC.
+
+[02:44:54.456] <jmdyck>
+But that's not what ScriptEvaluation does.
+
+[02:45:57.678] <jmdyck>
+Merely asserting a non-empty stack on exit doesn't achieve that at all.
+
+[02:46:14.491] <snek>
+can i just say how much i love that SS and RS are grouped together now
+
+[02:47:24.067] <snek>
+i think "Resume the context that is now on the top of the execution context stack as the running execution context." is pretty standard
+
+[02:47:50.356] <snek>
+the assertion is not though
+
+[02:50:41.351] <jmdyck>
+There are 7 occurrences of "Remove _X_ from the EC stack and restore _Y_ as the running EC."
+
+[02:51:29.497] <snek>
+"restore" 🤔
+
+[02:53:49.828] <jmdyck>
+(Actually, they're all literally `Remove _calleeContext_ from the execution context stack and restore _callerContext_ as the running execution context.`)
+
+[02:57:29.641] <jmdyck>
+There's 3 occurrences of `Resume the context that is now on the top of the execution context stack as the running execution context.`
+
+[02:59:43.448] <snek>
+yeah
+
+[03:00:28.287] <snek>
+do we ever define what it means to suspend and resume contexts
+
+[03:00:33.498] <snek>
+"restore" aside
+
+[03:01:34.615] <jmdyck>
+We don't.
+
+[03:03:53.600] <jmdyck>
+But see https://github.com/tc39/ecma262/pull/2962, which gets rid of "suspend" and "resume" as applied to ECs.
+
+[03:04:19.335] <jmdyck>
+(Also, its first commit gets rid of "restore".)
+

@@ -1,0 +1,215 @@
+2024-09-02
+[23:23:44.754] <ljharb>
+what's the perf of Object.hasOwn vs Object.prototype.hasOwnProperty.call? (re https://github.com/nodejs/node/pull/54710#issuecomment-2325374488 )
+
+
+2024-09-03
+[20:05:33.395] <snek>
+> <@ljharb:matrix.org> what's the perf of Object.hasOwn vs Object.prototype.hasOwnProperty.call? (re https://github.com/nodejs/node/pull/54710#issuecomment-2325374488 )
+
+i agree with joyee's comment
+
+[20:05:42.201] <snek>
+it could be improved though
+
+[20:14:15.730] <ljharb>
+i'm sure it's accurate. but it doesn't make any sense to me why it'd be implemented in that way
+
+[20:14:26.528] <shu>
+how would you implement it?
+
+[20:14:58.590] <snek>
+i would imagine it was convenient at the time. generally v8 development goes like 1) implement thing correctly and then 2) optimize given the known working impl
+
+[21:42:43.049] <canadahonk>
+fwiw I implemented it basically the same in my engine
+
+[23:04:51.387] <ljharb>
+i would assume that whatever hasOwnProperty does to check that the object has the property is the same thing hasOwn would do
+
+[23:04:59.000] <ljharb>
+as opposed to just wrapping hasOwnProperty
+
+[23:27:43.095] <bakkot>
+then all of the various optimizations which look for hasOwnProperty would have to be updated to look for both hasOwn and hasOwnProperty
+
+[23:33:32.653] <shu>
+> <@ljharb:matrix.org> i would assume that whatever hasOwnProperty does to check that the object has the property is the same thing hasOwn would do
+
+but why would this make hasOwn faster than hasOwnProperty?
+
+[23:42:24.266] <ljharb>
+it wouldn't, it'd make it "no slower"
+
+[23:43:37.920] <shu>
+best to benchmark the current difference, i expect a few branches won't matter too much in practice if you think hasOwn is better stylistically
+
+[23:44:02.592] <Justin Ridgewell>
+I don’t think the call is the slow part of the implementation?
+
+[23:44:16.368] <Justin Ridgewell>
+It’s the extra checks done before the call
+
+[23:46:01.206] <ljharb>
+node folks get very perf-sensitive
+
+[23:46:55.752] <ljharb>
+so even the mere suggestion that hasOwn is slower caused the entire PR i linked to be abandoned.
+
+[23:47:17.728] <shu>
+> <@jridgewell:matrix.org> It’s the extra checks done before the call
+
+i don't think those are expensive checks?
+
+[23:48:00.657] <Justin Ridgewell>
+Definitely not expensive, but they’re extra work vs not doing the checks.
+
+[23:48:10.870] <shu>
+well of course, the question is does it matter
+
+[23:48:25.567] <bakkot>
+https://source.chromium.org/chromium/chromium/src/+/main:v8/src/builtins/builtins-object-gen.cc;l=690-717 (oh I see it was already linked in the node thread, oops)
+
+[23:48:27.014] <Meghan Denny>
+fwiw mdn is recommending hasOwn over hasOwnProperty
+
+[23:48:27.751] <Meghan Denny>
+https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Object/hasOwn
+
+[23:49:15.665] <shu>
+if the goal is to use 'hasOwn' for whatever reason, and that reason needs to be traded off against possible performance regressions, either you are willing to quantify the regression or not
+
+[23:49:37.407] <shu>
+if you are not willing to quantify the regression (and find out if it matters), that says to me the "whatever reason" for wanting to use `hasOwn` is already pretty weak
+
+[23:50:12.340] <shu>
+and the thing you should do is to convince node maintainers that it's worth the price of finding out if it's slower in a way that matters, rather than VM optimizations
+
+[23:50:39.932] <Justin Ridgewell>
+> <@shuyuguo:matrix.org> well of course, the question is does it matter
+
+Probably not, but the PR doesn’t improve the code. I think it’s be worth it if the code we’re doing `hasOwnProperty.call(obj, key)`, but node already has a devirtualized helper.
+
+[23:50:51.687] <shu>
+right, that makes sense to me
+
+[23:50:54.766] <ljharb>
+the issue is that that helper already has to do a bind
+
+[23:51:12.308] <ljharb>
+so they were hoping to drop the bind/call/apply. but v8 does that internally for hasOwn, so it's probably a wash
+
+[23:51:27.001] <shu>
+a .bind is very different than a .call/apply
+
+[23:51:46.391] <shu>
+a .bind does an allocation, v8 does not internally do that?
+
+[23:51:53.391] <shu>
+it just calls the builtin directly
+
+[23:52:41.705] <ljharb>
+🤔
+
+[23:53:21.775] <Justin Ridgewell>
+> <@meghanbun:matrix.org> fwiw mdn is recommending hasOwn over hasOwnProperty
+
+For regular devs, `Object.hasOwn` is a definite improvement and they shouldn’t worry about any performance change.
+
+[23:53:40.651] <shu>
+like, the IsNullOrUndefined check is pretty cheap
+
+[23:54:10.612] <shu>
+most of the cost i imagine is the actual builtin call
+
+[23:54:40.447] <shu>
+but this is all moot -- if the reason is that it doesn't improve the code anyway
+
+
+2024-09-04
+[00:01:41.813] <canadahonk>
+> <@ljharb:matrix.org> i would assume that whatever hasOwnProperty does to check that the object has the property is the same thing hasOwn would do
+
+yeah not sure about that, a bit strange
+
+[00:02:36.584] <canadahonk>
+the two are basically identical per spec iirc
+
+[00:02:58.473] <canadahonk>
+yeah (https://tc39.es/ecma262/#sec-object.hasown, https://tc39.es/ecma262/#sec-object.prototype.hasownproperty)
+
+[02:10:09.413] <joyee>
+I think that’s just a very peculiar case of Node.js core where there isn’t much benefit to change existing code to use Object.hasOwn() - if the code was written from scratch it probably would’ve used ObjectHasOwn because why not, the perf difference doesn’t really matter. But then if the code has always been using ObjectPrototypeHasOwnProperty then you also get the why if you want to change it, and the usual reasons you give to user code doesn’t apply to Node.js core: you use it to prevent a prototype lookup, well but in Node.js core that is already prevented with the primordials machinery, what’s more the machinery is built into a snapshot so the bind was done in build time, not runtime. This doesn’t generalize to normal user code, and isn’t much motivation for the VM to do anything per-se. 
+
+[02:23:01.835] <joyee>
+Also mass refactoring in Node.js core has a uncommon demotivating cost which is the LTS backport cost (imagine the conflicts this can cause when back porting the patch and any patch that touch related lines to v18, v20 and v22). This cost doesn’t generalize to uh…any software that doesn’t need to maintain three simultaneous LTS releases that will be alive for years. So it’s just an odd one out.
+
+[18:04:28.847] <snek>
+i was going to update the code to get rid of the call to hasOwnProperty and then i found there isn't even any optimization path for hasOwnProperty except for within for-in loops
+
+[18:04:39.294] <snek>
+so its not like its a super fast operation anyway
+
+
+2024-09-05
+[19:31:28.373] <snek>
+joyee: i was trying to understand the different approaches for injecting `__esModule` on `require(esm)` on your pr, and reading through it looked like they were all roughly the same performance? i'd like to just use a proxy if possible, but since you went with the wrapper module approach i wanted to double check it wouldn't be bad in some way i haven't seen mentioned.
+
+[20:26:59.240] <joyee>
+The performance difference shows up when you are accessing properties from the returned result, which is relevant for bundled code because they always access it as `const loaded = require('esm');  loaded.prop` instead of caching `const {prop} = require('esm')` (in order to preserve live binding)
+
+[20:27:35.785] <joyee>
+https://github.com/nodejs/node/pull/52166#issuecomment-2223998497
+
+[20:27:52.118] <joyee>
+That's the type='access' benchmarks
+
+[20:29:23.571] <joyee>
+For module loading per-se the difference is not too big, the difference lies in property access (or, from the faux-ESM user's POV, every access to named exports from another module)
+
+```js
+import { a } from 'esm';
+
+let b;
+for (let i = 0; i < 100; ++i) {
+  b += a;  // Every access to a goes through the Proxy now
+}
+```
+
+[20:31:06.630] <joyee>
+There are some examples of the code emitted by the transpilers, who are what the `__esModule` thing is for https://github.com/nodejs/node/pull/52166#issuecomment-2145702846
+
+[20:34:04.634] <joyee>
+It would be cool if non-enumerable exports are allowed though, the wrapper module makes `__esModule` enumerable, which is a bit annoying
+
+[20:43:06.794] <snek>
+> <@qzhang:igalia.com> That's the type='access' benchmarks
+
+i seeee, ty
+
+[20:43:32.736] <snek>
+yeah i was wishing while writing this that there was a host hook for initializing namespaces. but it would be kind of silly...
+
+[20:48:02.418] <joyee>
+I think when faux-ESM becomes a past, we can just switch to Proxy, until them using the module wrapper would avoid risking making native ESM unattractive (because your faux-ESM user might see funny hot spots of all the Proxied named exports access from your module)
+
+[20:49:13.793] <joyee>
+Or better, having non-enumerable exports, then `__esModule` is barely visible
+
+
+2024-09-09
+[15:05:58.439] <snek>
+was it JSC that has the ability to lazily bootstrap objects when they're first accessed? 
+
+[15:08:32.029] <mgaudet>
+snek: SpiderMonkey creates prototypes lazily? (Which creates spec bugs so... ymmv)
+
+[15:09:41.719] <snek>
+ah spidermonkey ok
+
+[15:10:52.520] <snek>
+this i guess https://github.com/mozilla-spidermonkey/spidermonkey-embedding-examples/blob/9ac8cccd365738bb13445e43d51d27ad8979ff0a/examples/resolve.cpp
+
+[16:15:59.022] <mgaudet>
+Ah yes, that too
+

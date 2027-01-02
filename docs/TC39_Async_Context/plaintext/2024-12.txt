@@ -1,0 +1,188 @@
+2024-12-02
+[02:21:22.456] <Taral>
+I see references to `enterWith` but basically nothing in github about it?
+
+[02:22:12.158] <Andreu Botella>
+> <@taral:matrix.org> I see references to `enterWith` but basically nothing in github about it?
+
+Hi. This refers to the `enterWith` method in Node.js's `AsyncLocalStorage`
+
+[02:22:24.133] <Taral>
+Ahh
+
+[02:22:27.802] <Andreu Botella>
+https://nodejs.org/docs/latest/api/async_context.html#asynclocalstorageenterwithstore
+
+[02:23:09.823] <Taral>
+Yeah, that's weird. It's basically like putting `var.run` around the _entire continuation_.
+
+[02:28:34.036] <Taral>
+So "AsyncContext v2" is also a Node reference?
+
+[02:29:53.001] <Andreu Botella>
+> <@taral:matrix.org> So "AsyncContext v2" is also a Node reference?
+
+I don't know what it's a reference to, where did you see that?
+
+[02:33:30.417] <Taral>
+> <@stephenhicks:matrix.org> I prototyped a quick proof-of-concept that it's possible to leverage most of an existing implementation and add a disposable `enterWith` by just replacing `AsyncContext.Variable` with a new implementation that indirects through a single "real" variable: https://gist.github.com/shicks/0cd7e9b06535793c137934cc52ed12ce
+
+This gist references v2.
+
+[02:34:29.584] <Andreu Botella>
+oh, right, this refers to https://github.com/tc39/proposal-async-context/pull/101, which are ideas for an extension to AsyncContext
+
+[02:34:29.733] <Taral>
+ * ~~Maybe I imagined it? Not finding it any more.~~
+
+[02:34:55.669] <Taral>
+ah thx
+
+[02:35:41.188] <Taral>
+Starts to look a bit like Jetpack Compose's snapshots.
+
+[02:36:48.757] <Andreu Botella>
+I'm not familiar with those
+
+[02:41:07.925] <Andreu Botella>
+(completely disconnected topic:) I'm wondering if we should also have a `resetFallbackContext` API, to isolate inner scopes
+
+[02:41:15.244] <Andreu Botella>
+the SES folks would probably appreciate that
+
+[02:41:55.110] <Taral>
+https://blog.zachklipp.com/introduction-to-the-compose-snapshot-system/ is probably the best explanation
+
+[02:43:25.907] <Taral>
+It's kind of built on Kotlin's `CoroutineContext`, which is basically the same as `AsyncContext`.
+
+[02:44:14.352] <Taral>
+(albeit with a somewhat different interface)
+
+[17:20:35.382] <Jan Olaf Martin>
+After a chat about async context with Steve Hicks, I was wondering if other (non-fetch/non-xhr) async network operations should also preserve context? E.g. image and/or script loading triggers and their `onload` handlers.
+
+[18:22:49.798] <Steve Hicks>
+> <@abotella:igalia.com> (completely disconnected topic:) I'm wondering if we should also have a `resetFallbackContext` API, to isolate inner scopes
+
+What would `resetFallbackContext` do?  Would it escape out of whatever fallback context it was previously in?  That seems problematic, if fallback contexts were supposed to be able to isolate entire (transitive) chunks of code?  Though, I'm very skeptical of the security implications of AsyncContext at all - specifically, I don't think we can confidently guarantee that isolated inner code can never access outer/root/empty contexts - it seems too easy to smuggle a foreign context.  (For instance, we've talked about how `addEventListener` interacts with `runWithFallbackContext`, but would `onclick` setters also respect the same fallback?  If they're not _all_ currently implemented as setter properties, then this might be extremely infeasible to change)
+
+[18:23:33.994] <Andreu Botella>
+I was thinking that it would reset to the empty context
+
+[18:24:33.885] <Steve Hicks>
+> <@taral:matrix.org> Yeah, that's weird. It's basically like putting `var.run` around the _entire continuation_.
+
+As we talk about more and more callback-accepting APIs (`runWithFallbackContext`, `resetFallbackContext`, etc, on top of `Variable#run` and `Snapshot#run`), will all of these be rendered obsolete if we end up exposing a `set`/`enterWith` API?
+
+[18:25:29.916] <Steve Hicks>
+> <@abotella:igalia.com> I was thinking that it would reset to the empty context
+
+This maybe suggests it's worth making it explicit that empty context should never be considered privileged?
+
+[18:28:33.199] <nicolo-ribaudo>
+> <@stephenhicks:matrix.org> As we talk about more and more callback-accepting APIs (`runWithFallbackContext`, `resetFallbackContext`, etc, on top of `Variable#run` and `Snapshot#run`), will all of these be rendered obsolete if we end up exposing a `set`/`enterWith` API?
+
+In Node.js I still see significant usage of `.run`, even if there is `.enterWith` (!!! this is not backed up by data, just by me looking at `.enterWith` usage patterns a month ago)
+
+[18:29:26.283] <Steve Hicks>
+If you have access to the empty context, you could write (in userland)
+
+```
+function resetFallbackContext(fn) {
+  const snapshot = new AsyncContext.Snapshot();
+  return EMPTY_SNAPSHOT.run(() => runWithFallbackContext(() => snapshot.run(fn)));
+}
+```
+
+[18:29:54.076] <Steve Hicks>
+(though the 3-8 extra frames on the stack are unfortunate)
+
+[18:30:47.109] <nicolo-ribaudo>
+I'm not sure I understand the use case for `resetFallbackContext`
+
+[18:31:54.057] <Andreu Botella>
+the use case I see is establishing a security boundary
+
+[18:35:38.532] <nicolo-ribaudo>
+But it does the opposite: it lets you _escape_ the boundary that your caller set up for you
+
+[18:35:57.579] <nicolo-ribaudo>
+(note: this is not about security, since there are many ways to get to the root context)
+
+
+2024-12-03
+[12:49:19.617] <Stephen Belanger>
+> <@nicolo-ribaudo:matrix.org> In Node.js I still see significant usage of `.run`, even if there is `.enterWith` (!!! this is not backed up by data, just by me looking at `.enterWith` usage patterns a month ago)
+
+Because the original design of enterWith was quite broken. It’s better at this point, but still not recommended unless you know what you’re doing because it doesn’t work quite the way people seem to expect in some cases.
+
+[15:27:21.446] <James M Snell>
+> <@stephenbelanger:matrix.org> Because the original design of enterWith was quite broken. It’s better at this point, but still not recommended unless you know what you’re doing because it doesn’t work quite the way people seem to expect in some cases.
+
+In nearly every case where I've seen `enterWith(...)` used it really wasn't necessary. A `.run(...)` would have worked just as well. It's one of those things that folks will use because it's available not really because it is the best tool for the job
+
+[22:45:45.089] <Stephen Belanger>
+It’s necessary for APMs, unless they have a sufficient diagnostics_channel with runStores to provide a scope. At the time of its creation we needed it to be able to put http requests into a tracing scope without a closure that we could not provide without patching. It mainly existed to avoid costly closures which were a major performance cost to APMs which gave them non-viable overhead for a lot of customers. As async/await became more of a thing though their value resurged—async/await syntax really needs set semantics for context storage to play nice with it.
+
+
+2024-12-09
+[16:49:16.497] <Andreu Botella>
+The next meeting is supposed to be next week, not tomorrow, right?
+
+[18:05:29.563] <nicolo-ribaudo>
+I think we decided to postpone any schedule changes until 2025, but I might be misremembering 
+
+[18:05:40.431] <nicolo-ribaudo>
+If it's tomorrow, I'll join 30 mins late
+
+[19:25:49.702] <Chengzhong Wu>
+yes, the next meeting is on Dec 17, next Tuesday. (thank you Chris helping with the updates!)
+
+[19:28:07.759] <Steve Hicks>
+So then Jan 7 would be a great time to switch
+
+[19:28:50.741] <Chengzhong Wu>
+The first one after the new year would be on Jan 14
+
+[19:32:05.200] <Steve Hicks>
+Unless we switch to the 7th
+
+[19:37:35.569] <Chengzhong Wu>
+i thought we are switching on/off weeks all afterwards as last discussed?
+
+[22:53:30.920] <Steve Hicks>
+Current schedule is Dec 3 (cancelled for TC39), Dec 17, Dec 31 (cancelled for NYE), Jan 14. The switched schedule would be Dec 10, Dec 24 (would be cancelled for holiday), Jan 7, Jan 21. If we switch for the new year, the we'd meet Dec 17, Jan 7, Jan 21, etc.
+
+[22:54:40.519] <Andreu Botella>
+No, the last meeting was Nov 26, so in the unswitched schedule, the next meeting would be tomorrow
+
+[22:55:52.454] <Steve Hicks>
+Oh, I must have gotten mixed up.
+
+[23:04:35.866] <Steve Hicks>
+Honestly I'm fine with either for the next meeting, I'll show up whenever my calendar tells me to.
+
+[23:10:40.935] <Chengzhong Wu>
+The current calendar has been updated
+
+
+2024-12-21
+[18:07:38.752] <Andreu Botella>
+https://gist.github.com/andreubotella/e061a42b17e4eefcd971aec5c396a9b4
+
+[18:17:14.038] <Andreu Botella>
+if anyone wants to understand how that polyfill works, `scheduler.taskId` is a property enabled by that Chrome feature flag that is used for testing task attribution
+
+[18:19:20.054] <Andreu Botella>
+basically, any time that (according to task attribution) a context should be propagated, the `scheduler.taskId` from the time the task gets scheduled gets copied and set on the scheduled task itself
+
+[18:19:39.827] <Andreu Botella>
+even if the task id gets set by JS code
+
+[18:20:01.421] <Andreu Botella>
+and new tasks without a dispatch context get new ID's (starting from 1; 0 being the initial context)
+
+[18:20:36.872] <Andreu Botella>
+so AsyncContext-created contexts get ID's starting at 1000000 to try and avoid clashes
+

@@ -1,0 +1,439 @@
+2022-06-06
+[04:18:13.183] <Kris Kowal>
+Thank you ljharb for creating this space and welcome interested parties in module loader virtualization. I’ve invited as many handles as I could recognize at a glance and I will try to gather the missing champions and collaborators.
+
+[04:24:03.794] <Kris Kowal>
+By wave of an update, I’m working with the champion group to narrow the focus of the Compartments proposal to just module loader virtualization https://github.com/tc39/proposal-compartments/pull/46
+
+[04:26:15.964] <Kris Kowal>
+Specifically in order to present the narrowest profile to the wind. There’s enough interest in the topic and two years of experience vetting the Compartments proposal (stage 1) that it’s time to push for 2.
+
+[04:27:46.767] <Kris Kowal>
+By which I mean I hope to present on behalf of champions and collaborators, not at this plenary, but the next one in July, resources and alignment willing.
+
+[04:31:28.179] <Kris Kowal>
+I invite Luca Casonato and guybedford (Guy Bedford) specifically because of our mutual interest. Talking with Guy yesterday, there’s substantial overlap between the problems that import reflection seeks to solve https://github.com/tc39/proposal-import-reflection, and the solutions that Compartments provide. And, Compartments I believe solve those problems without needing new syntax (relitigating the original import assertions proposal (import as)), relaxing idempotent import, or complicating cache keys.
+
+[04:36:03.402] <Kris Kowal>
+I invite Surma because I believe the Compartments design can help inform the conversation about module blocks. One of our goals with Compartments is to create a clear distinction between a StaticModuleRecord and a ModuleDescriptor, which 262 currently conflates. Separating those concerns makes clear to me at least that we should choose whether a module block is reïfied as a StaticModuleRecord or a ModuleDescriptor, the latter containing the former. If a block is a StaticModuleRecord, that suggests easy portability between workers but doesn’t imply a full module specifier or module metadata.
+
+[04:37:03.559] <Kris Kowal>
+The Compartments API also cleanly separates module specifier namespaces from module metadata, since we find that import.meta.url in particular must be a host-specific extension, and must be omissible in some hosts.
+
+[04:37:43.412] <Kris Kowal>
+I think that position also clarifies our feelings about some of the design tensions we see in module blocks and look forward to discussing that.
+
+[04:40:55.474] <Kris Kowal>
+My hope is to recruit you all to our common cause 🙂
+
+
+2022-06-07
+[04:29:01.191] <Jack Works>
+Hello ~
+
+[04:53:50.131] <Jack Works>
+In the [current](https://github.com/tc39/proposal-compartments/blob/6a180313515f6faec2818dad229e6921109b50f5/README.md) `ThirdPartyStaticModuleRecord` API, the initialize function only receives a `ModuleEnvironmentRecord` (which looks like only containing `import` and `export` bindings). There is no way to access the `globalThis` of the current executing compartment.
+
+Lacking this ability make it impossible to compile a ES Module into a `ThirdPartyStaticModuleRecord`.
+
+[05:17:54.323] <Kris Kowal>
+For folks tuning in, Jack is trying to build a no-eval shim for Compartments that precompiles ESM into a bundle.
+
+[05:18:25.948] <Kris Kowal>
+I assume you’re aware that third-party static-module-records can’t emulate live bindings.
+
+[05:19:30.107] <Kris Kowal>
+Jack Works: Have you looked at https://github.com/endojs/endo/blob/master/packages/compartment-mapper/src/bundle.js
+
+[05:20:06.187] <Kris Kowal>
+That uses the SES shim’s static module record to create a bundle. It’s not a complete implementation, but it might be similar to your approach.
+
+[05:20:07.298] <Jack Works>
+> <@kriskowal:matrix.org> I assume you’re aware that third-party static-module-records can’t emulate live bindings.
+
+I'm aware that it cannot get the globalThis of the current compartment (it didn't pass as an argument in the initialize function)
+
+[05:21:41.513] <Kris Kowal>
+Yes. My point was tangential to that concern.
+
+[05:21:57.796] <Kris Kowal>
+I imagine we could thread globalThis into the initialize options bag.
+
+[05:22:33.092] <Kris Kowal>
+I’m not entirely sure why it’s necessary for your implementation.
+
+[05:22:58.425] <Jack Works>
+For example, I write `Math`.
+
+[05:22:58.894] <Kris Kowal>
+Oh, I see.
+
+[05:23:16.079] <Jack Works>
+I need to look it up in the current compartment's globalThis 
+
+[05:23:35.453] <Kris Kowal>
+Thanks, I understand. The crux of the issue is that static module records must be reusable between compartments, and the global environment varies from initialization to initialization.
+
+[05:23:39.104] <Jack Works>
+And those unresolved global variable lookup should be per-compartment
+
+[05:23:51.651] <Kris Kowal>
+So, indeed, we should thread globalThis into the initializer.
+
+[05:25:11.417] <Jack Works>
+I previously understand ModuleRecordEnvironment as "an exotic object that is a reification of 'lexical scope(import export bindings) and dynamic scope (globalThis)" 
+
+[05:25:43.491] <Jack Works>
+But you just clarified that Module environment record does not contain globalThis so I need a new mechanism for this
+
+[05:26:25.809] <Kris Kowal>
+That is certainly a reasonable design and I’m open to entertaining the idea still. I will make a point to ask Moddable for a clarification about what they did in XS.
+
+[05:27:27.190] <Kris Kowal>
+But otherwise, whether or not to have module environment record capture global environment record is something we will want engine vendors to motivate.
+
+[05:32:39.222] <Kris Kowal>
+Oh, module environment record *mustn’t* capture global environment record, because that includes top-level declarations of Script eval. Modules aren’t supposed to see those.
+
+[05:33:24.040] <Kris Kowal>
+So either module environment record needs to fall through to properties of globalThis, or we need to thread globalThis into the module initializer.
+
+[05:33:55.951] <Kris Kowal>
+Again, either way is fine with me.
+
+[05:34:10.968] <Kris Kowal>
+And I’ll make a note in the proposal README refresh PR.
+
+[05:34:11.275] <Jack Works>
+Aren't decls created in Script either eval-by-eval or on globalThis? 
+
+[05:34:38.450] <Kris Kowal>
+Yes, that’s true most of the time. 262 does not currently specify the behavior of REPLs.
+
+[05:34:49.809] <Kris Kowal>
+But REPLs persist the “global contour” between evals.
+
+[05:35:33.686] <Jack Works>
+Oh I didn't notice REPLs. Does that specified in the language? I thought it was made by implementation for debugging 
+
+[05:35:48.048] <Kris Kowal>
+That’s not something I hope to address in Draft 1 but expressly supporting the REPL case in the language would be an obvious thing to add to Compartment.
+
+[05:35:57.945] <Kris Kowal>
+It’s not specified in the language.
+
+[05:38:48.368] <Jack Works>
+I'm ok with either, but in a normal ES module, if you import x, then you no longer be able to refer to the global x (globalThis.x is not a direct refer). So if we want to have binding shallow behavior, or you still want to have globalLexicals in the API, I guess making it all in one object will be easier. 
+
+[05:42:32.982] <Kris Kowal>
+globalLexicals would be analogous to globalContour. The former applies to modules only, the latter to scripts only. I haven’t added globalLexicals to the proposal yet, and might not until we discuss the layering of Lockdown. globalLexicals have a very limited use, and we found a way to avoid it for now at Agoric. That is, metering guest code.
+
+[05:44:09.232] <Kris Kowal>
+But your hint is good. If we did have globalLexicals, having the module environment record reflect the entire top of stack would be more desirable.
+
+[05:45:21.284] <Kris Kowal>
+I think that convinces me that we should put the burden on the module environment record.
+
+[16:21:57.126] <Kris Kowal>
+(Aside: Moddable’s invention of “module descriptors” is truly wonderful in simplifying the Compartment API. We’ve been able to remove the `compartment.module` method and the `moduleMapHook`.)
+
+
+2022-06-08
+[17:06:13.502] <littledan>
+Hola
+
+[17:06:25.430] <ryzokuken>
+hola ^2
+
+[17:06:26.945] <Kris Kowal>
+Como etc
+
+[17:06:36.469] <shu>
+are we repurposing this room to be for all module-related proposals?
+
+[17:06:57.816] <shu>
+(could we rename if so?)
+
+[17:07:09.240] <Kris Kowal>
+Yes, I’m repurposing the compartments proposal for module loader proposal.
+
+[17:07:19.353] <shu>
+what is the module loader proposal?
+
+[17:07:50.582] <littledan>
+the non-module-related parts of compartments are being split out
+
+[17:07:50.653] <Kris Kowal>
+Module loading was a subset of tc39/proposal-compartments. I’ve an open PR to narrow the focus to modules.
+
+[17:08:02.793] <littledan>
+I'm a huge fan of this change
+
+[17:08:14.414] <Kris Kowal>
+https://github.com/tc39/proposal-compartments/pull/46
+
+[17:08:16.477] <littledan>
+how about we call this room "TC39 Modules"
+
+[17:08:25.847] <shu>
+no i was asking something else, are we repurposing this room to also include the discussion of module blocks and import reflection?
+
+[17:08:28.799] <shu>
+if so, let's rename
+
+[17:08:32.963] <shu>
+if not, let's make a new room called TC39 Modules, yes
+
+[17:09:22.757] <Jack Works>
+> <@kriskowal:matrix.org> Module loading was a subset of tc39/proposal-compartments. I’ve an open PR to narrow the focus to modules.
+
+new globalThis for each compartment is a must on our needs, want to make sure it is not removed from compartment
+
+[17:09:54.827] <Kris Kowal>
+Ah, I’m in favor of a venue called Modules since it’s not my intention to increase the scope of Compartments to close over blocks and “static import”
+
+[17:10:25.648] <Kris Kowal>
+My intention is to champion both shared-global and unique-globals.
+
+[17:10:32.330] <Kris Kowal>
+Both modes are useful.
+
+[17:11:42.631] <guybedford>
+I guess one question is where should the new StaticModulRecord be specified?
+
+[17:11:49.480] <guybedford>
+If we can agree that such a userland record should exist?
+
+[17:12:40.736] <guybedford>
+not userland - user exposed
+
+[17:12:45.212] <Jack Works>
+> <@guybedford:matrix.org> If we can agree that such a userland record should exist?
+
+for module block proposal, it must exist
+
+[17:14:09.010] <shu>
+i am supportive of such a thing existing and is user-exposed, yes
+
+[17:14:31.603] <shu>
+(also let's invite the module blocks folks in here like Surma, not sure how to do that)
+
+[17:14:37.198] <littledan>
+there's clearly going to be some design which is shared between proposals. I think we should avoid too much churn between repos/URLs as we develop this though
+
+[17:14:52.713] <Kris Kowal>
+I invited Surma when we created the room.
+
+[17:15:06.487] <shu>
+ah excellent
+
+[17:15:19.405] <littledan>
+maybe we should call the intersection of things the "loader proposal" and name things around that?
+
+[17:15:26.177] <Jack Works>
+> <@littledan:matrix.org> there's clearly going to be some design which is shared between proposals. I think we should avoid too much churn between repos/URLs as we develop this though
+
+now we're going to have a proposal dependency graph to link 🎉
+
+[17:15:53.770] <shu>
+The Loader of Things
+
+[17:16:04.686] <Kris Kowal>
+I’m in favor of not thinking too hard about layering yet. We need the proposals to be cohesive and none of them can advance without a notion of StaticModuleRecord.
+
+[17:16:41.440] <shu>
+let's talk administrative stuff, what's a cadence people are open to at first blush?
+
+[17:16:50.567] <shu>
+1h @ monthly? too little time?
+
+[17:17:04.157] <littledan>
+weekly or biweekly would work for me. Monthly seems too slow given the timelines that people mentioned already
+
+[17:17:14.121] <littledan>
+we could do monthly if we do lots of async work though
+
+[17:17:23.036] <Kris Kowal>
+> <@shuyuguo:matrix.org> The Loader of Things
+
+I have twin dark fates: to forever toposort dependencies and be in meetings that are thinly veiled parodies of LotR. My last long standing meeting was called “The Fellowship of the Hashring”
+
+[17:17:37.373] <shu>
+yes i do think monthly is too slow, not sure why i led with that
+
+[17:18:01.856] <shu>
+i'll put together a doodle for initial time, and lead with 1hr @ every 2 weeks
+
+[17:18:27.605] <Kris Kowal>
+In the interest of conservation of weekly hours, I will entertain any module conversation at SES Strategy every week, probably forever.
+
+[17:18:59.156] <Kris Kowal>
+I can participate in a supplementary meetings at a lower cadence.
+
+[17:19:04.768] <shu>
+i'd rather we move all of it to a module call, unless the SES folks also want to repurpose the SES call to be just about modules
+
+[17:19:28.202] <Kris Kowal>
+SES straddles Europe/Pacific. The other time should straddle Pacific/Asia
+
+[17:20:17.112] <Jack Works>
+I can join any meetings (when I am awake), Europe/Pacific meetings usually too late for me
+
+[17:20:28.711] <Kris Kowal>
+For a limited time, we will prioritize modules over other popular SES Strategy topics. ShadowRealms have mostly graduated. Records and Tuples can wait.
+
+[17:20:41.742] <shu>
+i'd prefer that folks interested in the module proposals not feel pressured to attend SES calls
+
+[17:20:47.194] <guybedford>
+Especially given the next meeting is so soon, perhaps a weekly call would be beneficial? There's a lot of material here.
+
+[17:21:10.266] <guybedford>
+Ideally if we could work roughly to an agenda that might help too
+
+[17:22:00.680] <shu>
+so i propose that module discussions move out of the SES calls into this new call, *or* non-module SES topics are suspended and we just have one call until the module charter runs out
+
+[17:23:19.064] <shu>
+and given that SES calls have a set time already, i lean towards the first option
+
+[17:23:28.722] <guybedford>
+Building cross-specification agreement seems to be the value proposition here, so having a dedicated meeting makes sense to me
+
+[17:23:34.057] <Kris Kowal>
+Well, I can give you a meeting where SES topics that don’t overlap modules are indefinitely postponed.
+
+[17:24:17.479] <Jack Works>
+do we need a new repo for the module record and all module related proposals refer to it?
+
+[17:24:32.413] <shu>
+Kris Kowal: are you and the SES folks open to suspend the SES calls in favor of this one until the module topics runs its course in this independent call?
+
+[17:24:55.918] <shu>
+i really don't want multiple "rooms where it happens"
+
+[17:24:58.264] <Kris Kowal>
+I can only say that I only have space in my workweek to run one meeting.
+
+[17:25:12.313] <shu>
+understood, not asking you to convene
+
+[17:25:32.608] <Kris Kowal>
+And I would be delighted to convene ;-)
+
+[17:31:21.353] <Kris Kowal>
+shu:  But, by all means, please share a Doodle so we can find a good commons.
+
+[17:32:27.254] <shu>
+making a doodle as we speak
+
+[17:50:05.798] <Kris Kowal>
+littledan: I could use your eyes on the compartments-as-loader proposal with an eye for how to fit import assertions in. That is one concern I’ve not written in.
+
+    [thread: 5 messages, see threads/2022-06-08-01.txt]
+
+[17:53:31.426] <shu>
+reflector issue and doodle up: https://github.com/tc39/Reflector/issues/436
+
+[17:53:42.588] <shu>
+i'll cross-post in TC39 Delegates for visibility
+
+[17:57:05.469] <Kris Kowal>
+Is this intentionally Doodle with a little D, or am I looking at the spreadsheet a form reports to?
+
+    [thread: 1 message, see threads/2022-06-08-02.txt]
+
+[20:14:08.515] <Kris Kowal>
+I went ahead and added a column for the 10:00 AM Pacific time slot. We can deconvene SES Strategy if that time slot is winful.
+
+[20:43:27.866] <shu>
+it is intentionally doodle with little d
+
+[20:43:36.848] <shu>
+but i have been incorrectly capitalizing it
+
+[20:44:31.870] <shu>
+i stole the sheet from a PM internally, i was real tired of the huge amount of large banner ads on actual doodle
+
+[20:46:57.698] <guybedford>
+it's incredibly impressive, certainly decapitalizing doodle there :P
+
+[20:48:18.545] <shu>
+spreadsheets: the one true programming environment
+
+[21:00:39.100] <littledan>
+I take it 2-weekly means "every two weeks" not "twice a week" right?
+
+[21:05:42.388] <shu>
+that's correct
+
+[21:13:17.893] <littledan>
+that's a relief
+
+[21:40:30.314] <Kris Kowal>
+The CommonJS debates were about a month of continuous debate with thousands of messages. I definitely can’t sustain that kind of engagement anymore, but I certainly care enough to try 😂
+
+[21:44:39.919] <Kris Kowal>
+> <@shuyuguo:matrix.org> spreadsheets: the one true programming environment
+
+Pitch: spreadsheets but comic sans.
+
+[21:52:58.685] <littledan>
+I feel like we don't have all that many points to actually make opinionated decisions here, that most of the API should sort of flow through "naturally"
+
+[21:55:23.057] <littledan>
+so many things are nailed down already by the nature of modules already
+
+[22:00:59.070] <Kris Kowal>
+Mark and I have decided to get ahead of the inevitable bikeshed and suggest renaming the Compartments proposal to merely Loader. https://github.com/tc39/proposal-compartments/pull/48
+
+[22:01:55.786] <littledan>
+love it
+
+[22:01:58.508] <Kris Kowal>
+It’ll remain Compartment in the quiet of our hearts.
+
+[22:02:00.950] <littledan>
+lean in
+
+[22:02:35.159] <littledan>
+(if you want to keep it as compartments, that's fine with me)
+
+[22:02:49.048] <littledan>
+I guess the sort of core of this being compartment-like is having its global specified
+
+[22:02:57.774] <littledan>
+i wonder if there's some way to refer to that... I can't think of it
+
+[22:03:04.761] <Kris Kowal>
+Further simplifications to come to court the majority.
+
+[22:04:22.133] <Kris Kowal>
+Right, and in the majority use-case, folks will want to share the global environment record from host to guest, so we’re discussing making that the default, and keeping a carve-out for a new-global behavior. We don’t actually need much from the new-global carve-out to build Lockdown in userland.
+
+[22:07:25.677] <Kris Kowal>
+And I would like to prepare a PR with an inside-out version of Loader like what Guy proposes, based on Compartment shim internals, to vet guybedford’s ModuleInstance by contrast. It will be interesting to see them side-by-side.
+
+[23:54:24.037] <Kris Kowal>
+In [Guests share host by default #50](https://github.com/tc39/proposal-compartments/pull/50), I’m attempting to make the Loader proposal more juicy for SES-indifferent crowd by making Loader() as useful as possible to what I believe will be many people’s needs with no options provided.
+
+[23:54:59.460] <Kris Kowal>
+It’s at the end of the day, just pivoting the defaults.
+
+
+2022-06-09
+[00:41:04.562] <Kris Kowal>
+I sketched guybedford (Guy Bedford) and Luca Casonato ’s ModuleInstance in the context of the Loader née Compartments proposal https://github.com/tc39/proposal-compartments/pull/51
+
+[00:42:06.018] <Kris Kowal>
+In short, it doesn’t obviate the need for Loader, because dynamic import has to fall through.
+
+[00:42:55.065] <Kris Kowal>
+It may be interesting to include a `ModuleInstance` constructor regardless, but it doesn’t reduce the scope of the Loader proposal.
+
+[01:23:32.181] <Kris Kowal>
+On further reflection (updated above PR, it’s possible to implement Loader in user code, with all of the “static import” part of Import Reflection, ModuleInstance, and a Global constructor for the hardened JavaScript case. The user-code Loader wouldn’t be able to do import reflection on your behalf, so you’d have to learn harder on that.
+
+[01:24:50.500] <Kris Kowal>
+The user code loader would have to thread a dynamic import (or not).
+

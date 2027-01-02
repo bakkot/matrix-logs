@@ -1,0 +1,75 @@
+<!doctype html>
+<head>
+  <meta charset="UTF-8">
+  <title>TC39 Test262 Maintainers thread 2025-05-22-01</title>
+  <link rel="stylesheet" href="../../style.css">
+  <script>window.room = "TC39 Test262 Maintainers"; window.roomPrefix = "../../";</script><script src="../../render-roomlist.js"></script>
+  <script src="../../logs.js"></script>
+</head>
+<body><div class="wrapper">
+<div class="sidebar">
+<div class="title">TC39 Test262 Maintainers<br>root: <a href="../2025-05-22#L0">2025-05-22</a><br>10 messages<br><a href="../plaintext/threads/2025-05-22-01.txt">plaintext</a><br><a href="./">all threads</a></div>
+<div class="nav">
+<a href="2022-05-06-01" class="nav-link"><span>prev thread</span></a>
+<span style="float:right">next thread</span>
+</div>
+<div class="all-rooms"><noscript>JavaScript is required to load the channel index, but you can go to <a href="../..">the static index</a> directly.</noscript></div>
+<div class="footer"><a href="https://github.com/bakkot/matrix-archive-bot">source on github</a></div>
+</div>
+<div class="rhs">
+<div class="rhs-header">
+<span id="error" style="color: red; display:none">error</span>
+
+<input type="text" id="query" size=25 placeholder="Search TC39 Test262 Maintainers" data-search-url="../search">
+<a id="search-submit" class="button icon-link" title="Search">
+  <svg class="icon" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><path d="M505 442.7L405.3 343c-4.5-4.5-10.6-7-17-7H372c27.6-35.3 44-79.7 44-128C416 93.1 322.9 0 208 0S0 93.1 0 208s93.1 208 208 208c48.3 0 92.7-16.4 128-44v16.3c0 6.4 2.5 12.5 7 17l99.7 99.7c9.4 9.4 24.6 9.4 33.9 0l28.3-28.3c9.4-9.4 9.4-24.6.1-34zM208 336c-70.7 0-128-57.2-128-128 0-70.7 57.2-128 128-128 70.7 0 128 57.2 128 128 0 70.7-57.2 128-128 128z"></path></svg>
+</a>
+</div>
+
+<div class="log"><table id="log-table"><tbody id="log-tbody">
+
+  <tr class="msg" id="L0"><td class="ts-cell"><a class="ts" href="#L0" title="Thu, 22 May 2025 23:56:16 GMT">23:56</a></td><td class="nick-cell"><div class="m-ov">&lt;<span class="nick nick-7" title="@hanslarsen:matrix.org">Hans</span>&gt;</div></td><td class="msg-cell">Hello maintainers. I have an issue with a staging test (specifically <code>is-subset-of</code>) and I think either the test or the spec is wrong somehow. I'll paste my findings and questions in this thread.</td></tr>
+  <tr class="msg" id="L1"><td class="ts-cell"><a class="ts" href="#L1" title="Thu, 22 May 2025 23:59:11 GMT">23:59</a></td><td class="nick-cell"><div class="m-ov">&lt;<span class="nick nick-7" title="@hanslarsen:matrix.org">Hans</span>&gt;</div></td><td class="msg-cell"><p>Here's the spec for <code>Set.prototype.isSubsetOf</code>:</p>
+<pre><code>5. Let thisSize be the number of elements in O.[[SetData]].
+6. Let index be 0.
+7. Repeat, while index &lt; thisSize,
+       a. Let e be O.[[SetData]][index].
+       b. Set index to index + 1.
+       c. If e is not empty, then
+              i. Let inOther be ToBoolean(? Call(otherRec.[[Has]], otherRec.[[SetObject]], « e »)).
+              ii. If inOther is false, return false.
+              iii. NOTE: The number of elements in O.[[SetData]] may have increased during execution of otherRec.[[Has]].
+              iv. Set thisSize to the number of elements in O.[[SetData]].
+</code></pre>
+<p>The test does the following;</p>
+<ol>
+<li>create a Set with [1,2,3]</li>
+<li>create a SetLike that, everytime we check if it has a value v, deletes that value from the first set.</li>
+<li>asserts there's no values left after the call to <code>isSubsetOf</code></li>
+</ol>
+<p>This seems to make sense, but according to the algorithm, that would only work if we make a copy of the set elements in the first place. No such copy is required.</p>
+<p>Explanation:</p>
+<p>Here's what happens if we run the test using the pseudocode from the spec:</p>
+<ol>
+<li>index = 0, set = [1,2,3], size = 3, e = 1, Call other.<a>[Has]</a></li>
+<li>The SetLike, removes 1 from the original set</li>
+<li>index = 1, set = [2,3], size = 2, e = 3. &lt;&lt; - WE SKIPPED AN ELEMENT BY INCREMENTING INDEX</li>
+<li>The element we skipped will remain in the set at the end.</li>
+</ol>
+<p>The test thus fails because we use indexing and skipped an element, and it asserts that we're going through all elements.</p>
+<p>I'm assuming V8/SpiderMonkey/etc are doing something different than the spec that passes that test?</p>
+<p>Remarkably, <code>isSupersetOf</code>, strangely, uses an iterator, not indexing.</p>
+<p>Note: I can't make a copy of the set's element because its elements might change during the call (there's a test for it too).</p>
+</td></tr>
+  <tr class="day-divider"><td colspan="3">2025-05-23</td></tr>
+  <tr class="msg" id="L2"><td class="ts-cell"><a class="ts" href="#L2" title="Fri, 23 May 2025 00:00:12 GMT">00:00</a></td><td class="nick-cell"><div class="m-ov">&lt;<span class="nick nick-7" title="@hanslarsen:matrix.org">Hans</span>&gt;</div></td><td class="msg-cell">Does this look like an actual error or is it me?</td></tr>
+  <tr class="msg" id="L3"><td class="ts-cell"><a class="ts" href="#L3" title="Fri, 23 May 2025 00:01:04 GMT">00:01</a></td><td class="nick-cell"><div class="m-ov">&lt;<span class="nick nick-7" title="@hanslarsen:matrix.org">Hans</span>&gt;</div></td><td class="msg-cell">The test&#039;s substep in question: <a href="https://github.com/tc39/test262/blob/main/test/staging/sm/Set/is-subset-of.js#L220-L248">https://github.com/tc39/test262/blob/main/test/staging/sm/Set/is-subset-of.js#L220-L248</a></td></tr>
+  <tr class="msg" id="L4"><td class="ts-cell"><a class="ts" href="#L4" title="Fri, 23 May 2025 08:17:29 GMT">08:17</a></td><td class="nick-cell"><div class="m-ov">&lt;<span class="nick nick-4" title="@ms2ger:igalia.com">Ms2ger</span>&gt;</div></td><td class="msg-cell">The confusion is in what Set#delete() does</td></tr>
+  <tr class="msg" id="L5"><td class="ts-cell"><a class="ts" href="#L5" title="Fri, 23 May 2025 08:17:45 GMT">08:17</a></td><td class="nick-cell"><div class="m-ov">&lt;<span class="nick nick-4" title="@ms2ger:igalia.com">Ms2ger</span>&gt;</div></td><td class="msg-cell">In  your step 3, set is not [2, 3] but [empty, 2, 3]</td></tr>
+  <tr class="msg" id="L6"><td class="ts-cell"><a class="ts" href="#L6" title="Fri, 23 May 2025 22:37:02 GMT">22:37</a></td><td class="nick-cell"><div class="m-ov">&lt;<span class="nick nick-7" title="@hanslarsen:matrix.org">Hans</span>&gt;</div></td><td class="msg-cell">That is confusing. I would have expected Set to not have holes. So it’s expected to act like an array with O(n) insertions?</td></tr>
+  <tr class="msg" id="L7"><td class="ts-cell"><a class="ts" href="#L7" title="Fri, 23 May 2025 22:38:46 GMT">22:38</a></td><td class="nick-cell"><div class="m-ov">&lt;<span class="nick nick-7" title="@hanslarsen:matrix.org">Hans</span>&gt;</div></td><td class="msg-cell">Essentially the model in my mind was more <code>Map&lt;any, never&gt;</code> (pardon my typescript) but it seems the expectation is akin to <code>Array&lt;T&gt;</code> with a special interface.</td></tr>
+  <tr class="msg" id="L8"><td class="ts-cell"><a class="ts" href="#L8" title="Fri, 23 May 2025 23:18:05 GMT">23:18</a></td><td class="nick-cell"><div class="m-ov">&lt;<span class="nick nick-2" title="@bakkot:matrix.org">bakkot</span>&gt;</div></td><td class="msg-cell">The specification of Set (and Map) should be understood as an illustrative fiction; actual implementations do not work like it</td></tr>
+  <tr class="msg" id="L9"><td class="ts-cell"><a class="ts" href="#L9" title="Fri, 23 May 2025 23:18:41 GMT">23:18</a></td><td class="nick-cell"><div class="m-ov">&lt;<span class="nick nick-2" title="@bakkot:matrix.org">bakkot</span>&gt;</div></td><td class="msg-cell">It is written that way to make it clear what behavior is expected but implementations can (and should) use faster data structures which provide the same observable behavior</td></tr>
+  <tr class="msg" id="L10"><td class="ts-cell"><a class="ts" href="#L10" title="Fri, 23 May 2025 23:18:54 GMT">23:18</a></td><td class="nick-cell"><div class="m-ov">&lt;<span class="nick nick-2" title="@bakkot:matrix.org">bakkot</span>&gt;</div></td><td class="msg-cell"><a href="https://matrix.to/#/#tc39-general:matrix.org">#tc39-general:matrix.org</a> is a better place to talk about that if you have further questions though</td></tr>
+
+</tbody></table></div></div></div></body>

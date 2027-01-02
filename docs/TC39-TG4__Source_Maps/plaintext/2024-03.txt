@@ -1,0 +1,230 @@
+2024-03-01
+    [1 new message in thread from 2024-02-29, see threads/2024-02-29-01.txt]
+
+[13:55:11.109] <jkup>
+I moved our Google Docs notes into a central repository (https://github.com/jkup/tg4). I figure we can give a TC39 GitHub admin rights to it, and they can move it into the TC39 org. I wanted to give folks a bit to check it out before I submit it to be linked in https://github.com/tc39/notes
+
+    [thread: 3 messages, see threads/2024-03-01-01.txt]
+
+
+2024-03-06
+[18:16:01.228] <jkup>
+Justin Ridgewell (and all): As the scopes proposal (https://github.com/tc39/source-map-rfc/blob/main/proposals/scopes.md) nears spec completion, and a few consumers (Chrome DevTools, Replay.io) are working on implementations, I think it would be great for a generator to also begin work on an implementation. I asked Nic about how difficult it would be for me (with help) to add scopes support to Babel and they mentioned that you had probably the most context around Babel's source map generation. I'm curious if you have any time / availability to help shepherd a feature implementation!
+
+
+2024-03-07
+[08:56:49.155] <Justin Ridgewell>
+I have a couple of questions/comments on the Scopes proposal:
+- Why is Original Scope `column` absolute?
+- What’s the point of splitting Original Scope’s Start/End? Just encode it together
+- Are Generated Range’s `originalScope` and `callsite` mutually exclusive?
+- I have no idea how to parse Generated Range’s `bindings`.
+    - Is `M` a DATA?
+    - What is “negative number of sub-ranges”?
+    - “Use -1 to indicate that the current variable is unavailable (e.g. due to shadowing) in this sub-range”…
+        - This causes a large delta encoding to jump backwards, then a large delta to jump forwards. Just encode an empty string value into `names` array
+    - [Side note: the note telling you that `line` is relative is in the `column` list item]
+
+
+[09:27:20.043] <Simon Zünd>
+Thanks for the ideas/feedback! Yeah there are couple of rough edges in the current proposal.
+
+* Original files are formatted normally, so I'd imagine that most of the columns are absolute anyway given that not many scopes will start on the same line.
+* Encoding start/end items separately gives us the tree structure of scopes immediately and you don't have to nest the scopes manually based on position alone (which could be ambiguous if 2 scopes have the same start, not sure if that occurs in practice though).
+* No, call-site is specifically for inlining. So for a generated range that represents an inlined function the `originalScope` points to the original inlined function scope and call-site points to where that inlined function was actually called in the original code. This is required to get stack traces right.
+* Bindings are a bit tricky, maybe we went overboard with trying to encode it efficiently.
+  * We basically distinguish between 2 cases:
+     1) The variable is available for the full range with the same expression, in that case we only need a single offset into the names array.
+     2) The variable requires different expressions for parts of the generated range. In this case the first DATA is again a single offset into the names array. This is the expression from the range start. Then we encode another data `M`, to denote how many more live ranges we have. We encode it negated, so decoders can distinguish between case 1) and 2).
+  * Holger filed a bug about how to encode unavailable here. https://github.com/tc39/source-map-rfc/issues/70. I like your suggestion as well and will add it to the list.
+
+
+[09:35:58.430] <Justin Ridgewell>
+> Original files are formatted normally, so I'd imagine that most of the columns are absolute anyway given that not many scopes will start on the same line.
+
+We could make it relative to the last Original Source Start's `column`, though, meaning indentation would be handled easily with 1 VLQ byte. Because of our crappy 5/8s base64, and the first byte containing the sign bit, we only have only 4 bits of data in the first byte. If a column is at column 16, then we have to use 2 bytes in an absolute encoding. If it's relative, it's just `E`s and `F`s to indent and dedent.
+
+[09:39:05.728] <Justin Ridgewell>
+> Encoding start/end items separately gives us the tree structure of scopes immediately
+
+This is gonna hurt serialize/deserialize performance because I'll have to make a tree. It's **much** faster to have a flat array
+
+[09:43:18.803] <Justin Ridgewell>
+> Bindings are a bit tricky, maybe we went overboard with trying to encode it efficiently. We basically distinguish between 2 cases:
+
+Can you give me two example encodings?
+
+
+[09:45:24.135] <Simon Zünd>
+I don't have an example for bindings encoding but holgers impl is here: https://github.com/hbenl/tc39-proposal-scope-mapping/blob/master/src/encodeScopes.ts
+
+[09:45:56.660] <Justin Ridgewell>
+Oh, and should we have the ability to set a binding expression?
+
+[09:46:23.045] <Simon Zünd>
+Also I don't follow how decoding this is more expensive. The decoder I wrote does this in a single pass. Instead of dumping it into a single array it keeps a stack around to build the tree on the fly
+
+[09:46:39.733] <Simon Zünd>
+encoding might be a different story depending if you already have the tree or not, otherwise it's just a normal depth first traversal
+
+[09:46:55.659] <Justin Ridgewell>
+Eg, if I need an expression to read `JSBI.BigInt(…)`, how do I set it?
+
+[09:49:16.950] <Simon Zünd>
+I don't follow fully, can you give a bit more context for an example. Whats the original vs generated
+
+    [thread: 5 messages, see threads/2024-03-07-01.txt]
+
+[09:52:14.677] <Justin Ridgewell>
+> <@szuend:matrix.org> Also I don't follow how decoding this is more expensive. The decoder I wrote does this in a single pass. Instead of dumping it into a single array it keeps a stack around to build the tree on the fly
+
+I'm competing against WASM impls, so the encoding/decoding code I write needs to be absurdly efficient. If I have to create a tree structure to deserialize, then I'm recursing to and my hot loop is jumping around.
+
+[09:52:47.385] <Justin Ridgewell>
+I need to come up with a way to get a flat array out of all of this for every entry, something like the current segment decoding in https://github.com/jridgewell/sourcemap-codec?tab=readme-ov-file#usage
+
+[09:53:18.121] <Justin Ridgewell>
+Flat, packed, SMI arrays
+
+[09:56:44.903] <Justin Ridgewell>
+I'm going to have deal with it anyways in the Generated side, where at least it makes sense because we're doing `;` delimiters for lines
+
+[09:58:58.083] <Simon Zünd>
+It's still flat packed SMI arrays. For original scopes they are delimited by `,` for generated ranges it's `;` and `,`
+
+[09:59:16.507] <Simon Zünd>
+Sematnics is determined by how many elements the SMI arrays has
+
+[10:05:10.430] <Justin Ridgewell>
+I'm not sure what you mean, the encoding is forced to be nested
+
+[10:05:16.333] <Justin Ridgewell>
+https://github.com/hbenl/tc39-proposal-scope-mapping/blob/e73d4254d9c258888d37f0889e937aa9b78de04b/src/decodeScopes.ts#L43
+
+[10:07:22.375] <Justin Ridgewell>
+I'm either recursing to pull data into a nested Original Source, or maybe I'm maintaining my own stack to assign values to
+
+[10:08:49.270] <Justin Ridgewell>
+I guess a stack will work, I can pop from it and assign the end line/col when I encounter the End message
+
+[10:09:53.941] <Simon Zünd>
+FWIW here is how I implemented it in DevTools for now: https://crrev.com/c/5307620
+
+[10:10:57.498] <Simon Zünd>
+It's split into a generator producing the start/end items from VLQ and a for-loop + stack that builds the tree
+
+[10:12:53.352] <Simon Zünd>
+If you are only interested in producing SMI arrays as fast as possible you can simplify the generator to read VLQs until it sees a `,` and you distinguish start/end items by the length of the produced array
+
+[10:13:02.918] <Justin Ridgewell>
+Yah, you maintained a stack and assigned the end-index aftewards: https://source.chromium.org/chromium/chromium/src/+/main:third_party/devtools-frontend/src/front_end/core/sdk/SourceMapScopes.ts;l=88-92;drc=80a32637bfe732b657407430464d5b81b6bdf5ea
+
+[10:13:15.833] <Simon Zünd>
+yep
+
+[10:13:46.667] <Simon Zünd>
+basically what you said
+
+[10:15:24.776] <Simon Zünd>
+The problem is if you encode scopes fully, then you have to sort them afterwards based on source position. That saves you the stack during decoding, but it's expensive to build
+
+[10:16:00.311] <Simon Zünd>
+Since scopes could occur in any order. So you have to sort them first, and then nest them
+
+[10:16:29.744] <Justin Ridgewell>
+I think it's a line/col stack check to see if you're in a nested scope?
+
+[10:16:41.683] <Justin Ridgewell>
+It's basically the same both ways
+
+[10:17:18.973] <Justin Ridgewell>
+> Since scopes could occur in any order. So you have to sort them first, and then nest them
+
+:straight-to-jail:
+
+[10:17:54.686] <Justin Ridgewell>
+Keep them monotonically increasing, like the informal offset note in sectioned maps
+
+[10:19:59.879] <Simon Zünd>
+Sure, I'm also a bit afraid if tools spit out scopes with identical start/end, so you'd also need the convention that the first entry is the parent of the second
+
+[10:21:44.374] <Simon Zünd>
+But yeah, in the end it probably doesn't matter. If more folks prefer to not encode as a tree, then I'm also fine with that
+
+[10:22:40.830] <Justin Ridgewell>
+https://github.com/hbenl/tc39-proposal-scope-mapping/blob/e73d4254d9c258888d37f0889e937aa9b78de04b/src/encodeScopes.ts#L72
+
+[10:22:45.023] <Justin Ridgewell>
+Ee gad
+
+[10:23:04.978] <Justin Ridgewell>
+Tree traversal to get the `DATA scope offset into originalScopes[offset]`
+
+[10:24:26.860] <Justin Ridgewell>
+And https://github.com/hbenl/tc39-proposal-scope-mapping/blob/e73d4254d9c258888d37f0889e937aa9b78de04b/src/decodeScopes.ts#L129
+
+[10:25:22.441] <Justin Ridgewell>
+You're going to have to maintain a flat array anyways, or suffer recursion
+
+[10:25:31.570] <Simon Zünd>
+It's just a proof of concept :)
+
+[10:26:37.950] <Justin Ridgewell>
+Does Dev Tools not deal with it?
+
+[10:27:04.313] <Simon Zünd>
+There could be a better way to reference the corresponding original scope in the encoding, but I'm not sure.
+
+[10:27:04.852] <Simon Zünd>
+Impl wise you either track the reference. Or you flatten out the decoded original scopes again into an array and just index into that
+
+[10:28:54.522] <Simon Zünd>
+I haven't landed the code yet, I'm in the middle of implementing
+
+
+2024-03-08
+    [2 new messages in thread from 2024-03-07, see threads/2024-03-07-01.txt]
+
+[13:16:20.268] <Holger Benl>
+I would also be fine with a linear encoding (in fact an earlier version of my proposal did that)
+
+
+2024-03-13
+[16:17:13.691] <Nic>
+https://github.com/whatwg/html/
+
+[16:18:07.638] <Nic>
+Here is where `import.meta` properties are defined: https://html.spec.whatwg.org/#hostgetimportmetaproperties
+
+[16:39:10.535] <jkup>
+Would be really great to get some thoughts on whether we should be covering this or not in our spec! https://github.com/tc39/source-map-spec/pull/30
+
+
+2024-03-26
+[13:13:25.331] <jkup>
+Hey all! We are officially confirmed for June 24th and 25th for our in-person meetup and hackathon in Munich! Really hope you all are able to attend. We'll be sending out a Google Form sign up sheet for attendance and I'll share a draft agenda in April, but wanted to let everyone know ASAP so you all can plan travel and time off!
+
+
+2024-03-27
+[22:41:41.103] <asumu>
+Hi folks, I had a question about a part of the spec that isn't currently very precise. In the [terminology](https://tc39.es/source-map/#terminology) section, it's mentioned that `the VLQ Base64 encoded are limited to 32-bit quantities`. Should we refine "limited" here to mean VLQs exceeding 32-bits are invalid, or some other semantics? (e.g., it's clamped to 32-bit, or say it's invalid but some implementations may accept them anyway, etc.) I believe Firefox [considers it invalid](https://github.com/mozilla/source-map/blob/master/wasm-mappings/src/lib.rs#L592) while WebKit & Chrome don't enforce the limit [1](https://github.com/WebKit/WebKit/blob/main/Source/WebInspectorUI/UserInterface/Models/SourceMap.js#L240), [2](https://source.chromium.org/chromium/chromium/src/+/main:third_party/devtools-frontend/src/front_end/core/sdk/SourceMap.ts;l=814) IIUC.
+
+
+2024-03-28
+[00:16:13.549] <asumu>
+(there's also the question of if the sign bit counts for the limit or not)
+
+[00:29:40.071] <Justin Ridgewell>
+Yes, we should sepcify that.
+
+[15:33:35.852] <rbuckton>
+I will be a few minutes late to the source maps naming track meeting today as I have a conflict.
+
+[16:04:23.228] <jkup>
+Meeting now! https://bloomberg.zoom.us/j/98319586084?pwd=Skwyejc3bDBMRnY5ZlBqaUp0VzFBQT09
+
+[22:53:45.193] <asumu>
+> <@atakikawa:igalia.com> Hi folks, I had a question about a part of the spec that isn't currently very precise. In the [terminology](https://tc39.es/source-map/#terminology) section, it's mentioned that `the VLQ Base64 encoded are limited to 32-bit quantities`. Should we refine "limited" here to mean VLQs exceeding 32-bits are invalid, or some other semantics? (e.g., it's clamped to 32-bit, or say it's invalid but some implementations may accept them anyway, etc.) I believe Firefox [considers it invalid](https://github.com/mozilla/source-map/blob/master/wasm-mappings/src/lib.rs#L592) while WebKit & Chrome don't enforce the limit [1](https://github.com/WebKit/WebKit/blob/main/Source/WebInspectorUI/UserInterface/Models/SourceMap.js#L240), [2](https://source.chromium.org/chromium/chromium/src/+/main:third_party/devtools-frontend/src/front_end/core/sdk/SourceMap.ts;l=814) IIUC.
+
+I filed an issue for this if anyone has further thoughts https://github.com/tc39/source-map/issues/80
+

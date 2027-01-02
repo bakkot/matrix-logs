@@ -1,0 +1,648 @@
+2024-04-01
+[10:05:15.921] <mpcsh>
+hey folks, are we meeting today?
+
+[14:54:23.997] <ljharb>
+I’m not sure we need to - separately I’m not feeling well, so I’ll be late if we are.
+
+[15:25:03.883] <rbuckton>
+I am also not feeling well, so will not be in attendance unless there is a need.
+
+
+2024-04-04
+[15:04:33.960] <rbuckton>
+I'm confused by this example in the README.md, I don't think the 2nd parameter matches the proposed spec text:
+
+```js
+RegExp.prototype[Symbol.customMatcher] = function(subject, {matchType}) {
+    const result = this.exec(subject);
+    if(matchType == "boolean") return result;
+    if(matchType == "extractor") return [result, ...result.slice(1)];
+}
+```
+Isn't the 2nd argument just a string, and aren't the possible values `"boolean"` and `"list"`?
+
+[15:12:02.289] <rbuckton>
+Also, I'm not sure I agree with the result for a RegExp custom matcher as suggested here: https://github.com/tc39/proposal-pattern-matching?tab=readme-ov-file#regex-extractor-patterns
+
+To match against a RegExp, you may want to match against either named capture groups, positional capture groups, or the whole match. I think the matcher could just be:
+
+```js
+RegExp.prototype[Symbol.customMatcher] = function(subject, hint) {
+    const result = this.exec(subject);
+    if (hint === "boolean") return !!result;
+    if (hint === "list") return result && [result];
+}
+```
+And the pattern would look like:
+
+```
+when /(?<left>\d+) \+ (?<right>\d+)/({groups:{let left, let right}}): ...;
+when /(\d+) \* (\d+)/([void, let left, let right]): ...;
+when /\d+/([let digits]): ...;
+```
+
+
+[15:15:22.406] <rbuckton>
+The extra outputs from `...result.slice(1)` seem like unnecessary overhead for the sake of convenience as I doubt engines will optimize them away if unused.
+
+[20:47:00.985] <TabAtkins>
+I was kinda wanting to be able to do the second and third cases as just `(void, let left, let right)` and `(let digits)` rather than requiring an array pattern as well, but I suppose that's not a big deal, yeah.
+
+[21:03:38.770] <rbuckton>
+`(let digits)` doesn't work if you want to access groups. (at least, not without the abandoned `Foo{ }` syntax).
+
+[21:08:13.032] <rbuckton>
+I'm in the middle of writing some code using C#'s pattern matching and ran into an interesting mechanism. C# has an object initialization syntax that lets you write code like this:
+
+```cs
+var a = new Foo() {
+  Bar = 1,
+  Baz.Quxx = 2,
+}
+```
+
+which amounts to
+
+```cs
+var a = new Foo();
+a.Bar = 1;
+a.Baz.Quxx = 2;
+```
+
+and `{ Baz.Quxx = 2 }` is essentially the same as `{ Baz = { Quxx = 2 } }`.
+
+[21:10:31.242] <rbuckton>
+Apparently they have a similar shorthand syntax for pattern matching, `x is { Bar: 1, Baz.Quxx: 2 }`, which is the same as `x is { Bar: 1, Baz: { Quxx: 2 } }`.
+
+[21:11:47.372] <rbuckton>
+Definitely not an MVP feature, but the deep property pattern seems potentially valuable and we're already parsing dotted names for extractors.
+
+[21:44:54.886] <TabAtkins>
+yeah, not an mvp, but that's definitely something we might want to do in the future
+
+
+2024-04-05
+[15:15:00.655] <Jack Works>
+> The pattern-matching champion group designed this proposal with a layering approach. It does not mean the proposal is an MVP. The champion group wishes to ship the proposal as a whole when possible, but we can drop some features if there is strong pushback from the committee.
+
+> This approach allows the champion group to consider how all features combine and also how the proposal should behave if any of the features are missing.
+
+ I hope this is the consensus, am I wrong? MVP may leads to another class design in my pov
+
+
+2024-04-08
+[22:41:38.996] <rbuckton>
+In the proposal `{}` explicitly matches `Object`, but destructuring does not. By restricting `{}` to `Object` you can't have patterns like
+
+```js
+match (value) {
+  when String & { length: 3 }: ...;
+}
+```
+
+[22:42:23.066] <rbuckton>
+IMO, the only things that shouldn't match `{}` are `null` and `undefined`.
+
+[22:43:07.395] <ljharb>
++1, TS got this one right
+
+[22:43:27.054] <rbuckton>
+https://tc39.es/proposal-pattern-matching/#sec-object-pattern-matches, every single Step 1.
+
+[22:44:05.483] <ljharb>
+yeah that seems like an oversight.
+
+[22:44:35.918] <ljharb>
+`{ length: 0 }` needs to match an empty string, for example
+
+[22:46:04.572] <rbuckton>
+It does mean that restricting things to a spec Object is a bit more complicated, though hopefully that can be handled by `when Object:` even for functions
+
+[22:46:35.173] <ljharb>
+`when Object` indeed must match anything for which `Object(x) === x`
+
+[23:06:43.074] <rbuckton>
+Probably still a little too early for a thorough review of the spec, but I noticed that https://tc39.es/proposal-pattern-matching/#sec-match-expression-clauses-runtime-semantics-evaluation only cares about ECMAScript language values rather than completion values, which doesn't work as it prevents ThrowCompletion from bubbling out of match (or `return`/`break`/`continue` in the event `do` expressions are supported).
+
+
+2024-04-09
+[02:57:09.263] <Jack Works>
+> <@ljharb:matrix.org> `{ length: 0 }` needs to match an empty string, for example
+
+We don't do type coerce, but do we need to do primitive boxing?
+
+[02:57:35.693] <ljharb>
+i mean, we could decide not to. but that would be a radical departure from the rest of the language.
+
+[02:57:58.090] <ljharb>
+if you can do `x.length` on it, and you can do `const { length } = x` on it, you should be able to `{ length }` pattern match on it
+
+[02:58:10.410] <ljharb>
+so i think "consistency with destructuring" forces us to do boxing, full stop
+
+[03:00:10.273] <Jack Works>
+let's decide it next group meeting
+
+[03:00:38.329] <ljharb>
+sure, that's fine, but i'm not clear on what possible argument could justify "different from destructuring"
+
+[03:01:00.825] <Jack Works>
+> <@rbuckton:matrix.org> Probably still a little too early for a thorough review of the spec, but I noticed that https://tc39.es/proposal-pattern-matching/#sec-match-expression-clauses-runtime-semantics-evaluation only cares about ECMAScript language values rather than completion values, which doesn't work as it prevents ThrowCompletion from bubbling out of match (or `return`/`break`/`continue` in the event `do` expressions are supported).
+
+returns either a normal completion containing either an ECMAScript language value or not-matched, or an abrupt completion
+
+[03:01:11.351] <ljharb>
+also MM just posted an issue moments ago, and i'm not sure i understand it, but it seems like it's in direct conflict with the "bindings by default" change we made in response to yulia's feedback
+
+[03:01:12.910] <Jack Works>
+Why do you say so? It contains Abrupt Completion
+
+[03:54:39.006] <rbuckton>
+> <@jackworks:matrix.org> returns either a normal completion containing either an ECMAScript language value or not-matched, or an abrupt completion
+
+Not the return. Step 2 of the 2nd and 3rd productions:
+
+> 1. Let result be ? MatchExpressionClausesEvaluation of MatchExpressionClauses with arguments subject and cacheGroup.
+> 2. If result is an ECMAScript language value, return result.
+> 3. Return ? MatchExpressionClauseEvaluation of MatchExpressionClause with arguments subject and cacheGroup.
+
+_result_ will never be an ECMAScript language value. We need to check for a normal completion whose value is `not-matched`.
+
+[03:55:14.495] <rbuckton>
+Wait, I'm an idiot. That's handled by 1.
+
+[03:55:44.179] <rbuckton>
+That's what I get for reading spec text on a 5hr car trip.
+
+[03:57:36.048] <rbuckton>
+The use of ReturnIfAbrupt (?) sort of obfuscates the intention, IMO. It was easy to overlook the fact that what we care about is `not-matched`.
+
+[03:58:16.503] <rbuckton>
+Either by explicitly looking for `not-matched`, or by adding an "Assert: _result_ is `not-matched`"
+
+[04:08:49.321] <Jack Works>
+I'll do that next time
+
+
+2024-04-10
+[01:33:13.268] <rbuckton>
+It occurred to me while responding to https://github.com/tc39/proposal-pattern-matching/issues/322 that we could potentially simplify a pattern like `Number and let x` as `Number x`, i.e., treat `Pattern identifer` as `Pattern and let identifier`. You still need `let` for cases where you don't need some other pattern, but it would cut down on repetition in other places:
+
+```js
+match (command) {
+  [("up" or "down" or "left" or "right") and let direction, Number and let steps]: handleMove(direction, steps);
+  ["jump", Number and let howHigh]: jump(howHigh);
+}
+```
+
+Could be simplified to
+
+```js
+match (command) {
+  [("up" or "down" or "left" or "right") direction, Number steps]: handleMove(direction, steps);
+  ["jump", Number howHigh]: jump(howHigh);
+}
+```
+
+Though if we did want to support that, I'd almost want it to be a follow on so the community would have time to understand how `let`/`const` patterns work first.
+
+[01:34:32.950] <rbuckton>
+I should note that this is actually somewhat similar to C# variable patterns as well, since C# variable patterns are actually `type identifier`, where `var` is a keyword that means "infer the type".
+
+[01:37:45.979] <rbuckton>
+i.e., `x is string y` and `x is string and var y` are equivalent in C# 8.0
+
+[05:30:24.352] <ljharb>
+with the recent github discussions i'm wondering if we even want to present pattern matching this meeting :-/ certainly we won't be asking for stage 2
+
+[11:24:18.943] <dminor>
+Please don't ask for Stage 2, we share the concerns about complexity and at the very least need more time to evaluate the proposal as it stands.
+
+[11:25:11.247] <dminor>
+I'll open an issue with some of my questions / concerns. We also have a team work week next week, and I'm hoping to do a deep dive on this proposal and get more feedback then.
+
+[12:17:05.002] <rkirsling>
+would be interested in knowing whether the issue I had written up resonates for your team
+
+[13:40:19.073] <ljharb>
+also i don’t have any slides from TabAtkins yet. anyone object to me removing pattern matching from the agenda?
+
+[13:49:10.856] <rbuckton>
+In general I think it would be better to remove all of the syntax that is contentious from the proposal spec text, there's just way too much in there we don't have consensus on. Put the optional or contentious things in its own document to make the spec less intimidating.
+
+[13:56:30.289] <rbuckton>
+For example, `?`/`has`/`hasOwn` look interesting as a follow-on, but maybe not MVP since they each can be solved in different ways. Maybe even RegExp patterns, considering the potential parser ambiguities, and can still be handled via an extractor by pulling the RegExp out of the pattern. Even relational patterns, despite my preference for inclusion, are not necessarily an MVP -- C# did not include them in their initial support for pattern matching either. Put all of these and anything else we lack consensus on into a separate document we can refer to regarding future capabilities, so that we can be sure we're considering them in the design space.
+
+[13:59:23.286] <rbuckton>
+I don't think `match(v) {}` and `is` are themselves a tough sell, despite cover grammar issues to work out. The pattern syntax is what's expansive and needs to be paired down, so long as we ensure we continue to maintain the pattern matching invariants we've established.
+
+[14:02:21.776] <Jack Works>
+> <@ljharb:matrix.org> also i don’t have any slides from TabAtkins yet. anyone object to me removing pattern matching from the agenda?
+
+do we need to still share updates, but not asking for stage 2
+
+[14:03:18.502] <ljharb>
+i don’t know if there’s even a point in sharing updates yet - it’ll just invite debate on things we’re likely to still change
+
+[14:13:28.086] <dminor>
+i kind of think it would be best to skip the update, we're seeing good conversations on github already
+
+[14:35:05.889] <ljharb>
+ok, removing it
+
+[15:12:08.397] <Jack Works>
+🫠
+
+[15:12:31.754] <ljharb>
+maybe we can present at the finland meeting
+
+[15:15:04.907] <Jack Works>
+looks like the only way for proposals to get outside reviews is to put it on the agenda asking for an advance
+
+[15:15:15.479] <Jack Works>
+this is unhealthy
+
+[15:16:39.171] <ljharb>
+i mean in this case we kind of discouraged outside reviews until that time
+
+[17:22:44.423] <gkz>
+Hi all, as an introduction - I work at Meta, and there is interest in experimenting with adding support for pattern matching (as part of Flow) internally, and potentially exposing it to our ~10k JS engineers for feedback. So, I'm excited and interested in the design and advancement of this (and related) proposals! 
+
+[17:43:11.298] <gkz>
+This interest extends beyond pattern matching, to also ADT enums as well (which seem to be discussed above as well), as an extension to Flow Enums
+
+[17:51:55.001] <rbuckton>
+> <@gkz:matrix.org> This interest extends beyond pattern matching, to also ADT enums as well (which seem to be discussed above as well), as an extension to Flow Enums
+
+Another good place to join to discuss `enum` would be https://matrix.to/#/#temp-enum-interests-group:matrix.org
+
+[20:20:06.761] <rbuckton>
+Pattern matching humor: `that is { question: 0x2b or not 0x2b }`
+
+[21:29:11.846] <TabAtkins>
+Sorry everyone, I've *very suddenly* gotten extremely swamped this past week. I was gonna finally  have time this afternoon to do the slides, since we were presenting on Thursday, but I guess I don't need to now
+
+
+2024-04-11
+[02:03:18.661] <rbuckton>
+I'll be honest, I really do not like `~=`. It's not semantically meaningful, it looks like a compound assignment, and `~` is extremely inconvenient for non-us-english keyboard layouts. It only pushes the problem down the road. `is` might require more work for a cover grammar, but the bigger problem, IMO, is regular expression literals.
+
+[04:56:15.583] <ljharb>
+i agree; i don't like `~=` and i don't think token soup is going to be an improvement
+
+[04:59:19.217] <ljharb>
+i think having new binary english keywords (in general) is important enough that we should halt or alter any proposals that threaten that path
+
+[08:28:13.424] <eemeli>
+To me `~=` reads first as "not equal" rather than "approximately equal", given how `~` is used as a bitwise not operator in many languages, including C, Java, and Python.
+
+[08:29:30.388] <eemeli>
+Also, hi! I recently got rather interested in extractors, and thought that therefore this might be a good place to hang out.
+
+[08:44:24.440] <rkirsling>
+I think in Perl and Ruby it's `=~` ?
+
+[09:39:22.320] <eemeli>
+In perl `=~` is doing regexp matching; in Ruby it seems to be doing both that _and_ negation, _and_ it's user-customizable.
+
+[10:07:52.184] <Jack Works>
+I'll think a~=b is a=a~b (is it even a thing? but looks like bit operator to me)
+
+[13:28:17.098] <dminor>
+rkirsling: I read the issue you created and it aligns with my concerns about this proposal. I think that a python style `match` *statement* is a sufficiently powerful construct, and I'm not seeing an argument as to why we need something more powerful in the language. I'd like to see the champions present on why that design alternative was considered and found not suitable for JavaScript.
+
+[13:28:39.352] <dminor>
+I also think that `is` should be saved for a follow on proposal. I'm not convinced we need it, and it already seems problematic.
+
+[13:52:58.822] <rbuckton>
+`is` is profoundly useful. It covers a large number of use cases, including those offered by `if..let` and `while..let` in some languages, `not in` and `not instanceof`, and even `let..in`. It's far too useful, IMO.
+
+[13:53:29.686] <rbuckton>
+`=~` is not viable either as `a =~ b` is already legal JS.
+
+[13:56:17.000] <dminor>
+For me, the fact that `is` is that powerful is an argument for it to be a follow-on proposal, not for it to be part of this proposal.
+
+[14:12:40.573] <ljharb>
+dminor: we made `is` after yulia and spidermonkey's feedback of making simpler composable pieces that build up to pattern matching
+
+[14:20:50.887] <dminor>
+That's not really an argument for including it in this proposal, rather than a follow-on.
+
+[14:21:29.161] <rbuckton>
+As I understand it, that was an argument for it to be in the proposal. Having it as a follow-on is counterproductive
+
+[14:21:35.946] <ljharb>
+it's an argument for having `is` go first, and `match` as the follow-on
+
+[14:21:54.915] <ljharb>
+the champion group didn't want to ship it piecemeal but that's my understanding of what spidermonkey wanted
+
+[14:22:27.113] <Jack Works>
+if you check the spec (not the readme) you'll find I wrote the spec in a way that most of the "complexities" can be broken down to simper (but unnecessary annoying long) building block
+
+[14:23:33.487] <Jack Works>
+e.g. pattern "{x?: y}" can be "{} or {x:y}" if you don't want "?:"
+
+[14:23:48.185] <Jack Works>
+I documented all these situations 
+
+[14:27:00.276] <rbuckton>
+TabAtkins: I think we may have to drop RegExp patterns. Even if we resolve the issue with `is`, I think anything involving a RegExp literal is going to be problematic.
+
+[14:27:49.122] <TabAtkins>
+Why so?
+
+[14:28:03.354] <ljharb>
+there's lots of ways to have them without the problems
+
+[14:28:14.737] <ljharb>
+we could require they have some kind of bounding characters or something.
+
+[14:28:22.181] <ljharb>
+regexes are very important to have.
+
+[14:28:28.214] <rbuckton>
+Everything starting with `/` is suspect
+
+[14:29:08.320] <rbuckton>
+> <@ljharb:matrix.org> regexes are very important to have.
+
+I don't disagree, but they are at least achievable with extractors.
+
+[14:29:59.276] <ljharb>
+> <@rbuckton:matrix.org> Everything starting with `/` is suspect
+
+so let's find another character for it to start with. we could require wrapping parens, or something
+
+[14:30:06.775] <rbuckton>
+They could also be handled via some other syntax, like `when like "(?i:\w+)"`
+
+[14:30:50.813] <ljharb>
+sure. i don't think regexes are the primary issues we need to resolve rn
+
+[14:31:00.603] <rbuckton>
+> <@ljharb:matrix.org> so let's find another character for it to start with. we could require wrapping parens, or something
+
+Maybe, but I still don't consider them to be MVP as there are workarounds without them.
+
+[14:31:33.087] <ljharb>
+dminor's feedback seems opposite to yulia's feedback; and waldemar is pointing out that binary keyword operators may not be possible. these seem worth focusing on
+
+[14:32:01.889] <dminor>
+> <@ljharb:matrix.org> it's an argument for having `is` go first, and `match` as the follow-on
+
+Well, to me `match` is the core of pattern matching, not `is`, I'm not convinced we need anything more. I'm happy to be convinced otherwise, but I would like to see an argument made for why a `match` statement is not sufficiently powerful for JavaScript.
+
+[14:32:08.612] <rbuckton>
+> <@ljharb:matrix.org> sure. i don't think regexes are the primary issues we need to resolve rn
+
+After plenary I'm going to take a closer look at all of the cover grammars to ensure things like `is`, `void`, `using` and `await using` all play nice together. I think choosing something like `~=` would just be kicking the can down the road.
+
+[14:33:04.499] <ljharb>
+dminor: i like `is` on its own, but i definitely am happy with just having `match` - again, we created it in response to yulia's and the spidermonkey team's feedback.
+
+[14:33:41.709] <rbuckton>
+Though that may mean I have to drop `void` in _AssignmentPattern_, which may be for the best. The proposal _is_ called Discard _Bindings_...
+
+[14:33:43.350] <dminor>
+I realize Yulia and I are not in complete agreement about this, I'll chat with her about it.
+
+[14:33:58.063] <ljharb>
+so it'd be really helpful to have yulia in these discussions to ensure her viewpoint is addressed
+
+[14:36:29.288] <rbuckton>
+I would very much like to have `if(x is Some(let y)) { }` and `node is Binary(let left, "===", let right) && doSomethingWith(left, right)`
+
+[14:36:48.626] <dminor>
+Please take what I've said so far as my personal opinion, not the SpiderMonkey team's. We'll be meeting next week, I'm hoping we can come to an internal consensus about pattern matching then.
+
+[14:38:10.441] <rbuckton>
+I think it would also help if we can pare down the pattern syntax to an MVP and pursue extending the syntax further in follow-ons, much like Iterator helpers has done.
+
+[14:39:02.181] <yulia>
+Re: my thoughts on the epic. we don't have to have `is` -- that wasn't my intention. `is` was meant to be illustrative of what a smaller proposal might enable. The same re the discussion on `let`/`const`
+
+[14:40:08.916] <yulia>
+i would be very happy if we first went with extractors and landed the custom matcher there. And then moved forward with match, and then the pattern matching DSL
+
+[14:40:30.197] <yulia>
+This is the main thing i was communicating with the epic: this proposal is too large and we need to think about it in smaller chunks
+
+[14:40:37.421] <yulia>
+That is consistent with what Dan is saying
+
+[14:40:41.387] <rbuckton>
+I think I'm fine with `is` being a follow on, but the semantics of `is` have implications on the design of this proposal that we must keep in mind.
+
+[14:41:35.569] <ljharb>
+> <@yulia:mozilla.org> This is the main thing i was communicating with the epic: this proposal is too large and we need to think about it in smaller chunks
+
+tbh tho this feels like if someone suggested Temporal ship one type at a time
+
+[14:41:48.299] <yulia>
+One question I would ask is, are those semantics what we want to preserve, or is there an underlying concept that we can iterate on. I know waldemar had concerns with infix keywords, and i think we should come to a general understanding of what would be preferrable
+
+[14:41:51.999] <ljharb>
+"large" isn't inherently a problem on its own; some things are just large
+
+[14:41:59.152] <yulia>
+rather than designing around a preconception
+
+[14:42:08.380] <yulia>
+temporal should have been split up as well
+
+[14:42:28.278] <yulia>
+the situation with temporal being endlessly stuck hasn't been great
+
+[14:42:29.966] <ljharb>
+i agree it's incredibly large, but i don't see how it could have been viable split up.
+
+[14:42:54.173] <rbuckton>
+There is a core set of pattern mechanics that is an absolute MVP, there are many mechanisms that _aren't_ MVP despite the importance various champions put on them. For example, I find relational patterns much more important than regex literal patterns, but neither are MVP.
+
+[14:43:55.258] <rbuckton>
+Postponing relational patterns would mean holes in the syntax for corner cases we find important, but they don't break the proposal by not having them immediately.
+
+[14:44:01.905] <yulia>
+i think you need to start with the ideal that it can be split up, because i think the reason we haven't developed an understanding of a smaller core with principles guiding future design is because we can't align on the principles
+
+[14:44:33.573] <rbuckton>
+That said, `is not in` and `is not instanceof` are valuable enough that they already have a competing proposal at stage 1
+
+[14:44:45.105] <yulia>
+that doesn't mean we can only do this by designing everything up front, we should get past the impass on principles. 
+
+[14:44:58.450] <ljharb>
+certainly there's a lot of differing opinions in committee about how a proposal should be designed and developed :-)
+
+[14:45:26.289] <yulia>
+im sorry i don't have more time for this, but i do trust dan's leadership on this proposal. he represents the current spidermonkey consensus
+
+[14:47:34.303] <yulia>
+regarding the epic and the stuff i suggested, they were really suggestions to try and illustrate / bring discussion. It wasn't meant as "you have to include this or we will block it". The block was on complexity. I was trying to help but i think my message was lost
+
+[14:48:24.640] <yulia>
+I've been struggling with this because every time i asked for the proposal to be considered in smaller parts, i was told it is impossible, so i tried to demonstrate it but that backfired with the proposal becoming more complex and incorporating things I had meant as examples
+
+[14:51:49.738] <rbuckton>
+I would propose we consider the following as the MVP:
+
+- exhaustive `match (value)`
+- literal constant patterns
+- prefix numeric unary patterns
+- member reference patterns
+- extractors
+- object patterns (`{}`) w/ property patterns (`a: b`/`[x]: b`) and rest (`...`)
+- exhaustive array patterns (`[]`) w/ elision and rest (`...`)
+- `and`/`or`/`not` patterns
+- grouping patterns
+- variable patterns
+- discards (via either `void` or `let _`)
+- `if` patterns
+
+I think that's the minimal set of pattern matching that is necessary for it to be usable. Maybe we also add `in` relational patterns to cover `is not in`. Anything else is follow on.
+
+[14:51:56.226] <Jack Works>
+> <@yulia:mozilla.org> that doesn't mean we can only do this by designing everything up front, we should get past the impass on principles.
+
+after this redesign, most of the content can be dropped, but they're included in the big picture so I can make sure they're work well together (if we have to ship them in multiple batches).
+
+[14:52:54.520] <Jack Works>
+there are a lot of notes explaining this
+
+[14:53:12.645] <ljharb>
+what does this suggestion drop? (regexes, obv, but im hoping for a list)
+
+[14:54:54.166] <rbuckton>
+`is`, regexp literal patterns, `<`, `<=`, `>`, `>=`, `==`, `!=`, `===`, `!==`, `instanceof`, `has`, `hasOwn`, `{ a?: b }`, any kind of potential shorthand `{ a }` pattern (can't recall if that's in there)
+
+[14:55:25.281] <ljharb>
+it is
+
+[14:55:49.856] <ljharb>
+`hasOwn`, as much as i want it, isn't its own ergonomic check in the language, so i can accept that one being a follow-in
+
+[14:56:27.551] <ljharb>
+`in` and `instanceof` seem like good follow-ons because the semantics are 100% fixed; that's also why it seems like an obvious initial inclusion tho
+
+[14:56:31.553] <rbuckton>
+I think there were some other optional things as well, plus some reserved things like `` `${let a}` `` (we should still reserve it, but don't need examples of potential uses in the spec text)
+
+[14:56:53.821] <rbuckton>
+`instanceof` is less motivated since `x is C` and `x is not C` are mostly sufficient.
+
+[14:56:57.207] <ljharb>
+relational patterns i agree can be added later, altho the equality comparisons maybe should be kept
+
+[14:57:09.993] <rbuckton>
+`in` is very well motivated, IMO.
+
+[14:57:16.445] <ljharb>
+why drop `{ a }`?
+
+[14:57:35.790] <rbuckton>
+I'd rather punt on equality. It handles a narrow corner case.
+
+[14:58:24.816] <rbuckton>
+what are the semantics of `{ a }` in a pattern? My expectation would be "check if subject has a property `a` whose value must equal the value of the identifier reference `a`". 
+
+[14:59:00.370] <rbuckton>
+Others might interpret `{a}` as being like `{a: let a }`, which it's not. Instead, they can use `{ a: a }` or `{ a: let a }`.
+
+[14:59:07.644] <ljharb>
+yes
+
+[14:59:17.721] <ljharb>
+invoking the matcher protocol as relevant
+
+[14:59:32.335] <rbuckton>
+> <@ljharb:matrix.org> invoking the matcher protocol as relevant
+
+That doesn't seem practically useful.
+
+[14:59:35.457] <ljharb>
+and `{ let a }` would be the with-binding shorthand form
+
+[14:59:52.973] <rbuckton>
+I also think that, despite its convenience, we might want to postpone `{ let a }` and just have `{ a: let a }`.
+
+[15:00:27.257] <rbuckton>
+It's definitely more convenient, so hopefully it would have quick turnaround as a follow-on proposal.
+
+[15:00:47.607] <rbuckton>
+But it allows us to further pare down the proposal to the absolute MVP.
+
+[15:01:03.808] <ljharb>
+and with this simpler featureset, would the grammar concerns and complexity concerns that have been voiced be resolved? (in theory, obv, until the folks that voiced them can confirm)
+
+[15:02:19.721] <Jack Works>
+and we have 20 follow-ons
+
+[15:02:22.492] <rbuckton>
+I think it addresses the grammar concerns because we're not including the things with ambiguous parse. `is` and regexp literals were behind waldemar's concerns.
+
+[15:02:40.276] <rbuckton>
+> <@jackworks:matrix.org> and we have 20 follow-ons
+
+Sure, so has iterator helpers, and it's been fairly successful at getting them adopted.
+
+[15:03:44.543] <rbuckton>
+If we shoot for the moon now, we won't get there. Start with the bare bones version of the proposal, get that to Stage 4, and then propose enhancements and features. Some may be individual, some may be grouped together.
+
+[15:04:23.625] <rbuckton>
+Once the base syntax and semantics are in the language, its far easier to argue for QOL improvements.
+
+[15:04:30.555] <ljharb>
+given the many inadequacies of the max/min approach with `class`, i'd find it sad to go in that direction, but you might be right.
+
+[15:05:44.164] <rbuckton>
+I do to, but pattern matching *is* a major syntax change. As it stands its far too intimidating.
+
+[15:09:26.130] <rbuckton>
+Extractors and `if` patterns let us work around missing functionality, at least. It's easier to argue for `> 1` as a QOL improvement over `let a and if(a > 1)` than it is to propose both at the outset.
+
+[15:09:37.193] <Jack Works>
+> <@ljharb:matrix.org> given the many inadequacies of the max/min approach with `class`, i'd find it sad to go in that direction, but you might be right.
+
+max/min class is a disaster and I don't want repeat it on pattern matching. the way to solve this, is to design all possible follow-ons we can think of and make sure they work good together or not together, then we can cherry pick some. I think we're currently doing this
+
+
+2024-04-29
+[14:51:42.607] <TabAtkins>
+Are we meeting today? I still haven't had time to read over all the discussion that happened at/around plenary 
+
+[14:52:57.723] <rbuckton>
+I think the big thing to discuss is whether/how to pair down the proposal to an MVP and a series of follow-on proposals to make it more palatable to the committee.
+
+[14:55:40.288] <TabAtkins>
+Ok, I could definitely use an update on the details if what pushback we received
+
+[14:57:26.968] <rbuckton>
+IIRC, we didn't present last plenary, so most of the feedback came from comments in this channel following the extractors proposal.
+
+[14:57:57.938] <TabAtkins>
+Yeah, which I missed and don't want to scroll back to if I don't have to 😃
+
+[14:58:15.518] <TabAtkins>
+I had some high stress spec work going on for a week or so
+
+[15:01:05.536] <rbuckton>
+I've joined the call if you want to discuss. The comments aren't too far back in the history
+
+[15:01:32.481] <TabAtkins>
+Yup joining now, had to negotiate who was doing what in the home office
+
+[15:02:08.252] <TabAtkins>
+Omfg I hate zoom so much
+
+[15:03:58.504] <ljharb>
+I’m running a bit late but will be there within the next 10
+
+[15:16:00.149] <rbuckton>
+https://matrix.to/#/!XyZDxqjPFLRXDgUzhD:matrix.org/$jm0vstZtVQGMLjuluEMkTY0d_6HwfPXnyX5AyKA3nEs?via=matrix.org&via=mozilla.org&via=igalia.com
+
+[15:16:20.474] <rbuckton>
+^^^ mvp ideas
+

@@ -1,0 +1,2067 @@
+2023-09-01
+[03:16:01.795] <Jack Works>
+> <@rbuckton:matrix.org> How does that break that expectation?
+
+tenary does not have a "block" to be scoped
+
+[03:24:23.006] <rbuckton>
+The block would be the block containing the ExpressionStatement, not the expression itself. 
+
+[03:26:35.392] <rbuckton>
+Block scopes are always at the statement level, though `match`/`when` may end up being the lone exception
+
+[12:23:16.539] <Jack Works>
+> <@rbuckton:matrix.org> The block would be the block containing the ExpressionStatement, not the expression itself. 
+
+I think that's even worse
+
+[14:25:36.700] <rbuckton>
+That's the behavior that C# has, so there is precedent
+
+[14:26:22.297] <rbuckton>
+And it's consistent with normal `let`/`const`
+
+[18:41:47.062] <TabAtkins>
+Yeah, I'm not sure I see the confusion, the scopes are exactly the same as normal. The fact that the binding is established in an expression rather than a statement doesn't change anything, in my mind.
+
+[19:05:01.161] <rbuckton>
+We just need to clarify corner cases like parenthesized statement heads in `if`, `switch`, `with`, and `while`. And maybe the expression in `for..of` and `for..in`.
+
+[19:45:03.991] <TabAtkins>
+Yeah, statement heads are the corner case - they're halfway between the outer scope and their inner block scope. But they're already complex in various ways, so that's nothing new.
+
+[22:23:14.357] <ljharb>
+i think statement heads making bindings make sense intuitively. i do not think expressions making bindings make sense.
+
+
+2023-09-02
+[01:03:42.221] <rbuckton>
+> <@ljharb:matrix.org> i think statement heads making bindings make sense intuitively. i do not think expressions making bindings make sense.
+
+I don't think expression-local block scoping makes sense, but I disagree with respect to bindings. Expressions introducing bindings is quite common in many languages, so I don't think it would be difficult to adopt or learn. 
+
+[01:30:15.128] <ljharb>
+other languages aren’t the rubric; either now or eventually, most JS devs have or will have never used another language
+
+[01:49:48.034] <rbuckton>
+I don't find that argument compelling. It assumes JS devs cannot adapt and the language itself cannot evolve. Besides, even JS can introduce bindings in expressions and has been able to do so since it was created. It's just that most often it was unintentional. 
+
+[01:53:57.630] <rbuckton>
+And I'm not arguing that "because X has it, we should have it". I'm arguing that it's a compelling feature with reasonable semantics in many languages that JS also shares other syntax with. It's not a huge leap to adopt the capability, and not difficult to learn or understand. I'm also arguing that it's a feature I've seen requested from several sources, one of which is a noted language designer. It's also a feature that is regularly present in FP style languages and has a long history, and a large part of the JS community uses it for functional programming.
+
+
+2023-09-03
+[04:10:04.372] <ljharb>
+i'm not saying that "other languages do it" is an anti-argument. i'm saying it's a very very weak argument.
+
+[04:10:41.110] <ljharb>
+and yes, i do feel that an expression producing a binding would be a wildly surprising, brand new capability in the language, and i can't conceive of what would convince me that that capability is anything short of catastrophic
+
+[04:11:18.789] <ljharb>
+if you're going to say "noted language designer" i'm going to ask what, besides TS, applies - because TS as a language has so many flaws that i don't think that's the "pro" you think it is.
+
+[04:12:14.757] <ljharb>
+eg, does pascal have the ability to produce bindings in expressions? what else does?
+
+
+2023-09-04
+[08:27:24.336] <mpcsh>
+hey y'all, as of this coming week I have reached the end of my hiatus; I'm offline tomorrow (today) for labor day / family visiting, but expect me to be back going forward!
+
+[15:07:35.573] <ljharb>
+thinking about it more, i think we still need the `if` clause in a match expression
+
+
+2023-09-05
+[11:39:17.965] <Jack Works>
+I started to edit spec and found there is something we need to figure out before we continue
+
+[11:40:06.621] <Jack Works>
+the current spec create a new DeclarativeEnvironment for each binding (https://tc39.es/proposal-pattern-matching/#sec-add-match-binding)
+
+[11:41:19.914] <Jack Works>
+to support `for` head, https://tc39.es/ecma262/#sec-createperiterationenvironment, we need to pre-determinate what binding it contains
+
+[11:42:33.805] <Jack Works>
+this brings the question: how is the `let` `const` binding work inside a pattern.
+
+[11:43:37.502] <Jack Works>
+for example, is `[1, let a] or [2, let a]` valid? or is it an early error?
+
+[11:49:03.500] <Jack Works>
+is every level of MatchPattern creates a DeclarationEnvironment?
+
+```
+{ // level 1 DeclEnv
+    let x,
+    y: [ // level 2 DeclEnv
+        let x, x
+    ]
+} // matches { x: 1, y: [2, 3] } and creates binding of x that is value ...?
+```
+
+[11:50:51.644] <Jack Works>
+or only the top level MatchPattern creates a DeclarationEnvironment (in this case the previous example gives an early error)?
+
+[11:53:17.404] <Jack Works>
+what's the syntax when it is used in `for...of`?
+
+`for (const x is pattern of expr)`? `for (match pattern of expr)`?
+
+[14:01:07.907] <rbuckton>
+> <@ljharb:matrix.org> eg, does pascal have the ability to produce bindings in expressions? what else does?
+
+Pascal does not, to my knowledge, but there are many languages that support bindings in expressions: C#, F#, LCF, Haskell (LCF derivative), Scheme (LCF derivative), ML (LCF derivative), Python, Clojure, Racket (Scheme derivative), OCaml (ML derivative), Perl, Raku (Perl derivative) PHP, M (aka PowerQuery), and that is not an exhaustive list.
+
+[14:01:59.089] <rbuckton>
+> <@ljharb:matrix.org> and yes, i do feel that an expression producing a binding would be a wildly surprising, brand new capability in the language, and i can't conceive of what would convince me that that capability is anything short of catastrophic
+
+I have a very difficult time believing that something like this would be catastrophic. 
+
+[14:06:22.659] <rbuckton>
+> <@jackworks:matrix.org> for example, is `[1, let a] or [2, let a]` valid? or is it an early error?
+
+In earlier discussions, a pattern could allow multiple declarations of the same binding, such as in different branches of a disjunction. Variables that are not initialized would remain in TDZ. We did not fully describe what would happen in the case where the same declaration was initialized twice. For `let` we could either error or possibly just reassign. For `const` we would probably error (unless maybe we tried to initialize it to the same value).
+
+[14:09:27.359] <rbuckton>
+> <@jackworks:matrix.org> for example, is `[1, let a] or [2, let a]` valid? or is it an early error?
+
+Personally, I would like this to not be an error for the sake of developer convenience, but could see an argument for it not being so. Simple disjunctions like this could be rewritten to `[1 or 2, let a]`, but more complex disjunctions that don't share much of the same shape couldn't be simplified.
+
+[14:12:46.864] <rbuckton>
+> <@jackworks:matrix.org> is every level of MatchPattern creates a DeclarationEnvironment?
+> 
+> ```
+> { // level 1 DeclEnv
+>     let x,
+>     y: [ // level 2 DeclEnv
+>         let x, x
+>     ]
+> } // matches { x: 1, y: [2, 3] } and creates binding of x that is value ...?
+> ```
+
+Why would you create new declarative environments? My assumption was that you would descend into expressions and patterns to look for `let` and `const` bindings in `BoundNames`, and only need to create a single declarative environment for each `when` clause of `match`, or use the current declarative environment for `is`.
+
+[15:01:27.941] <ljharb>
+> <@rbuckton:matrix.org> I have a very difficult time believing that something like this would be catastrophic. 
+
+we can certainly see what the committee thinks, but i’m surprised that you have such different expectations tbh
+
+[15:04:42.951] <Jack Works>
+> <@rbuckton:matrix.org> Why would you create new declarative environments? My assumption was that you would descend into expressions and patterns to look for `let` and `const` bindings in `BoundNames`, and only need to create a single declarative environment for each `when` clause of `match`, or use the current declarative environment for `is`.
+
+we need to decide if `is` can leak variable bindings. it will be a breaking change adding it in the future 
+
+[15:41:56.115] <rbuckton>
+> <@jackworks:matrix.org> we need to decide if `is` can leak variable bindings. it will be a breaking change adding it in the future
+
+My intent with `is` is that the bindings are declared in the nearest block scope, otherwise we would not be able to emulate `if let`/`while let` with `is`, which is one of the key capabilities:
+
+```
+if (x is Option.Some(let value)) {
+  value;
+}
+
+const y = x is Option.Some(let value) ? value + 1 : 0;
+```
+If the `let` is only visible within the pattern itself, it makes it useless as a destructuring mechanism.
+
+[16:40:33.205] <ljharb>
+i think there's specific places it makes sense. an if conditional making bindings available in the block is good. a ternary conditional making bindings available in the positive branch is good too
+
+[16:40:58.143] <ljharb>
+but `;x is Option.some(let value);` making bindings available outside the pattern seems very very bad to me.
+
+[16:41:06.593] <rbuckton>
+You can't have one without the other without introducing some new even more complex binding mechanism.
+
+[16:41:14.208] <ljharb>
+i don't think that's true
+
+[16:41:31.362] <ljharb>
+certainly it will make the spec trickier to write, but that's not important (in terms of priority of constituencies)
+
+[16:41:59.714] <rbuckton>
+Bad maybe, but it will rarely be used in that way as its not the most convenient mechanism.
+
+[16:42:28.854] <ljharb>
+i think it would also be bad if the ternary made the bindings available in the negative branch, to be clear
+
+[16:42:37.592] <rbuckton>
+I'd very much like to be able to have this capability.
+
+[16:42:44.548] <ljharb>
+i'd prefer bindings never be visible outside the pattern, over leaking bindings willy nilly
+
+[16:42:56.925] <rbuckton>
+The bindings in the negative branch would be uninitialized and thus in TDZ
+
+[16:43:12.899] <ljharb>
+not if they use `var`
+
+[16:43:42.892] <rbuckton>
+Then don't support `var` for this feature. I think that's far more reasonable.
+
+[16:47:55.337] <rbuckton>
+And restricting this to only the true branch would break negation for cases like early exit:
+
+```
+if (!(x is Option.some(let value)) {
+  return; // nothing to do, exit early
+}
+value; // use 'value'
+```
+
+[16:48:34.882] <rbuckton>
+(or possibly even `if (x is not Option.some(let value)) { ... }` should we decide to make that work as well)
+
+[16:55:33.436] <ljharb>
+that only affects ternaries, not if's
+
+[16:55:38.761] <ljharb>
+oh
+
+[16:55:42.727] <ljharb>
+well yeah, don't do that
+
+[16:56:00.491] <ljharb>
+you'd do `if (x not is Option.Some(let value)) { }`
+
+[16:56:31.046] <rbuckton>
+What is `not is`? That's not proposed and doesn't read well, IMO.
+
+[16:56:47.975] <ljharb>
+it's definitely supposed to be in the PR
+
+[16:56:53.467] <rbuckton>
+Ternary and `if` shouldn't be treated differently.
+
+[16:57:03.280] <ljharb>
+in this case they're the same.
+
+[16:57:14.471] <rbuckton>
+`is not` I would expect, since `not` is part of the pattern grammar. `not is` is not a part of the proposal, IIRC.
+
+[16:57:20.992] <ljharb>
+oh ok, fair
+
+[16:57:23.399] <ljharb>
+`is not`, sure
+
+[16:57:32.117] <ljharb>
+either way you'd still only get the bindings in the positive branch
+
+[16:57:50.603] <rbuckton>
+I think that's far too confusing.
+
+[16:58:10.223] <ljharb>
+i think anything else would be confusing.
+
+[16:59:02.512] <ljharb>
+fwiw the committee already discussed this with https://github.com/tc39/proposal-Declarations-in-Conditionals and i recall the majority thinking that it should only be visible in the `if`, but i might be remembering wrong
+
+[17:01:20.418] <rbuckton>
+Short-circuiting to avoid complex middle branches is a common practice, and you're proposing a mechanism that would force a specific style of coding. I'd like to be able to do this:
+
+```
+return x is not Option.Some(let value) ? "no-value" :
+  value === 1 ? "single-value" :
+  "multiple-values";
+```
+
+vs this:
+
+```
+return x is Option.Some(let value) ? 
+    value === 1 ? "single-value" :
+    "multiple-values" :
+  "no-value";
+```
+
+As the latter requires additional nesting that hampers readability, especially in more complex cases than is shown. Yes, `match` is an option, but this could be existing code that you're refactoring to use patterns.
+
+[17:01:55.497] <ljharb>
+we often have mechanisms that somewhat force specific styles of coding.
+
+[17:02:09.161] <ljharb>
+and nested ternaries are pretty widely considered horrifically unreadable.
+
+[17:02:12.982] <rbuckton>
+I would very much like for this not to be one of them.
+
+[17:02:30.084] <ljharb>
+do you have any compelling examples that don't use the comma operator or nested ternaries?
+
+[17:02:34.275] <rbuckton>
+Ternaries nested in the second example, yes. ternaries in the first example are far more readable.
+
+[17:02:45.849] <ljharb>
+that's subjective, i don't find either of those readable.
+
+[17:02:53.922] <ljharb>
+not everything needs to be, or should be, a single expression/line
+
+[17:03:49.316] <rbuckton>
+Given that it is subjective, mandating a coding style that fits a single perspective essentially invalidates everyone else's style. That's what linters are for.
+
+[17:05:20.179] <ljharb>
+it's not to mandate a coding style
+
+[17:05:27.876] <ljharb>
+it's to ensure explicit and clear variable scopes
+
+[17:05:40.093] <ljharb>
+if some coding styles don't work with that, that's fine, they just don't work with that
+
+[17:05:47.335] <rbuckton>
+There are plenty of examples that wouldn't use ternaries. I showed one earlier:
+
+```
+function getTypeOfPropertyOrIndexSignatureOfType(type: Type, name: __String): Type | undefined {
+    return getTypeOfPropertyOfType(type, name) ||
+        (getApplicableIndexInfoForName(type, name) is { type: const propType } &&
+            addOptionality(propType, /*isProperty*/ true, /*isOptional*/ true));
+}
+```
+
+
+
+
+[17:06:06.632] <ljharb>
+and personally i find that very unreadable and would not try to do that in a single return statement
+
+[17:06:33.165] <rbuckton>
+This proposal still maintains explicit variable scopes, and it is the same scoping mechanism we already have: block scoping. Introducing a _new_ scoping mechanism would be confusing.
+
+[17:06:36.977] <ljharb>
+but please remember that both the vscode and typescript codebases are not in any way common or idiomatic for the JS ecosystem, so style arguments coming from them aren't very compelling to me.
+
+[17:07:13.621] <rbuckton>
+This is a style preference that many projects have made, especially FP-style projects.
+
+[17:07:19.087] <ljharb>
+an expression can't produce bindings, and adding that capability is something that would need to be its own proposal. trying to do that here would tank both efforts.
+
+[17:07:52.615] <ljharb>
+i realize that we wouldn't necessarily be able to add it later to `is`, which makes it tricky, but that doesn't mean we can add it now either
+
+[17:08:31.430] <rbuckton>
+I don't believe that it would, and I think this is the correct proposal to discuss this.
+
+[17:09:23.158] <ljharb>
+i think you are severely underestimating the reaction to this aspect of the proposal.
+
+[17:09:44.181] <rbuckton>
+I'd be happier if we _also_ had a specific expression form similar to `let..in`, which is more explicitly tailored to that case, but that wouldn't mean that `let` patterns in `is` aren't valid.
+
+[17:09:49.189] <ljharb>
+i can tell you if i weren't a champion of pattern matching i'd die on the hill of not allowing it. as it is, i won't block on that but i would bet money others will.
+
+[17:10:20.304] <ljharb>
+it's fine for declaration patterns to work in `is`, so they can be used later in the pattern. the question here is how much _beyond_ the pattern should they be usable (for when clauses, it's available in the RHS)
+
+[17:10:47.224] <rbuckton>
+Having been down the road of the "what other statements could be made into expressions" discussion back when I first proposed `throw` expressions, I'm not sure the sentiment is that much against it.
+
+[17:11:12.333] <ljharb>
+you have a very different takeaway than i do from that discussion
+
+[17:11:28.229] <ljharb>
+my takeaway was that throw expressions were basically the only statement-as-expression that consensus would even come close to tolerating
+
+[17:12:25.650] <rbuckton>
+I pushed back against most statements-as-expressions at the time. The only ones I thought that were possibly worth pursuing aside from `throw` were `debugger` and `let`/`const`.
+
+[17:15:31.170] <ljharb>
+debugger seems doable, but i'm convinced let/const isn't for the same reasons as here
+
+[17:20:25.419] <rbuckton>
+I'm not necessarily opposed to restricting the scope of `let` patterns, I just find that there are too many basic cases that will not work or be confusing if we enforce a specific scope. Negation/short-circuiting/early return are the most obvious examples. Introducing a `let` whose scope isn't block-scoped is another. However, I find `let` patterns to be the _best_ way out of the "what is a reference vs. what is a binding" problem from the original proposal, and that Rust also has.
+
+[17:35:40.247] <ljharb>
+i agree with that part
+
+[17:36:12.375] <ljharb>
+but we can satisfy that by just always restricting bindings to the pattern, or to the RHS of the containing when clause.
+
+but, i think we can do better than that - as long as we don't open the floodgates by just naively expanding it to the containing block
+
+[17:37:55.486] <Jack Works>
+> <@rbuckton:matrix.org> And restricting this to only the true branch would break negation for cases like early exit:
+> 
+> ```
+> if (!(x is Option.some(let value)) {
+>   return; // nothing to do, exit early
+> }
+> value; // use 'value'
+> ```
+
+looks like we have very different mental modal on this. I won't expect any binding created in the if header is available outside of the if statement
+
+
+[17:42:36.753] <rbuckton>
+How would you propose such code be written then?
+
+[17:51:59.531] <rbuckton>
+If anything, that convinces me that we *shouldn't* introduce a new block scope in an `if` head.
+
+[18:14:18.888] <ljharb>
+which examples do you want me to alter?
+
+[18:14:29.575] <rbuckton>
+The kind of complexity you are signing up for to make `let` patterns usable in such a narrow way is full-on control flow analysis. If they are just declared in the outer block scope, TDZ does all of that work for you. 
+
+[18:14:41.627] <ljharb>
+eg
+
+```
+function getTypeOfPropertyOrIndexSignatureOfType(type: Type, name: __String): Type | undefined {
+    const topot = getTypeOfPropertyOfType(type, name);
+    if (topot) { return topot; }
+
+    if (getApplicableIndexInfoForName(type, name) is { type: const propType }) {
+            return addOptionality(propType, /*isProperty*/ true, /*isOptional*/ true));
+    }
+
+    return false;
+}
+```
+
+[18:14:44.843] <rbuckton>
+The early return example. 
+
+[18:15:14.261] <rbuckton>
+That isn't an applicable refactoring, that is a complete change to code style. 
+
+[18:15:34.587] <ljharb>
+i dunno, something like that (sorry for the edits)
+
+[18:15:37.367] <rbuckton>
+I'd argue we'd keep it as is rather than use pattern matching in that case
+
+[18:15:42.285] <ljharb>
+"change to code style" is what refactoring *is*
+
+[18:16:13.817] <ljharb>
+early returns tend to make code more readable; i (and most of the js ecosystem) used to force everything to have one return at the bottom, per jslint, but everyone's largely shifted away from that since the late 2000's.
+
+[18:17:16.803] <ljharb>
+but yeah "don't use pattern matching" is obv a fine choice there if it doesn't mesh well with the style you prefer
+
+[18:17:17.389] <rbuckton>
+Yes. I would like to be able to use early return in my last example, but can't if the condition including the pattern is the negative case. 
+
+[18:17:46.790] <ljharb>
+i'm pretty sure that example works; is there something i missed, or another one with the negative case?
+
+[18:18:48.605] <rbuckton>
+Sorry, I was away from my PC and on my phone. I meant this example:
+
+```
+if (!(x is Option.some(let value)) {
+  return; // nothing to do, exit early
+}
+value; // use 'value'
+```
+
+[18:20:02.650] <rbuckton>
+Specifically, the negative case in the `if`. This is an example of something I've seen in C#, which has the same "declaration pattern" concept that I'm proposing with `let` patterns.
+
+[18:22:15.113] <ljharb>
+```
+if (x is not Option.Some(let value)) {
+   // use `value`
+}
+return;
+```
+is fine imo
+
+[18:22:39.100] <rbuckton>
+That isn't an early return though.
+
+[18:22:46.092] <ljharb>
+true. but not everything has to be
+
+[18:23:02.512] <rbuckton>
+You also are incorrect in the use of `not`.
+
+[18:23:07.831] <ljharb>
+how so?
+
+[18:23:25.361] <rbuckton>
+The early return is if its not a match. You swapped the branches but not the condition.
+
+[18:23:34.091] <ljharb>
+or this:
+```
+if (x is Option.Some(value)) {
+  return;
+}
+const Option.Some(value) = x;
+```
+using extractors
+
+[18:24:00.653] <ljharb>
+ok so yes, i see what you mean
+
+[18:24:05.073] <rbuckton>
+I'm saying that we *could* have this work in a way that is intuitive, but these restrictions make it hard to reason over.
+
+[18:24:22.722] <rbuckton>
+Also, you're re-evaluating the match now which is completely inefficient.
+
+[18:24:41.357] <ljharb>
+true. i don't think this kind of situation is common enough or important enough tho to warrant shredding the mental model of what can produce bindings in a block.
+
+[18:25:00.923] <ljharb>
+what happens if you do `const Option.Some(value) = x` when it doesn't match, btw?
+
+[18:26:15.661] <rbuckton>
+It doesn't need to be that complex. `if` doesn't make its own block, so the bindings are declared in the containing scope. TDZ handles cases where conditions failed to match or bindings weren't initialized. Scoping works as you'd expect and existing code can be refactored to patterns without completely rewriting the entire function.
+
+[18:27:44.661] <ljharb>
+the if parens are attached to the block
+
+[18:27:52.281] <ljharb>
+just like `for (let x of y) {}` is - so there's already precedent for that mental model.
+
+[18:27:54.510] <rbuckton>
+By narrowing the scoping to inside of the `if`, or to only `true` branches in ternaries/short-circuiting, you're making things far more complicated and harder to reason over and use.
+
+[18:28:16.754] <rbuckton>
+That doesn't need to be the case, since `if` isn't `for`.
+
+[18:28:24.533] <ljharb>
+yes but that's what users already expect
+
+[18:28:28.139] <ljharb>
+that's what will be easy to reason about
+
+[18:28:36.372] <ljharb>
+doing anything *different* is what will be complicated and confusing
+
+[18:29:00.059] <rbuckton>
+Users expect `for` declarations to be scoped, but that doesn't apply to _Expression_.
+
+[18:29:14.256] <ljharb>
+users don't think about grammar at all
+
+[18:29:25.192] <rbuckton>
+for example, there's no reason that a `let` pattern in the Expression of a `for` statement head should be scoped to the `for`.
+
+[18:30:01.502] <ljharb>
+`for (let i = 0; i < 3; ++i) { } i;` will error because i is not defined
+
+[18:30:09.764] <ljharb>
+so there is a reason, because *that's already how it works* since 2015
+
+[18:30:13.621] <ljharb>
+we can't change that, period
+
+[18:30:17.947] <rbuckton>
+```
+for (let x of y is Option.some(let value) ? value : []) {
+}
+value; // could be legal here
+```
+
+[18:30:29.100] <ljharb>
+could be. but that would be different and surprising.
+
+[18:30:31.530] <ljharb>
+and thus, shouldn't be, even if some people would find it useful.
+
+[18:30:36.791] <rbuckton>
+Yes, that's the `for` declaration. That's separate from the `expression` part.
+
+[18:30:48.861] <ljharb>
+users don't think about it that way
+
+[18:31:04.036] <ljharb>
+it's "things bound inside the for (…) are only in scope in the `{ … }`"
+
+[18:31:12.475] <ljharb>
+obviously we *could* do it. but nobody will expect that.
+
+[18:31:27.527] <rbuckton>
+And maybe it makes sense to have `for` and `while` scope their expressions to the per-iteration block, but `if` is not per-iteration, so it doesn't need to obey those rules.
+
+[18:31:41.561] <ljharb>
+arguably if is an iteration of one :-p but sure
+
+[18:31:53.855] <ljharb>
+it doesn't *need* to. but it *should* because that's what users will expect. and that always trumps "what we could get away with"
+
+[18:32:11.830] <rbuckton>
+But I could definitely see this being useful:
+
+```
+while (x is not Option.Some(let value)) {
+  x = nextX();
+}
+value;
+```
+
+[18:32:31.327] <ljharb>
+"it could be useful" is never sufficient to override "it will probably be surprising"
+
+[18:32:55.789] <rbuckton>
+I don't find it surprising, and I'm not convinced the general developer population would either.
+
+[18:34:13.141] <rbuckton>
+What I would find surprising is if this:
+
+```
+if (x is Option.Some(let value)) {
+  value;
+}
+return;
+```
+
+can't be refactored to the negative case like it can for every other expression:
+
+```
+if (!(x is Option.Some(let value))) {
+  return;
+}
+value;
+```
+
+
+[18:34:35.972] <ljharb>
+then the solution to that surprise is no bindings at all, really.
+
+[18:34:45.548] <ljharb>
+which i don't think any of us want
+
+[18:35:13.916] <ljharb>
+because no expression can create bindings yet, so that would be a much larger surprise.
+
+[18:35:21.026] <rbuckton>
+If we can't introduce bindings in patterns to capture matched values, pattern matching has almost no value.
+
+[18:35:39.746] <ljharb>
+to use your "but this is different so its ok" argument, then "an expression with let/const/var inside" is different, and it's fine if it follows different rules, including that you can't naively refactor it like you can normal expressions.
+
+[18:36:06.604] <rbuckton>
+Pattern matching itself is a very complex feature. You're not going to get away with just assuming how things work without reading some kind of documentation, so I'm not sure its going to be that surprising.
+
+[18:36:51.179] <ljharb>
+sure. but that argument works for all of our positions in varying degrees.
+
+[18:36:58.774] <ljharb>
+including refactorability
+
+[18:37:59.257] <rbuckton>
+Principle of least surprise. Which is more surprising?
+1. A `let` pattern introduces a binding that is scoped to the nearest outer block.
+2. I can't swap an `if` condition to its inverse without a complete rewrite of the surrounding code.
+
+[18:38:19.869] <ljharb>
+personally, the former.
+
+[18:38:29.786] <rbuckton>
+All `let` declarations are currently scoped to the nearest outer block.
+
+[18:38:31.308] <ljharb>
+because i just don't hold that second assumption at all
+
+[18:38:47.470] <ljharb>
+for example, if you return inside the block, or throw, or do something async, etc, you can't swap it without larger rewrites
+
+[18:39:08.749] <ljharb>
+> <@rbuckton:matrix.org> All `let` declarations are currently scoped to the nearest outer block.
+
+sure, and no expressions can create bindings. both current scenarios aren't super relevant here?
+
+[18:39:30.063] <rbuckton>
+I've already imagined a number of cases for (2) in multiple codebases where I wouldn't be able to employ pattern matching in cases where it would be extremely useful, without having to even further complicate my code.
+
+[18:40:14.267] <rbuckton>
+Both (1) and (2) are assuming expressions can create bindings, they're just talking about scoping. We've already spent the cost of that surprise for these cases.
+
+[18:40:41.618] <ljharb>
+ok, but as i said, 2 is just not a valid assumption without a bunch of caveats
+
+[18:41:00.371] <ljharb>
+and pattern matching doesn't have to be useful everywhere. there's still a vast number of places it will be useful.
+
+[18:41:07.333] <rbuckton>
+If it helps, I can reach out to Anders and the C# team to get additional context as to why they chose the variable scope they did for `is`.
+
+[18:41:30.820] <ljharb>
+it can't hurt, but i'm not sure it'll make much difference. JS isn't C#.
+
+[18:41:41.334] <rbuckton>
+What caveats? I showed a very basic case that shows the discrepancy already.
+
+[18:42:11.254] <ljharb>
+there exist less-basic cases where you can't just swap the condition without a larger code change.
+
+[18:42:15.110] <rbuckton>
+I find (1) the least surprising because it matches what `let` already does. It declares the variable in the containing block scope. 
+
+[18:42:39.424] <rbuckton>
+Yes, but those cases are going to be complicated regardless as to how pattern matching works.
+
+[18:42:54.239] <ljharb>
+right but it illustrates why it's an invalid assumption that you can just easily inverse an `if`
+
+[18:42:57.959] <rbuckton>
+Its not more or less complex with pattern matching.
+
+[18:43:02.839] <ljharb>
+that's not generally true, so it's false
+
+[18:43:13.218] <rbuckton>
+If you can't inverse an `if` in the simple case, the more complex cases aren't relevant.
+
+[18:43:42.692] <ljharb>
+i hear you that some very basic if's would be trivially inversable, and pattern matching with contained bindings would make that not the case
+
+[18:43:54.837] <ljharb>
+but to me that makes things _more_ consistent - that you can count on trivially inverting the if even _less_.
+
+[18:44:00.583] <ljharb>
+because that's just not something you should ever rely on.
+
+[18:46:48.909] <rbuckton>
+IMO, this gives pattern matching even more jagged edges that would make it harder to use. With my proposed scoping, things you might expect to work just work, rather than needing to consult documentation on why you can't do the thing that looks like it should work just fine.
+
+[18:47:20.778] <ljharb>
+a surprising binding will cause a lot more problems than a surprising error.
+
+[18:48:43.416] <rbuckton>
+I don't agree, especially when the error requires significantly more knowledge of the complexities of pattern matching, scopes and bindings. 
+
+[18:49:28.839] <rbuckton>
+Especially when we could have chosen the approach that lets me do the thing that seems like it should obviously work, and adds utility.
+
+[18:50:42.316] <ljharb>
+"obviously" is very subjective.
+
+[18:50:52.806] <rbuckton>
+What would you propose the scope of `value` be in this case:
+```
+const y = x is Option.Some(let value) ? value : 2;
+```
+Because if its just the expression, then I can't even work around the inversion of `if` by pulling the expression out.
+
+[18:52:02.449] <rbuckton>
+i.e., a potential refactor of the inverted `if` might be:
+```
+const tmp = x is Option.Some(let value);
+if (!tmp) {
+  return;
+}
+value;
+```
+
+But even that wouldn't work if we choose more complex, restrictive scoping.
+
+[18:56:09.736] <ljharb>
+i would assume the `value` is available in one of two scopes - either, only in the expression in the positive branch, or, only in the entire remainder of the ternary expression. but never outside of the ternary.
+
+[18:58:59.208] <rbuckton>
+There isn't a ternary in the 2nd example.
+
+[18:59:49.644] <rbuckton>
+both of those assumptions severely limit the utility of the feature. If that were the case, you wouldn't be able to use it in the true or false branch of `if`, or in `while`, which are two places that we *really* want this feature.
+
+[19:00:22.818] <rbuckton>
+If its "only in the true branch, except in `if` or `while` or `switch`", you're adding even more and more complexity.
+
+[19:01:10.026] <rbuckton>
+I think "`let` patterns are bound in the containing block scope" is simple and matches existing `let`/`const`. It requires none of this complexity or second guessing. 
+
+[19:01:52.240] <rbuckton>
+If you want it scoped to the expression itself, use `do` since it introduces a block scope into an expression.
+
+[19:03:35.902] <rbuckton>
+then you can have `const y = do { x is Option.Some(let value) ? value : 2 };` and keep it scoped to the expression if that's what you want.
+
+[19:05:30.042] <rbuckton>
+Then the block scope boundary remains the same as everywhere else in JS, the containing block scope. Don't have `if` declare a block scope on its own, since it doesn't currently. `while` might require a bit more discussion, but I'm also not certain it needs its own block scope either since not having one would be useful for checking for loop exit conditions with patterns.
+
+[19:31:33.371] <ljharb>
+oh sure, i don't think the 2nd example should work at all
+
+[19:31:40.201] <ljharb>
+testing and extracting are different operations.
+
+[21:28:08.105] <rbuckton>
+> <@ljharb:matrix.org> testing and extracting are different operations.
+
+That's somewhat antithetical to pattern matching. The point is that testing and extraction should be the same operation.
+
+[21:28:25.487] <ljharb>
+in `match` yes
+
+[21:28:29.736] <ljharb>
+but `is` isn't pattern matching, it's just testing (using pattern matching's patterns)
+
+[21:28:33.288] <rbuckton>
+That was the biggest problem with the `let when` proposal, IMO.
+
+[21:28:43.173] <rbuckton>
+`is` is pattern matching, that's why it exists.
+
+[21:28:58.989] <ljharb>
+it's not *matching* tho, it's testing
+
+[21:29:01.369] <ljharb>
+like regex match vs test
+
+[21:29:11.044] <ljharb>
+it's a boolean operation, like test. it doesn't produce matched stuff.
+
+[21:29:21.741] <rbuckton>
+No, I think that's the wrong metaphor.
+
+[21:29:46.723] <rbuckton>
+That may be your intuition, but that's not why I proposed `is`.
+
+[21:30:23.246] <rbuckton>
+The `is` expression is derived from C#'s `is` for pattern matching, including declaration patterns.
+
+[21:30:42.980] <ljharb>
+ok but it's a boolean operator, and it doesn't matter what it does in C#, in JS people will expect it to be a pure operation that produces a boolean, just like `instanceof` or `in`
+
+[21:31:18.676] <ljharb>
+giving it extra semantics in special places where it makes sense is one thing; turning it into the first non-pure binary operator doesn't make sense to me.
+
+[21:31:32.631] <rbuckton>
+I don't think that expectation is relevant given that its pattern matching syntax.
+
+[21:31:42.417] <ljharb>
+the LHS and the operator aren't.
+
+[21:31:47.109] <ljharb>
+only the RHS is.
+
+[21:31:56.603] <rbuckton>
+What do you mean by "non-pure binary operator"?
+
+[21:32:10.423] <ljharb>
+like a binary operator that has effects outside of producing a value or throwing an exception.
+
+[21:32:13.925] <rbuckton>
+Because my definition of purity is probably not that.
+
+[21:32:30.152] <rbuckton>
+All operators can have effects outside of producing a value.
+
+[21:32:31.137] <ljharb>
+(obv a binary operator may invoke user code that has side effects, that's not what i mean)
+
+[21:32:46.902] <ljharb>
+they don't by default. that's just the exceptional case.
+
+[21:33:18.704] <rbuckton>
+`is` isn't `instanceof` or `in`. It is more than that.
+
+[21:33:34.657] <ljharb>
+at the operator level it's precisely that
+
+[21:33:47.694] <ljharb>
+`is` would also invoke a custom matcher, just like instanceof can invoke a Symbol.hasInstance method
+
+[21:34:00.911] <ljharb>
+that there's syntax doesn't make it not a binary operator.
+
+[21:34:30.046] <ljharb>
+but to step back, it sounds like this is a dealbreaker for being ready for advancement in september
+
+[21:34:44.528] <rbuckton>
+I strongly disagree with the position that `is` should only test. 
+
+[21:34:55.948] <ljharb>
+i would be shocked if anyone else expected it to be anything but testing, aside from the special binding cases we've discussed.
+
+[21:35:20.504] <ljharb>
+and "is" isn't the proper spelling of something that extracts bindings anyways
+
+[21:35:31.189] <ljharb>
+"is" is the prefix for a predicate function. something pure that only produces a boolean.
+
+[21:35:32.268] <rbuckton>
+Maybe we need to pick a different name for the operator, but I'd be strongly opposed to giving `is` less pattern matching capabilities than `match`.
+
+[21:35:39.775] <ljharb>
+what would be the point then?
+
+[21:35:42.672] <ljharb>
+`match` can already do it
+
+[21:35:54.902] <ljharb>
+the only benefit to `is` was that it's sugar for the common case of matching to true or false
+
+[21:35:57.015] <rbuckton>
+`match` can't introduce bindings outside of its match legs.
+
+[21:36:16.720] <ljharb>
+i would also bet money that literally none of us expected that was the purpose of `is`.
+
+[21:36:18.900] <rbuckton>
+I proposed `is` primarily for `if` and `while`, but also for in-expression extraction.
+
+[21:36:30.115] <ljharb>
+that latter part imo is an anti-goal. we should never have that.
+
+[21:36:50.439] <rbuckton>
+I proposed `is` to this group at the same time as `let` patterns. 
+
+[21:37:09.077] <ljharb>
+sure, but there were no examples i recall that demonstrated that a bare expression produced bindings in the block.
+
+[21:37:11.995] <rbuckton>
+I completely disagree with that point. I strongly believe we should have that.
+
+[21:37:21.779] <ljharb>
+ok, but given consensus requirements, we won't
+
+[21:37:23.961] <ljharb>
+so where do we go now?
+
+[21:37:36.909] <rbuckton>
+There have been examples of such since I first proposed it.
+
+[21:38:06.960] <rbuckton>
+I think a larger group discussion is in order, at the very least.
+
+[21:38:43.129] <ljharb>
+sure, that's fine. we met yesterday and have another one next monday
+
+[21:39:00.386] <ljharb>
+i apologize if i missed those examples; i'd immediately have called out the problem if i'd seen them.
+
+[21:39:15.044] <rbuckton>
+Ah, yesterday was a holiday. I was unaware there was still a meeting scheduled.
+
+[21:39:16.696] <rbuckton>
+https://gist.github.com/rbuckton/e49581c9031a73edd0fce7a260748994#layer-3-pattern-matching-syntax
+
+[21:39:36.322] <rbuckton>
+```
+if (opt is Option.Some{ value: let value }) print(value);
+```
+
+was the first example of `is` and `let`
+
+[21:39:49.543] <ljharb>
+that's an `if` not a bare expression
+
+[21:39:54.107] <ljharb>
+all the `if` examples make sense to me
+
+[21:40:17.317] <ljharb>
+and all the `let when` examples were block-level declarations, so that wasn't a problem either (for this reason, at least)
+
+[21:41:01.731] <rbuckton>
+I proposed `is` as an infix expression. There were no restrictions on what patterns were permitted. We also discussed scoping for `is` in multiple meetings.
+
+[21:41:58.815] <ljharb>
+i'll take your word for it, but again, i don't recall any discussion of scoping outside of a `when` RHS, or a special header (if/while/for)
+
+[21:49:25.726] <rbuckton>
+IIRC, we've even discussed in this channel what the scope should be for the simplest case of a `let` pattern, i.e., `x is let y;`. I'd argue that you're not likely to see that happen often in practice as there are better ways to do that for simple cases, but its a capability that falls out of the syntax and the feature.
+
+
+2023-09-08
+[15:17:45.099] <rkirsling>
+it really is super cool how `when { numOrString: String }` just magically reads as a typecheck
+
+[17:05:36.664] <TabAtkins>
+Yeah that's exactly one of the big reasons I was cool with switching the bindings syntax elsewhere.
+
+[17:53:59.495] <ljharb>
+it indeed lends itself well to TS being able to infer types from it :-)
+
+[21:29:42.377] <rbuckton>
+I haven't had the time to review the PR yet as I've been heads down in testing out the Shared Structs origin trial. I should have some time to look at it on Monday
+
+[21:49:31.055] <TabAtkins>
+Don't worry about it, it's not finished yet.
+
+[21:49:36.273] <TabAtkins>
+I got distracted with planning for TPAC.
+
+
+2023-09-10
+[12:57:54.937] <Jack Works>
+> <@rkirsling:matrix.org> it really is super cool how `when { numOrString: String }` just magically reads as a typecheck
+
+I like things like { numOrStr: typeof "string" }
+
+[13:03:34.118] <Jack Works>
+we can have an update at the plannery but I don't think we can finish the spec in 10 days
+
+[14:48:06.974] <ljharb>
+i agree. I don’t think we have complete champion group consensus yet anyways 
+
+
+2023-09-12
+[11:56:01.222] <Jack Works>
+do we have if pattern?
+
+[11:57:38.461] <Jack Works>
+if we have if pattern, some structure can be composed with it
+
+[11:59:09.004] <Jack Works>
+* ```
+// before
+when pattern if (expr): expr // match with guard
+// after
+when pattern and if (expr): expr // the whole thing is a pattern, no need special syntax for match + guard
+```
+
+[11:59:14.806] <Jack Works>
+* ```js
+// before
+when pattern if (expr): expr // match with guard
+// after
+when pattern and if (expr): expr // the whole thing is a pattern, no need special syntax for match + guard
+```
+
+[11:59:29.714] <Jack Works>
+// before
+when pattern if (expr): expr
+// match with guard
+
+// after
+when pattern and if (expr): expr
+// the whole thing is a pattern, no need special syntax for match + guard
+
+
+[12:01:42.271] <Jack Works>
+// before
+match (...) {
+...
+if (expr): ...
+}
+
+// after
+match (...) {
+...
+when if (expr): ...
+}
+
+[14:26:12.270] <ljharb>
+i think we still need it
+
+[14:36:56.121] <rbuckton>
+Jack Works: is your question "Do we still have a form of `if` in `match`?" or is it "Do we have an `if` _pattern_ that can be placed anywhere in a pattern, or an `if` _clause_ that must come after the pattern?"? While I like the idea of an `if` _pattern_, that would have ramifications on how `let` patterns are initialized. 
+My intent for `let`/`const` patterns was for the bindings to be initialized only once after an entire pattern has matched successfully. That doesn't quite work if `if` is a _pattern_, since they would need to be initialized immediately.
+
+[14:41:40.527] <rbuckton>
+in other words:
+
+```
+if (x is [let y and if (y > 1)]) {
+  y; // ok, 'y' is initialized
+} else {
+  y; // expected to error as 'y' in TDZ/uninitialized, but won't because 'y' was initialized immediately.
+}
+```
+Though, we could possibly do both by having both outer bindings and per-pattern bindings, such that the outer bindings are initialized with the per-pattern bindings from the success path of the match, not unlike per-iteration bindings in `for` statements.
+
+[14:44:15.310] <rbuckton>
+One benefit of `if` patterns is that they could be a mechanism to use predicates, had we gone the route of doing `instanceof` checks by default, though they wouldn't have been quite as elegant: `let y and if (isFoo(y))`
+
+[16:50:36.092] <ljharb>
+we should still have if clauses in match; id never considered an if pattern
+
+[16:56:52.753] <Jack Works>
+is pattern (let x and F) calls F as a predicate function when F is a function and there is no @@matcher on it?
+
+[16:57:39.422] <Jack Works>
+I think it should at least be (let x and F()) or something to indicate it will call the function? but it will also conflict with the extractor maybe?
+
+[17:31:14.810] <rbuckton>
+> <@jackworks:matrix.org> I think it should at least be (let x and F()) or something to indicate it will call the function? but it will also conflict with the extractor maybe?
+
+That would conflict with Extractors, yes. 
+
+
+2023-09-13
+[01:11:35.378] <Jack Works>
+Eh
+
+[01:11:52.293] <Jack Works>
+I forgot the separator
+
+[01:12:05.649] <Jack Works>
+how do we do this? using `,` or `;`?
+
+[01:45:54.922] <rbuckton>
+I'd be tempted to suggest `,`, since `;` might run afoul of ASI so we'd have to add restrictions to ASI interpretation such as the one for `for` in https://tc39.es/ecma262/#sec-rules-of-automatic-semicolon-insertion
+
+[01:47:36.376] <rbuckton>
+But I'd rather get feedback from everyone else on that one. If its `,`, then you would need to use _AssignmentExpression_ rather than _Expression_  in each leg since _Expression_ also consumes `,`.
+
+[06:13:08.813] <ljharb>
+i'm confused, which separator
+
+[06:13:17.428] <ljharb>
+after a RHS expression? 1000% semicolon
+
+[06:13:51.004] <ljharb>
+we don't need to cater to ASI people at all as long as we leave the "style" possible, they can stick semicolons in the front of lines where it conflicts
+
+[06:14:18.849] <ljharb>
+the committee already has consensus on that (it's ok to add new ASI restrictions) even tho we couldn't quite get consensus on telling people to just use semicolons
+
+[10:40:37.169] <TabAtkins>
+> <@rbuckton:matrix.org> in other words:
+> 
+> ```
+> if (x is [let y and if (y > 1)]) {
+>   y; // ok, 'y' is initialized
+> } else {
+>   y; // expected to error as 'y' in TDZ/uninitialized, but won't because 'y' was initialized immediately.
+> }
+> ```
+> Though, we could possibly do both by having both outer bindings and per-pattern bindings, such that the outer bindings are initialized with the per-pattern bindings from the success path of the match, not unlike per-iteration bindings in `for` statements.
+
+Why would you expect y to be TDZ there? The binding was established, even if the pattern eventually failed. `if( x is [let y] && y > 1)` wouldn't TDZ, for instance.
+
+[10:49:17.620] <rbuckton>
+> <@tabatkins:matrix.org> Why would you expect y to be TDZ there? The binding was established, even if the pattern eventually failed. `if( x is [let y] && y > 1)` wouldn't TDZ, for instance.
+
+When we discussed this before, the `y` would be uninitialized if the pattern failed to match. 
+
+[15:33:28.874] <Jack Works>
+> <@rbuckton:matrix.org> But I'd rather get feedback from everyone else on that one. If its `,`, then you would need to use _AssignmentExpression_ rather than _Expression_  in each leg since _Expression_ also consumes `,`.
+
+Ah, I'm not familiar with that. There are so many expressions and I can't tell difference from their name. `Assignment...` `Member...`
+
+[16:14:20.402] <rbuckton>
+`Expression` is just `AssignmentExpression` or comma
+
+[16:16:19.511] <rbuckton>
+> <@rbuckton:matrix.org> When we discussed this before, the `y` would be uninitialized if the pattern failed to match.
+
+My intent was that we could leverage TDZ to ensure you can only use successfully matched variables rather than having to introduce some kind of control flow analysis mechanism into ECMAScript, and instead let linters and type systems give you early warnings like they can do currently for use-before-init class errors.
+
+[16:18:45.523] <rbuckton>
+If there is pushback I'm happy to relax the TDZ restriction, since TypeScript will still do CFA anyways, but I don't want JS devs to feel like they have to rely solely on a type system or other external static analysis tool to catch this kind of error.
+
+[16:26:30.812] <rbuckton>
+> <@tabatkins:matrix.org> Why would you expect y to be TDZ there? The binding was established, even if the pattern eventually failed. `if( x is [let y] && y > 1)` wouldn't TDZ, for instance.
+
+My point to that comment was that if we want to preserve the TDZ semantics we've discussed *outside* of the pattern, then we would need an additional pattern-local binding *inside* of the pattern for `if`-patterns to work correctly. I don't think that would be terribly complex though:
+
+- All `let`/`const` patterns in an `is` would be added to the `BoundNames` of the outer block scope, and thus are declared in that block scope's Environment Record.
+- As you evaluate each _MatchPattern_ you push a new Environment Record with the names declared in that pattern, and initialize them as the pattern evaluates, and hold onto the environment records for the successful branches of that pattern.
+- When matching completes you initialize the bindings in the outer block scope that match the initialized bindings from the successful branches of the pattern.
+
+[16:27:22.829] <rbuckton>
+Basically, take what `for` does for per-iteration bindings and expand on it a bit.
+
+
+2023-09-14
+[16:00:55.493] <Jack Works>
+> then we would need an additional pattern-local binding inside of the pattern for if-patterns to work correctly.
+
+we need it for _all_ patterns to work correctly. `[let a, a]` need it (matches [1, 1] not [1, 2])
+
+
+2023-09-15
+[17:36:52.833] <rbuckton>
+The negated `in`/`instanceof` proposal is interesting, but potentially covered by pattern matching with relational patterns:
+
+```
+x !in y // negated-in
+x !instanceof Y // negated-instanceof
+
+x is not in y; // negated relational pattern
+x is not Y; // negated custom match
+x is not instanceof y; // negated relational pattern (generally covered by regular `is` though)
+```
+
+[17:54:28.832] <ljharb>
+indeed, but still useful separately and as a smaller piece
+
+[17:54:37.497] <ljharb>
+especially if it's spelled `x not in y` and `x not instanceof y`
+
+[17:54:49.748] <ljharb>
+just like how throw expressions would still be useful even if we had do expressions
+
+[17:55:42.448] <rbuckton>
+If it exists on its own, I think `!in` is better than `not in`, as `not in` could be confused with `is not ...` in pattern matching.
+
+[17:56:38.822] <ljharb>
+in these two cases it'd work the same, so i don't think it'd be confusing
+
+[17:56:55.187] <ljharb>
+it'd just mean that potentially both `x not in y` and `x is not in y` work, with identical semantics
+
+[17:57:26.045] <ljharb>
+btw, i'm going to put a 5 minute update on the agenda for pattern matching. i'm explicitly not going to talk about any specifics, so i'm not being recklessly ambitious with the timebox - just going to state that the champion group is close to consensus on an updated form of the proposal, and that it takes into account implementor/spidermonkey/plenary feedback, and should require much less added syntax, and that we'll be back at a future meeting with an extensive update.
+
+[17:59:32.576] <rbuckton>
+I'm not sure what expectation "much less added syntax" is intended to set? IIRC, its about the same amount of syntax as what's been presented to committee before, though far less than the `let when` variant. I can't recall if `let when` was ever presented to committee.
+
+[18:32:03.972] <ljharb>
+maybe i won't say that part then
+
+[18:32:18.868] <ljharb>
+the `${}` syntax is gone, in particular
+
+
+2023-09-16
+[02:10:47.014] <rkirsling>
+but not forgotten 😢
+
+[09:00:31.911] <Jack Works>
+> <@rbuckton:matrix.org> The negated `in`/`instanceof` proposal is interesting, but potentially covered by pattern matching with relational patterns:
+> 
+> ```
+> x !in y // negated-in
+> x !instanceof Y // negated-instanceof
+> 
+> x is not in y; // negated relational pattern
+> x is not Y; // negated custom match
+> x is not instanceof y; // negated relational pattern (generally covered by regular `is` though)
+> ```
+
+then I suggest they use `not in` and `not instanceof` so we can match on syntax
+
+[09:03:05.233] <Jack Works>
+> <@ljharb:matrix.org> btw, i'm going to put a 5 minute update on the agenda for pattern matching. i'm explicitly not going to talk about any specifics, so i'm not being recklessly ambitious with the timebox - just going to state that the champion group is close to consensus on an updated form of the proposal, and that it takes into account implementor/spidermonkey/plenary feedback, and should require much less added syntax, and that we'll be back at a future meeting with an extensive update.
+
+I don't think new version has "less added syntax", it adds more and it becomes more powerful, I like the new one
+
+
+2023-09-18
+[10:36:10.897] <mpcsh>
+hey y'all, I'm feeling ill and also not caught up, going to be out today
+
+[16:01:10.420] <Jack Works>
+oh sorry I totally forgot the meeting today
+
+[16:01:22.049] <Jack Works>
+what has been discussed?
+
+[16:47:22.861] <TabAtkins>
+Recorded the meeting notes in <https://github.com/tc39/proposal-pattern-matching/issues/298>
+
+[16:47:41.302] <TabAtkins>
+(auto-closed the issue just to keep things less cluttered; I'll make a label for it)
+
+[16:50:38.279] <mgaudet>
+I'm trying to spin up on the binding stuff -- both in the PR and from the notes; it's not clear to me what's the current decision and what's open still. 
+
+In the PR, it says for combinators (or for example): " Or patterns introduce all the bindings from the successful sub-pattern. They also introduce all non-conflicting bindings from their unsuccessful or skipped sub-patterns (that is, any that don't have the same name as a binding from the successful pattern), but bound to `undefined`." 
+
+So for a match example: 
+
+```
+match (x) { 
+	when (Number and let a) or (String and let b) or (RegExp and let c) { 
+		// if x is number, then only binding a exists and so 
+		// - access to b issues ReferenceError
+		// - access to c issues ReferenceError
+		// if x is a string, then a is undefined, access to c issues a ReferenceError and b is the string.
+		// if x is a RegExp, then c is that regexp, a and b are undefined?  
+	}
+}
+```
+
+Am I reading this right?
+
+
+[16:53:35.556] <TabAtkins>
+I think we're gonna change the "undefined" thing currently written in the draft to be TDZ-poisoned, for consistency.
+
+[16:53:40.117] <TabAtkins>
+But otherwise yes, all correct.
+
+[16:53:51.000] <TabAtkins>
+(But I'm open to opinions on this.)
+
+[16:54:13.591] <TabAtkins>
+I think we need to be consistent in this regard for all skipped things, tho.
+
+[16:55:31.386] <mgaudet>
+Yeah -- I'm trying to evaluate how this can get implemented. Did a conclusion happen about `is` introducing bindings in that conversation
+
+[16:56:13.203] <mgaudet>
+ie, in the middle of block, if you have `y is Number and let z`, if the match doesn't happen, z is still defined but just TDZ uninit?
+
+[16:56:54.543] <TabAtkins>
+Yes, that's our current tentative conclusion; from the notes, me and Ron think that's a necessary consequence.
+
+[16:59:36.990] <mgaudet>
+Ok. I think this works so long as bindings aren't introduced out of thin air and we can always form a nesting that makes sense to do code generation within
+
+[17:00:52.931] <mgaudet>
+Actually, it may be that I still have an issue for my original case (may be better if a b and c are always defined and tdz poisoned, but have meeting and need to task switch now, so will need to return to this
+
+[17:02:39.784] <mgaudet>
+(concern being it's hard for the same code to execute in an environment where something can be {Defined/Undefined/TDZ} -- because we have to handle this for `with` it can be done, but everything takes slow paths then) 
+
+[17:05:13.769] <TabAtkins>
+(feel free to respond async; i'm about to go jump on my bike to head to the office anyway)
+
+[17:07:08.878] <TabAtkins>
+So it sounds like you want the bindings to always be "defined" but are okay if they have *either* a value or an uninit - is this right? If so, then I strongly agree, and I believe the whole champion group does. Avoiding the mistakes of `with` is definitely good, and we'd likely be willing to compromise if necessary to ensure that.
+
+[17:08:05.479] <TabAtkins>
+Or is it that you're fine with "has a value" vs "undefined", but not mixing "has a value" with "uninit"?
+
+[17:20:13.075] <Jack Works>
+> Jordan points out we could ban binding patterns in patterns used in plain expression statements.
+
+Not really if we want `const firstEqSecond = array is [let x, x]` work.
+
+[17:21:33.814] <TabAtkins>
+He meant just disallowing `array is [let x, x];` all by itself.
+
+[17:24:28.380] <Jack Works>
+> <@tabatkins:matrix.org> I think we're gonna change the "undefined" thing currently written in the draft to be TDZ-poisoned, for consistency.
+
+TDZ-poisoned makes developers hard to find out which branch is hit (they'll need to use try-catch). Also I see engines start to hate TDZ right now
+
+[17:26:13.474] <TabAtkins>
+Yeah I don't think I have a strong opinion on which way we go for bindings that weren't executed. The *rest* of the argument I think is pretty important, but whether we say unexecuted bindings are `undefined` or TDZ doesn't matter, I think.
+
+[17:34:07.416] <Jack Works>
+> <@rbuckton:matrix.org> If it exists on its own, I think `!in` is better than `not in`, as `not in` could be confused with `is not ...` in pattern matching.
+
+we discussed this in JSCIG today and found we cannot use `!`.
+
+For old version of TypeScript, it will treat `x ! in y` as `(x!) in y` with no error, but the semantics totally reversed
+
+[17:40:34.951] <rbuckton>
+Ah, that's a good point. Though postfix-`!` is still very much a thing in current TypeScript
+
+[17:43:32.468] <Jack Works>
+> `(x or let y) and (z or let y) `
+> if both x and z succeed, y establishes a binding from its first pattern, then runtime errors on the second
+
+ah this possibly make sense but it requires more work to distinguish if a binding is "set" by a binary expression `y = 1` (this should have no error), or a "duplicated" init of the same binding.
+
+[17:58:11.427] <mgaudet>
+> <@tabatkins:matrix.org> Or is it that you're fine with "has a value" vs "undefined", but not mixing "has a value" with "uninit"?
+
+So, when we do code generation we need to decide where we find a binding; if a binding is known to be defined, (but possible uninit) that's fine; if a binding isn't known we have to walk outwards to find it, which is also fine. What would be hard / not fine, is the idea that conditionally we have the binding, but sometimes we don't. Particularly when there's potential shadowing with exterior scopes -- all things are possible in software, but it seems to make things much more complicated for limited value. 
+
+[18:08:07.396] <TabAtkins>
+Yeah, so we shouldn't get conditional bindings in our desired semantics, then. The presence of a binding pattern ensures that the binding *will* be established. After I get the latest conclusion into the draft, please feel free to point out if I'm writing something in a problematic way.
+
+[19:03:42.267] <mgaudet>
+> <@tabatkins:matrix.org> Yeah, so we shouldn't get conditional bindings in our desired semantics, then. The presence of a binding pattern ensures that the binding *will* be established. After I get the latest conclusion into the draft, please feel free to point out if I'm writing something in a problematic way.
+
+Yes. That sounds good. Feel free to @ me when you're wanting a look
+
+[19:08:43.388] <ljharb>
+the binding will be established but there's still TDZ semantics for uninitialized bindings, right?
+
+[19:08:55.163] <TabAtkins>
+yeah
+
+[19:15:10.348] <TabAtkins>
+in other words, `{ fn(x); val is <pattern>; }` will be a `ReferenceError` from TDZ or a lookup in parent scope based on the source text of `<pattern>` (whether a `let x` pattern is there or not), not the runtime results of evaluating the pattern. (I'm p sure this is what mgaudet is referring to.)
+
+[19:17:59.988] <mgaudet>
+Yes; if `<pattern>` establishes the binding for x, it's fine that we're in TDZ for said binding. I don't want the bindings existence to be determined by the evaluation of the pattern
+
+[19:38:49.673] <ljharb>
+100%, i'm pretty sure some SES folks would take great exception to dynamically determined bindings :-)
+
+[19:44:42.138] <TabAtkins>
+just checking, the *type* of binding also needs to be statically known, right? So `(foo and let x) or const x` needs to be an error, right?
+
+[19:45:46.187] <rbuckton>
+> <@tabatkins:matrix.org> just checking, the *type* of binding also needs to be statically known, right? So `(foo and let x) or const x` needs to be an error, right?
+
+I would expect so, yes
+
+[19:55:59.175] <ljharb>
+hm, actually
+
+[19:56:23.763] <ljharb>
+does it? since the first one to be "hit" is "the one", why couldn't it be either a let or a const, depending
+
+[19:56:48.481] <ljharb>
+i could see reassigning only in one later branch and wanting maximum `const`ness
+
+[20:34:27.893] <TabAtkins>
+Well `(foo and let x) or var x` definitely impinges on the "where is this defined" issue
+
+[20:36:20.123] <TabAtkins>
+Also, I've realized that with `if()` patterns we can technically still achieve interpolation patterns. Like, instead of `[let a, ${a + "suffix"}]`, you *could* write `[let a, let b and if(b = a+"suffix" && 1) and b]`
+
+[20:36:23.574] <TabAtkins>
+Clumsy as hell, but hey
+
+[20:36:58.323] <TabAtkins>
+(that would match on `["foo", "foosuffix"]`, to be clear.)
+
+[23:07:24.026] <ljharb>
+> <@tabatkins:matrix.org> Well `(foo and let x) or var x` definitely impinges on the "where is this defined" issue
+
+sure, but that answer doesn't need to be known until one of them is "hit"
+
+[23:07:46.953] <ljharb>
+oh, i guess "any of them is `var`" means it'd always have var semantics by default
+
+[23:08:48.769] <TabAtkins>
+Well at the moment the answer "it's a parse error if you mix binding types for a single name", so they'd all have to be `var`
+
+[23:24:47.747] <rbuckton>
+> <@ljharb:matrix.org> oh, i guess "any of them is `var`" means it'd always have var semantics by default
+
+Also, in a given block scope you have to introduce bindings ahead of time, including their mutability, so you can only really have one. 
+
+[23:26:06.808] <rbuckton>
+i.e., you have to collect VarDeclaredNames and BoundNames and set up bindings accordingly, and at that point if you had `(foo and let y) or (const y)` you would get an error.
+
+[23:26:52.701] <rbuckton>
+That's before anything is evaluated or any patterns are matched, and it doesn't matter what we consider to be the scope for `let` patterns.
+
+[23:27:45.883] <rbuckton>
+Either way, I think its just easier and clearer to enforce all same-named bindings must be declared the same way, `var`, `let`, or `const`.
+
+[23:30:47.240] <rbuckton>
+By the way, if it comes up I am opposed to pattern matching introducing `using` bindings for the same reasons that `using` isn't allowed to have binding patterns. declaration (i.e., `let`) patterns don't quite have the same issue, since they are declared per-binding, but I think adding a `using` pattern would make it very difficult to judge the lifetime of a resource in an abandoned disjunction.
+
+[23:52:44.671] <ljharb>
+oh, you mean `using` inside a pattern? yeah that doesn't make any sense to me
+
+[23:53:16.675] <ljharb>
+> <@rbuckton:matrix.org> Either way, I think its just easier and clearer to enforce all same-named bindings must be declared the same way, `var`, `let`, or `const`.
+
+it definitely is easier. it just means if i want a mix of let and const i have to split it into two patterns (like how i currently have to split into two destructurings for the same reason)
+
+
+2023-09-19
+[00:31:28.629] <TabAtkins>
+Agreed on disallowing `using` declarations.
+
+[00:32:23.688] <TabAtkins>
+Okay, so for the rest of the room, I believe the first draft of the new proposal text is complete, at <https://github.com/tc39/proposal-pattern-matching/pull/293>. Feel free to review.
+
+[00:32:40.892] <TabAtkins>
+I *believe* I've accurately captured champion-group consensus on all points.
+
+[08:37:13.702] <rkirsling>
+so `when if` feels like a big step backwards
+
+[08:37:49.623] <rkirsling>
+I'm inferring that the rationale is to make it clear that a guard pattern is a pattern, but
+
+[08:38:28.764] <rkirsling>
+also I see in the notes that
+> Assuming binding semantics are well-established (looks like we're in agreement, see below), everyone's fine with using if() patterns and not doing separate if clauses in match().
+
+
+[08:39:38.120] <rkirsling>
+the only reason I can see for us wanting to do this is for short-circuiting (somehow, in theory) but
+
+[08:41:03.665] <rkirsling>
+feel like that may indicate that we're getting carried away with combinators?
+
+[08:50:28.360] <rkirsling>
+the gist comments suggest a desire to have it usable with `is` but that's actually super dangerous?
+
+[08:50:56.710] <rkirsling>
+like having `if ()` be two totally different things only works if they have two very obviously separated contexts
+
+[08:53:11.927] <rkirsling>
+which is facilitated by having `if` be a rigid clause in pattern matching, since an `if` statement is similarly rigid by virtue of being a statement
+
+[08:58:58.328] <rkirsling>
+I usually lack the assertiveness to block things, but "`if` patterns directly within `if` statement conditionals" is simply going too far.
+
+[10:23:12.348] <Jack Works>
+do we still need `when (pattern) if (expr)`? we now can use `when (pattern and if (expr))`
+
+[14:42:15.992] <TabAtkins>
+rkirsling: I'm not sure I understand the concern. You don't *have* to do an if() pattern when you're using `is` unless you need to condition a branch immediately; otherwise just doing `x is <pattern> && <some test>` is fine
+
+[14:43:01.641] <TabAtkins>
+And in general context-sensitivity is a bad thing that we try to avoid. Having `if()` patterns be usable in `match()` but not in `is` seems bad. 
+
+[14:44:04.292] <rkirsling>
+well I mean that was a very real-time series of thoughts
+
+[14:45:22.226] <rkirsling>
+step one is that `when if` is a regression so I was thinking through why we'd want to do that, to the point that I was like, well this might be a bit much for a PR thread
+
+[14:46:09.377] <rkirsling>
+direct answer is clear (because pattern) but that immediately turns into a second "but why"
+
+[14:48:05.776] <TabAtkins>
+yeah, and the answer there is indeed mostly "early exit"
+
+[14:48:50.011] <rkirsling>
+so at that point you'd ask, why is JS so special to need that
+
+[14:50:47.420] <rkirsling>
+I briefly tried searching for any statements on the subject and the one I found was saying "because it'd be neat to have in the presence of `is`"
+
+[14:51:33.156] <rkirsling>
+at which point we realize we've actually proposed something blockworthy
+
+[14:51:55.845] <rkirsling>
+I see nothing good about this whatsoever
+
+[18:28:36.763] <rbuckton>
+> <@rkirsling:matrix.org> so at that point you'd ask, why is JS so special to need that
+
+Are you asking "Why is JS so special" in terms of `if` patterns or `when..if` in general? 
+
+[18:30:08.503] <rbuckton>
+In the general sense, it's not special. A form of `when..if` is present in most languages that support pattern matching. If it is about `if` patterns, then yes JS would be unique
+
+
+2023-09-20
+[01:40:41.695] <rkirsling>
+I didn't say anything about `when ... if`; guards are necessary but I've never heard of them being patterns
+
+[01:49:30.490] <rkirsling>
+it's objectively nasty to read `when if ...:` instead of `if ...:` so I'd expect there to be an undeniable benefit, but I'm only seeing further negatives
+
+[03:55:45.293] <rbuckton>
+Ah, I see what you mean. 
+
+
+2023-09-23
+[17:52:06.836] <TabAtkins>
+> <@rkirsling:matrix.org> it's objectively nasty to read `when if ...:` instead of `if ...:` so I'd expect there to be an undeniable benefit, but I'm only seeing further negatives
+
+I gave the benefits, please don't hyperbolize. I can't engage with hyperbole.
+
+
+2023-09-24
+[01:23:57.036] <rkirsling>
+the bit you just quoted _isn't_ hyperbole
+
+[01:24:05.294] <rkirsling>
+it's literally a problem statement
+
+[01:25:13.553] <rkirsling>
+my tone may have been an upset/shocked one, but I was genuinely waiting to hear a single concrete benefit
+
+[01:31:54.612] <rkirsling>
+I brought this discussion outside of the PR because I expected a conversation
+
+[01:33:21.533] <rkirsling>
+if this proposal is a story of repeatedly trying to go too far and needing to rewrite, then "why do we need this?" is THE most important question to ask about any facet of it
+(_I mean, I think it's the most important question about any proposal, but yeah._)
+
+[01:35:54.641] <rkirsling>
+it would need to be extremely clear why JS requires `if` patterns if that is an unusual concept for pattern matching constructs crosslinguistically
+
+[01:43:31.767] <rkirsling>
+and in attempting to figure out the rationale myself, I identified an even larger concern than the one I initially had, but I did _not_ manage to identify why greater ability to short-circuit should constitute an undeniable benefit
+
+[01:44:22.489] <rkirsling>
+I think you're reacting to "objectively nasty", and that's super unfortunate because I said that as a "laugh together" phrase
+
+[02:09:25.467] <rbuckton>
+IIRC, one of the reasons we considered `if` patterns was to provide a way to continue to have some ability to evaluate expressions in-situ within the pattern without needing the full `${}` syntax, which was also unique to this proposal in comparison to other pattern matching systems. `if` patterns were at least *close* to existing syntax, by expanding `when ... if ...` to be more flexible. I'm not sure if there were other reasons.
+
+[02:12:59.450] <rbuckton>
+I personally found `${}` to be more problematic because it allowed completely arbitrary expressions, which could make patterns completely unreadable, and because it would prevent future use of `identifier{` due to `$` being a legal identifier.
+
+[02:25:14.530] <rbuckton>
+`if` patterns, at least, provide some additional benefit. For example:
+
+```
+match ([1, "a"]) {
+  when [Number and let x, String] or [1 or "1", "a"] if (x % 2 === 0): ...; // (a)
+  when [Number and let x and if (x % 2 === 0), String] or [1 or "1", "a"]: ...;  // (b)
+}
+```
+With `if` as a clause and not a pattern (a), the first branch of the disjunction succeeds, but the `if` clause fails, even though the second branch of the disjunction would have succeeded. 
+With `if` as a pattern (b), we can perform the check locally within the subpattern. As a result, the first branch fails, but the 2nd branch succeeds.
+
+
+[02:26:39.366] <rbuckton>
+Now consider this modified example:
+
+```
+match (["1", "a"]) {
+  when [Number and let x, String] or [1 or "1", "a"] if (x % 2 === 0): ...; // (a)
+  when [Number and let x and if (x % 2 === 0), String] or [1 or "1", "a"]: ...;  // (b)
+}
+```
+
+Here `x` is not defined in the 2nd branch of (a), so the `if` clause would result in a TDZ error. There would be no way around this aside from introducing a dummy `let x` somewhere just to ensure its valid on both sides.
+
+[02:28:24.870] <rbuckton>
+Having two separate `when` clauses isn't necessarily an option if you don't want to repeat the expression in `...`. I can't recall whether `when` branches have fall-through for empty bodies like `case` does, but I don't imagine they do.
+
+[02:29:32.156] <rbuckton>
+Also, `if` patterns don't preclude us from having a standalone `if` clause so that you don't need to do `when if (x): ` on its own and could just use `if(x):`
+
+[02:44:18.033] <rbuckton>
+One could also argue that we don't need `when` at all. It isn't strictly necessary as a syntactic disambiguation. We could have made `match` syntax look like this instead:
+
+```
+match (x) {
+  String: ...;
+  [Number]: ...;
+  { y: let y } and if (y.foo()): ...;
+  if (x > 0): ...;
+  default: ...;
+}
+```
+
+[02:50:31.816] <rbuckton>
+C# doesn't use a clause keyword like `when` to introduce a new match leg:
+
+```cs
+vehicle switch {
+  Car _ => ...,
+  Truck _ => ...,
+  _ => throw new ArgumentNullException(),
+};
+```
+
+Neither does Rust:
+
+```rs
+match x {
+  Some(x) => Some(x + 1),
+  None => None
+}
+```
+
+[03:00:50.603] <rbuckton>
+In fact, I've mentioned before how it's unfortunate that we don't have an "irrefutable match" pattern, aside from the `let`/`const`/`var` declaration patterns which introduce bindings. If we had one, we wouldn't need `default` at all. I'd suggested `void` as a potential "irrefutable match" pattern with the semantic meaning of "match whatever, it doesn't matter" being close enough to `void` to be meaningful. Without the `when` clause head, and using `void` for an irrefutable match, it could be patterns all the way down:
+
+```
+const transform = point => match (point) {
+  { x: let x, y: let y and if (y > x) } : new Point(x + y, y);
+  { x: let x, y: let y and if (y < x) } : new Point(x - y, y);
+  { x: let x, y: let y }                : new Point(2 * x, 2 * y);
+  void                                  : new Point(0, 0)
+}
+```
+
+[03:01:46.947] <Jack Works>
+if pattern to me is an escape hatch when the pattern is not expressive enough 
+
+[03:02:48.414] <Jack Works>
+for example today you cannot match `> 0`, but you can make it via if pattern
+
+[03:05:14.728] <rbuckton>
+I'll admit the above example doesn't showcase the need for the escape hatch in the presence of relational patterns like `>`:
+
+```
+const transform = point => match (point) {
+  { x: let x, y: > x and let y } : new Point(x + y, y);
+  { x: let x, y: < x and let y } : new Point(x - y, y);
+  { x: let x, y: let y }         : new Point(2 * x, 2 * y);
+  void                           : new Point(0, 0)
+}
+```
+
+However, a better example might be method calls (again using a `when`-less variant of the syntax):
+
+```
+match (x) {
+  { foo: let y and if (y.bar()), baz: String }: ...;
+}
+```
+
+[03:08:47.675] <rbuckton>
+Hmm. I wonder if `*` would make for a good "irrefutable pattern" token? 
+
+```
+match (obj) {
+  { x: Number, y: * }: ...;
+  *: ...;
+}
+```
+
+My only concern would be using up a token that could have other more useful potential meanings in the future.
+
+[03:09:15.276] <rbuckton>
+(It's a shame we can't use `_` as a discard)
+
+[03:10:47.825] <rbuckton>
+> <@rbuckton:matrix.org> In fact, I've mentioned before how it's unfortunate that we don't have an "irrefutable match" pattern, aside from the `let`/`const`/`var` declaration patterns which introduce bindings. If we had one, we wouldn't need `default` at all. I'd suggested `void` as a potential "irrefutable match" pattern with the semantic meaning of "match whatever, it doesn't matter" being close enough to `void` to be meaningful. Without the `when` clause head, and using `void` for an irrefutable match, it could be patterns all the way down:
+> 
+> ```
+> const transform = point => match (point) {
+>   { x: let x, y: let y and if (y > x) } : new Point(x + y, y);
+>   { x: let x, y: let y and if (y < x) } : new Point(x - y, y);
+>   { x: let x, y: let y }                : new Point(2 * x, 2 * y);
+>   void                                  : new Point(0, 0)
+> }
+> ```
+
+Note that the example here is adapted from this example in the C# documentation: https://learn.microsoft.com/en-us/dotnet/csharp/language-reference/operators/switch-expression#case-guards
+
+[04:31:45.462] <rkirsling>
+> <@rbuckton:matrix.org> `if` patterns, at least, provide some additional benefit. For example:
+> 
+> ```
+> match ([1, "a"]) {
+>   when [Number and let x, String] or [1 or "1", "a"] if (x % 2 === 0): ...; // (a)
+>   when [Number and let x and if (x % 2 === 0), String] or [1 or "1", "a"]: ...;  // (b)
+> }
+> ```
+> With `if` as a clause and not a pattern (a), the first branch of the disjunction succeeds, but the `if` clause fails, even though the second branch of the disjunction would have succeeded. 
+> With `if` as a pattern (b), we can perform the check locally within the subpattern. As a result, the first branch fails, but the 2nd branch succeeds.
+
+thanks, (b) is definitely a nice example
+
+[04:33:59.675] <rkirsling>
+(I too am forever sad that `_` isn't usable)
+
+[04:34:56.161] <rkirsling>
+have we spent time discussing keywordless clauses? I feel I wouldn't be surprised if that had come up previously and been objected to on some basis that's not occurring to me
+
+[04:51:25.497] <rkirsling>
+But yeah, my concerns boil down to:
+
+1. We obviously can't just look at `when if (x % 2 === 0):` and be like "yup, that's fine". 😅 I can understand if making the keyword droppable in just this case would feel special-casey, but if we really want `if` patterns, then that instead means we need to re-evaluate the keyword `when` itself. After all, if it were `case if (...):` then there'd be no particular nastiness to speak of.
+
+2. `if (... is if (...))` feels like a downright scary thing to have proposed to be valid JS. I would not feel this way if there were braces involved, say.
+
+[04:53:48.635] <rkirsling>
+Also I hope it's clear that my shocked tone is coming from being totally blindsided by these. `when if` doesn't even make an appearance until the appendix of the document (https://github.com/tc39/proposal-pattern-matching/pull/293/files#diff-b335630551682c19a781afebcf4d07bf978fb1f8ac04c6bf87428ed5106870f5R1407-R1408) and `is if` doesn't make an appearance at all
+
+[05:23:13.049] <rbuckton>
+> <@rkirsling:matrix.org> But yeah, my concerns boil down to:
+> 
+> 1. We obviously can't just look at `when if (x % 2 === 0):` and be like "yup, that's fine". 😅 I can understand if making the keyword droppable in just this case would feel special-casey, but if we really want `if` patterns, then that instead means we need to re-evaluate the keyword `when` itself. After all, if it were `case if (...):` then there'd be no particular nastiness to speak of.
+> 
+> 2. `if (... is if (...))` feels like a downright scary thing to have proposed to be valid JS. I would not feel this way if there were braces involved, say.
+
+I mean, we have `if (... ? ... : ...)` already today, so the _capability_ exists if not the syntax.
+
+[05:24:28.573] <rbuckton>
+Also, I consider `is if ()` to be a degenerate case. Yes, its possible because it falls out of the syntax, but you probably won't see it in practice.
+
+[05:27:29.295] <rkirsling>
+right and it could even be linted against but
+
+[05:29:34.870] <rbuckton>
+All syntax has cases like that, and I'm not sure its worth being overly pedantic in that case. Especially because I _can_ see uses for it, contrived though they may be:
+
+```
+for (let i = 0; i < 10; i++) {
+  x = ar[i].foo() is if (i % 2 === 0) and String;
+
+  // observable semantics:
+  // - element `i` is read from `ar`
+  // - `ar[i].foo()` is called
+  // - the result is tested
+}
+```
+no temp variable is necessary to capture the result of `ar[i].foo()`
+
+[05:30:51.864] <rbuckton>
+But as I said, that's not likely to come up in practice.
+
+[05:34:44.003] <rkirsling>
+even if the "the keywords read weirdly together" were avoided, my primary worry is about `if (o is { x: let x, y: let y } and if (x > y))`
+
+[05:35:06.657] <rkirsling>
+the point about the functionality being there with a ternary is valid, but
+
+[05:35:32.729] <rkirsling>
+in theory you could keep nesting `is ... if (...)`s
+
+[05:35:53.519] <rbuckton>
+I'll be honest, that example looks fine to me, and actually warranted if there are more pattern terms following the `if`
+
+[05:36:26.440] <rkirsling>
+I don't think it's a ridiculous thing to want, to be clear
+
+[05:36:38.733] <rbuckton>
+Though you're still more likely to see it as `&& x > y` in practice 
+
+[05:37:08.309] <rbuckton>
+It's kind of like writing `[...[]] = []`. There's not much benefit to doing it that way.
+
+[05:38:39.772] <rbuckton>
+Or people writing things like `[+[]][+[]]`. Perfectly legal JS, evaluates to `0`.
+
+[05:39:01.977] <rkirsling>
+like maybe I'm actually worried about `is` in general
+
+[05:39:28.010] <rkirsling>
+that was supposed to make `match` integrate better into the language IIUC and I didn't initially think that to be bad, but
+
+[05:39:30.331] <rbuckton>
+I think `is` is wonderful, but I'm biased. 
+
+[05:41:02.013] <rkirsling>
+combined with combinators and if patterns it's as if we're now not just redoing `switch` but also redoing destructuring, boolean operators, and ternaries; it feels like a bifurcation of the language
+
+[05:41:05.654] <rbuckton>
+It also provides us with `if-let` and `while-let`-like semantics, which `match` does not:
+
+```
+while (ar.pop() is not undefined and let x) {
+  ...
+}
+
+if (value is Option.Some(let x)) {
+  ...
+}
+```
+
+[05:42:28.158] <rbuckton>
+> <@rkirsling:matrix.org> combined with combinators and if patterns it's as if we're now not just redoing `switch` but also redoing destructuring, boolean operators, and ternaries; it feels like a bifurcation of the language
+
+That's kind of what pattern matching _is_. It's a very powerful tool in the FP programmers toolbox.
+
+[05:43:49.792] <rbuckton>
+I don't think the original premise of the pattern matching proposal was "let's make a better `switch`", it was "let's do pattern matching, and while we're at it let's not repeat the same mistakes as `switch`"
+
+[05:47:00.434] <rkirsling>
+one can reasonably expect that a pattern matching feature would be confined to a `match` statement though
+
+[05:47:29.889] <rbuckton>
+Maybe? That's not the case in a large number of languages with pattern matching though.
+
+[05:48:12.457] <rbuckton>
+Rust has patterns everywhere, as well as `if-let` and `while-let`. C# has `switch` expressions, improved `switch` statements, and `is`.
+
+[05:48:39.670] <rbuckton>
+`match` is a better `switch`, `is` is a better `instanceof` :)
+
+[05:49:11.369] <rkirsling>
+I mean, `is` is basically a rewrite of boolean expressions
+
+[05:49:39.761] <rbuckton>
+boolean expressions that only target a single value, maybe.
+
+[05:50:04.516] <rbuckton>
+aside from `if` patterns, `is` can only operate on the left-hand side expression and its properties
+
+[05:50:25.971] <rbuckton>
+so `is` is never going to replace regular boolean expressions. That wasn't the case in C# either.
+
+[05:50:50.699] <rbuckton>
+It will certainly grow to fill its niche, but it won't take over.
+
+[05:51:45.450] <rkirsling>
+it's really hard to keep up with you but
+
+[05:51:57.228] <rbuckton>
+Besides with the potential for relational patterns in the future, I find `x is > 0 and <= 10` to be a vast improvement over `x > 0 && x <= 10` in terms of readability.
+
+[05:52:50.057] <rkirsling>
+what other languages do only informs so much; one is obliged to begin any conversation about pattern matching in JS with concern for whether that can be suitably realized in a dynamic language that's obliged to never break the web
+
+[05:53:18.970] <rkirsling>
+obviously I would like there to be a way to realize it in a way that suits JS and not some other language
+
+[05:53:39.374] <rkirsling>
+but "here's a billion new things we can do" is not a thing I ever want to hear about JS
+
+[05:54:58.954] <rbuckton>
+Yes, but I also want to avoid the "death by 1,000 papercuts" that JS often is. pattern matching makes it easy to express complex things simply, which is a huge improvement to readability as it gains adoption. 
+
+[05:55:05.319] <rkirsling>
+a `match` statement is quite a comfortable space to work in, and if you ask a random JS dev about pattern matching, you'd expect that they'd view those as synonymous
+
+[05:56:43.422] <rkirsling>
+I understood the rationale of `is` to be a way to make the feature deployable in smaller phases by having patterns be a standalone concept but
+
+[05:56:54.455] <rbuckton>
+My goal isn't to shove as many things as possible into JS, my goal is to add features that remove the sharp edges from the language and improve developer productivity. To benefit various camps of developers coming _to_ JS _from_ other languages, as well as those starting from scratch.
+
+[05:57:13.493] <rbuckton>
+> <@rkirsling:matrix.org> I understood the rationale of `is` to be a way to make the feature deployable in smaller phases by having patterns be a standalone concept but
+
+That is one of its intended values, yes.
+
+[05:57:18.333] <rkirsling>
+tbh I haven't really known how I've felt about this proposal _since_ that moment
+
+[05:57:38.828] <rkirsling>
+I liked the proposal that that came as a response to
+
+[05:57:42.855] <rbuckton>
+It's a good introduction to "here is what a pattern is"
+
+[05:58:58.415] <rbuckton>
+The `let when` proposal? I had a strong dislike for the syntax in that design. It felt so convoluted. I didn't disagree with the principals it espoused though. 
+
+[06:00:27.373] <rbuckton>
+But if you want to break things down into layering in terms of a framework to build an understanding of the feature, it isn't "here is `is`, then here is all of the patterns, and finally here is `match`." It's far more nuanced.
+
+[06:01:37.647] <rkirsling>
+so in particular, I actually liked `${}` a lot, because I felt like it was really comfortable wrt how bindings work in the pattern matching constructs that I'm used to
+
+[06:01:47.338] <rbuckton>
+I see it more as "here is `is`. It lets you test a value against a pattern, and either succeeds (`true`) or fails (`false`). `match` extends this concept into multiple branches.
+
+[06:01:58.868] <rbuckton>
+> <@rkirsling:matrix.org> so in particular, I actually liked `${}` a lot, because I felt like it was really comfortable wrt how bindings work in the pattern matching constructs that I'm used to
+
+In which language?
+
+[06:01:59.657] <rkirsling>
+but that's fine, I can see that var/let/const is going to make people happier _as JS_
+
+[06:02:48.742] <rkirsling>
+like Haskell/ML, say; I found it comfortable to view binding as the default behavior and demarcate the stuff that is going to behave in a fancy way
+
+[06:03:47.800] <rkirsling>
+I also have desire for `if-let`, as a separate matter
+
+[06:04:25.984] <rbuckton>
+My biggest gripe with Rust's pattern matching syntax is that Reference vs. Binding wholly depends on whether the thing already exists in scope.
+
+[06:04:38.036] <rkirsling>
+this is a very nice phrasing, particularly if `is` really were deployed as an earlier feature
+
+[06:05:36.188] <rkirsling>
+and I mean, in that space, you'd have the ability to clearly see what seems like a clear improvement to the language as opposed to just "a new way to do all the same stuff"
+
+[06:05:36.384] <rbuckton>
+I look at `let` bindings as something you talk about first in terms of `match`, as the way to get values out of the pattern in each branch, and then you bring it back to `is` for its use with `if` and `while`, in particular.
+
+[06:08:57.812] <rbuckton>
+And, while I admit it's nowhere near as clean as `let ... in ...` in other languages, you can use `let` patterns to achieve much of the same effect:
+
+```
+// with let ... in ...
+x = let y = 1 in y + y;
+
+// with `is let`
+x = 1 is let y && y + y;
+```
+
+It's not _great_, to be fair, but it is mostly sufficient for that purpose.
+
+[06:10:26.905] <rkirsling>
+oh wow
+
+[06:10:33.528] <rkirsling>
+wouldn't've thought of that usage
+
+[06:11:15.567] <rbuckton>
+I _really_ would like some form of `let ... in ...`, but I'm happy enough with that at least being possible if not convenient.
+
+[06:14:45.027] <rbuckton>
+I too often see code like this (even as recently in some C++ code I was reviewing):
+
+```js
+let temp;
+if (foo() && (temp = bar()) && baz(temp)) {
+  ...
+}
+```
+
+where the temp variable is far divorced from its assignment. `let ... in ...` or `is let` achieves locality to the declaration. Especially when you'd rather it be declared as `const` instead:
+
+```
+if (foo() && bar() is const temp && temp && baz(temp)) {
+}
+```
+
+[06:20:20.633] <rbuckton>
+One thing I like about `let`/`const` patterns is that you can mix and match them:
+
+```
+if (obj is { x: let x, y: const y }) {
+}
+```
+
+You can't do that with binding patterns. They're either all `let` or all `const` (or `var`).
+
+[18:01:58.987] <TabAtkins>
+> <@rkirsling:matrix.org> I think you're reacting to "objectively nasty", and that's super unfortunate because I said that as a "laugh together" phrase
+
+No, I was reacting to "I'd expect to see an undeniable benefit, but I'm only seeing negatives". I provided a benefit, and it's undeniable. We can certainly argue whether the benefit is *sufficiently worthwhile*, but you can't deny that it is, indeed, a benefit of the syntax. The only response I can give to feedback like this is "this is incorrect, I'll repeat the benefit that I previously listed".
+
+[18:05:05.562] <TabAtkins>
+> <@rbuckton:matrix.org> One could also argue that we don't need `when` at all. It isn't strictly necessary as a syntactic disambiguation. We could have made `match` syntax look like this instead:
+> 
+> ```
+> match (x) {
+>   String: ...;
+>   [Number]: ...;
+>   { y: let y } and if (y.foo()): ...;
+>   if (x > 0): ...;
+>   default: ...;
+> }
+> ```
+
+I do think we should consider this actually. While I like how the final `default` clause reads, given that I've snuck `void` patterns in, it is indeed unnecessary.
+
+[18:06:07.144] <TabAtkins>
+And if rkirsling 's main objection to if patterns is how `when if(...)` looks, that would address it too.
+
+[18:06:35.808] <TabAtkins>
+(But I still don't think the aesthetics of that particular, assumed rare, case are that important to hang an objection off of.)
+
+[19:51:37.582] <ljharb>
+ftr i think the “when” is a very valuable marker, and i still don’t think we should be including void patterns here - that should be a follow on.
+
+[19:52:08.586] <ljharb>
+i don’t care how “when” is spelled ofc, but i would still prefer to use else instead of default, and that’s only possible without a bare top level if.
+
+[23:29:30.523] <rbuckton>
+I don't have a strong preference for keeping or dropping `when`, but I don't find it all that valuable. It is somewhat like having to write `function` over and over again in expression positions. Everyone was much happier when arrow functions came around and removed that burden.
+Also, if we drop `when` as the _clause_ we might be able to use `when` instead of `if` for the pattern syntax, which frees us up to use `else` instead of `default`:
+```
+const transform = point => match (point) {
+  { x: let x, y: let y } when x < y: ...;
+  { x: let x, y: let y } when x > y: ...;
+  when point.isEmpty()             : ...;
+  else                             : ...;
+}
+```
+
+
+
+2023-09-25
+[01:28:46.299] <ljharb>
+not everyone, i still prefer `function` most of the time :-)
+
+[01:29:03.135] <ljharb>
+i'm fine freeing up `when` but we don't have to drop it for that, we could come up with another word for it
+
+[03:33:00.398] <rkirsling>
+> <@tabatkins:matrix.org> No, I was reacting to "I'd expect to see an undeniable benefit, but I'm only seeing negatives". I provided a benefit, and it's undeniable. We can certainly argue whether the benefit is *sufficiently worthwhile*, but you can't deny that it is, indeed, a benefit of the syntax. The only response I can give to feedback like this is "this is incorrect, I'll repeat the benefit that I previously listed".
+
+an example of the benefit hadn't been provided...I didn't feel like you'd even listened to my concern
+
+[03:34:59.060] <rkirsling>
+so no, I was not exaggerating. I truly only could see negatives and was seeking a demonstration of why the additional functionality would be desirable and not merely a risk. you "repeating yourself" would've constituted truly speaking to me for the first time from my perspective.
+
+[03:36:37.540] <rkirsling>
+oh wow regardless of the default/else thing, if we could write `when` instead of `if`, then my subsequent and larger concern about `is` allowing "`if` patterns within `if` statement conditions" would go away
+
+[05:00:55.792] <TabAtkins>
+> <@rkirsling:matrix.org> an example of the benefit hadn't been provided...I didn't feel like you'd even listened to my concern
+
+If you feel like I hadn't sufficiently engaged with your feedback, or hadn't given sufficient justification for my reasoning, say so. That's fine to say! That way I know what it is I can actually engage with. That's my point here - your feedback wasn't engageable. Now it is; let's go straight to this point next time. ^_^
+
+[05:03:16.070] <TabAtkins>
+> <@rkirsling:matrix.org> oh wow regardless of the default/else thing, if we could write `when` instead of `if`, then my subsequent and larger concern about `is` allowing "`if` patterns within `if` statement conditions" would go away
+
+I don't quite understand what you're saying here. It sounds like you might have misread what Ron was suggesting? He was saying we could drop the `when` keyword at the start of each branch. If I'm reading you correctly, you seem to have instead understood him as saying "spell guard patterns as `when()` rather than `if()`".
+
+[05:03:43.512] <rbuckton>
+> <@tabatkins:matrix.org> I don't quite understand what you're saying here. It sounds like you might have misread what Ron was suggesting? He was saying we could drop the `when` keyword at the start of each branch. If I'm reading you correctly, you seem to have instead understood him as saying "spell guard patterns as `when()` rather than `if()`".
+
+I also made that suggestion.
+
+[05:03:57.479] <TabAtkins>
+Ah, ok, there was a lot of text so I must have skipped it.
+
+[05:04:06.262] <rbuckton>
+If you replace `if` with `when`, there's less of a concern about confusion about `if`/`else`
+
+[05:04:26.488] <TabAtkins>
+(Sorry, I've been out of action the last week because I caught COVID either at or just after TPAC.)
+
+[05:04:30.905] <rbuckton>
+And its less confusing to see `if (x is when (...))` compared to `if(x is if (...))`
+

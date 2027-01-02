@@ -1,0 +1,152 @@
+Thread 2026-07-01-01 in WHATWG
+
+2026-07-01
+[08:20:36.283] <Noam Rosenthal>
+I've made a rough refinement proposal to the platform provided behahviors after the hackfest WHATNOT, I wonder what people think
+https://github.com/MicrosoftEdge/MSEdgeExplainers/issues/1353
+
+(e.g. keithamus Luke Warlow might be interested)
+
+[08:23:13.604] <Noam Rosenthal>
+Tl;dr is to have `activationBehavior` and potentially other discrete "types" of behavior in the future. Different types of behavior can compose with each other, but each type has its own notion of what's mutually exclusive (e.g. link and button are two mutually exclusive activation behaviors)
+
+[08:37:02.348] <keithamus>
+A similar proposal was raised by microsoft around... 2023 TPAC maybe? 
+
+I am personally against the idea of static members. I don't think they're very readable, I think string values are messy and easy to make mistakes with (and silently fail if you typo either the name or the value). 
+
+This also doesn't represent the same semantics as the proposed elementinternals, which is that this isn't then switchable at runtime. 
+
+[08:37:31.554] <Noam Rosenthal>
+The static vs. attaching as internal thing is not the main idea
+
+[08:38:03.567] <keithamus>
+The main idea is the concept of a `activationBehavior`? 
+
+[08:38:25.648] <Noam Rosenthal>
+Yes, the concept that behaviors are clustered by type rather than in a general purpose array
+
+[08:38:51.395] <Noam Rosenthal>
+I'm OK with attaching them in runtime, e.g. only when an element is disconnected or with some other constraint or whatever
+
+[08:38:58.481] <keithamus>
+So we go from 1 vector member to N scalar members? 
+
+[08:40:09.180] <Noam Rosenthal>
+For now, 1 scalar member (activation), and every increase in N is speced
+
+[08:40:59.818] <keithamus>
+What shape is `ElementInternals.prototype.activationBehavior` in this case? It seems it would have to be a superset of all possible activation behaviours? i.e. it needs `href`, `formAction` and so on? What if I set `activationBehavior = 'link'` then set `internals.activationBehavior.formAction = 'POST'`? I guess nothing happens? 
+
+[08:43:02.680] <Noam Rosenthal>
+We can bikeshed on that but if it was static I think `activationBehavior` can return a `LinkBehavior` interface etc. we can find a shape for it if it's not static, e.g.
+
+```
+internals.activationBehavio.setLink({href: "/example"});
+internals.activationBehavior.setSubmit({formData: "POST"});
+```
+
+[08:43:52.631] <keithamus>
+I'm curious - as a thought experiment, how would you solve this in C++? Like if I said to you "we have HTMLButtonElement, we have HTMLLinkElement, we need a new element which is sometimes a button and sometimes a link", what would be the general shape to solve this?
+
+[08:44:26.200] <Noam Rosenthal>
+std::variant<HTMLButtonElement, HTMLLinkElement> ?
+
+[08:44:43.165] <Noam Rosenthal>
+Or an interface that both implement (old school polymorphism)?
+
+[08:45:41.933] <Noam Rosenthal>
+A variant/union is a very established concept
+
+[08:45:52.234] <keithamus>
+I imagine I would move their activation behaviours into a mixin, and have them both apply their respective mixins, then have the new element call one or the other.
+
+[08:46:50.020] <Noam Rosenthal>
+Yea sure, that's a different flavor of polymorphism
+
+[08:47:44.797] <keithamus>
+At any rate; I don't want to make JS into C++, but it seems the solutions we have for C++ significantly diverge from the solutions we're proposing for JS. 
+
+[08:48:44.428] <Noam Rosenthal>
+I don't think so? how is `activationBehavior: "submit" | "link"` different from \`std::variant\<SubmitButton | LinkButton> behavior\_`
+
+[08:49:40.789] <Noam Rosenthal>
+When I develop this in C++ I could have multiple options but I would usually try to make the types statically reflect what's possible rather than have a bunch of runtime conflict resolution/error scenarios (which is what an array can lead to)
+
+[08:50:17.156] <keithamus>
+Right but you don't do that by adding static members that assign/return strings, right?
+
+[08:51:10.097] <keithamus>
+I can't help but feel like if JS had some better intrinsics (i.e. mixins) we perhaps wouldn't be having this conversation, because the solution would be more apparent. 
+
+[08:51:38.077] <Noam Rosenthal>
+The "effective type" of a variant is an enum, and enum in JS is a string
+
+[08:52:30.991] <Noam Rosenthal>
+Also C++ doesn't really have mixins. You can do multiple inheritance but that's considered something you need to be very careful with
+
+[08:54:26.747] <Noam Rosenthal>
+Anyway I think we can solve the issue people have with providing platform-like behaviors (specifically button/link-like) to their own custom elements without having to invent new language features
+
+[08:54:35.754] <keithamus>
+Why is the effective enum in JS a string? Most languages its a number, and a lot of the older DOM code has numeric enums, with static const aliases. 
+
+[08:56:30.526] <keithamus>
+FTR I'm not advocating for `associatedBehaviour = 1` any more than `"button"`. I think both have all the same problems; which are second-order to the variant issue. Namely, that we can't really throw or tell the developer they got this wrong if it's a static member. If it's not a static member though, you inherit all of the runtime difficulty you're wanting to move away from.
+
+[08:56:37.422] <Noam Rosenthal>
+Because as an interpreted language, strings in JS are not more expensive than constant numbers. And they're much easier to extend than numeric enums
+
+[08:59:02.976] <Noam Rosenthal>
+```
+const submitBehavior = new SubmitBehavior();
+
+// Throws if element is connected
+element.internals.activation = submitBehavior;
+submitBehavior.formAction = "POST"
+```
+
+[08:59:12.794] <keithamus>
+I'm also not suggesting we invent new language features. More just lamenting at the current state of JS, I suppose.
+
+Like for example if decorators were actually shipping in JS engines, I'd imagine there'd be some proposal around built-in decorators for this.
+
+[08:59:59.851] <Noam Rosenthal>
+Yea I think I never liked either mixins or decorators TBH. They both create an implicit processing model. But it's a matter of taste
+
+[09:01:18.006] <Noam Rosenthal>
+If people want to develop in that kind of way in user space it's fine, but I think that as the platform we can be more conservative and provide the minimum needed functionality in a concise way.
+What I don't understand yet is why and how those behaviors need to be composed with user-defined behaviors and are they even on the same dimension
+
+[09:04:54.006] <keithamus>
+I think providing a mechanism that users can build their own in userland helps developers understand how the feature works, and also means there's less gymnastics when it comes to polyfills, which helps with feature adoption.
+
+[09:06:36.693] <Noam Rosenthal>
+Polyfills aside, I get that sort of conceptually but none of the explainers show how this works in practice and I fail to understand how putting platform behaviors in an open-ended array helps users build their own behaviors in userland. 
+
+[09:07:25.188] <Noam Rosenthal>
+It also *does not* explain how the platform works - because it creates a bunch of error conditions that you need to read the spec to understand
+
+[09:07:57.443] <Noam Rosenthal>
+In the platform you likely have only one activation behavior, so allowing you to put several in an array un-explains it
+
+[09:08:40.235] <keithamus>
+I don't disagree but I think the array came from the idea that developers will combine behaviours, e.g. the button/link case. 
+
+[09:11:24.205] <Noam Rosenthal>
+behaviors are still combinable here, e.g. activation and replaced-content can be separate behaviors. Then we can decide if "link" is mutually exclusive from button or not, and then it can be "buttonBehavior" and "linkBehavior" (what happens when you click it though?). I think allowing a "link-button" in one element is more harm than good but I can be persuaded otherwise
+
+[09:13:25.742] <Noam Rosenthal>
+If the platform can safely provide a "button link" by combining those two behaviors, then absolutely they should be composed in this API. My impression from the use cases is that this type of composability is more of a neat idea than something that's actually sought out
+
+[09:40:03.161] <Luke Warlow>
+> <@keithamus:matrix.org> FTR I'm not advocating for `associatedBehaviour = 1` any more than `"button"`. I think both have all the same problems; which are second-order to the variant issue. Namely, that we can't really throw or tell the developer they got this wrong if it's a static member. If it's not a static member though, you inherit all of the runtime difficulty you're wanting to move away from.
+
+Just to re-iterate the current design doesn't solve essentially any of the runtime 'issues' and I think they're exaggerated.
+
+[09:42:16.544] <Luke Warlow>
+Fwiw I still lean towards a truly dynamic rather than static or one time dynamic system
+
+[09:50:03.091] <Noam Rosenthal>
+Yea none of this change is opinionated about dynamism/mutability. I don't have a strong opinion on that. I suggested "only change when disconnected" but it's orthogonal
+

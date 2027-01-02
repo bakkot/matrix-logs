@@ -1,0 +1,1264 @@
+2019-04-02
+[10:00:33.000] <sewardj>
+lth: currently tidying up some loose ends from the stackmap stuff
+
+[10:01:02.000] <sewardj>
+lth: re bug 1533705, are you happy for me to continue that with the patch more or less as it is?
+
+[10:01:03.000] <firebot>
+https://bugzil.la/1533705 — NEW, jseward⊙ao — Baldr: for instance function calls, don't redundantly re-state the arg types
+
+[10:35:36.000] <lth>
+uh
+
+[10:36:50.000] <lth>
+oic
+
+[10:37:14.000] <lth>
+sewardj: its probably ok the way it is, it's very tightly focused
+
+[10:37:44.000] <lth>
+sewardj: there are some alternatives but they seem overly complicated
+
+[10:38:15.000] <lth>
+(eg, one could #define names for the various arguments, eg AtomicWaitExpectedArg, and then use that in the indexing expression)
+
+[10:38:37.000] <lth>
+(and then one would #define names for the number of args, eg AtomicWaitNumArgs, and then assert that that is the expected value in the code)
+
+[10:39:03.000] <lth>
+(this would more or less completely prevent dumb bugs)
+
+[10:40:28.000] <sewardj>
+lth: ok.  thx.  I'll continue with it, then.
+
+[20:35:46.000] <sstangl>
+nbp: we've been asked to uplift ARM64 Ion to Beta. Please make sure to land future patches against it as well, since that will be the main source of crashing!
+
+
+2019-04-03
+[09:30:47.000] <nbp>
+sstangl: ok, we should then double check that any patches landed since we forked also got uplifted.
+
+[10:46:39.000] <lth>
+bbouvier: do you know if all of the cranelift backend is set up to handle irreducible flow graphs?
+
+[10:46:46.000] <lth>
+i see the dominator tree computation handles it
+
+[10:46:50.000] <lth>
+but no other comments
+
+[10:46:53.000] <lth>
+so, curious...
+
+[12:36:03.000] <bbouvier>
+lth, no idea
+
+[12:36:09.000] <lth>
+;0
+
+[12:36:21.000] <lth>
+I mean, :)
+
+[12:37:42.000] <bbouvier>
+unexpected surprised wink
+
+[12:38:20.000] <lth>
+hehe
+
+
+2019-04-04
+[14:09:50.000] <nbp>
+sstangl: lth: I am thinking of replacing the writeCodePointer by a writeJumpTable function. Does that sounds resonable to you?
+
+[14:10:30.000] <nbp>
+our current implementation is writting one pointer at a time in the assembler buffer, and I am thinking and changing that to write the full table at once.
+
+[20:26:06.000] <lth>
+nbp: probably fine, what's in wasmbaselinecompiler was just cargo-culted from wasmioncompiler, iirc
+
+[22:50:29.000] <sstangl>
+nbp: It's probably OK, but that's a lot of work for the MacroAssembler to be doing. Usually MacroAssembler gets nice compartmentalized things that don't know too much about the surrounding context. "writeJumpTable" sounds like it needs to know *everything* about the surrounding context. But I don't know what the end result would look like, so maybe that
+
+[22:50:29.000] <sstangl>
+would make sense.
+
+
+2019-04-05
+[11:34:59.000] <lth>
+bbouvier: do you know this one?
+
+[11:35:02.000] <lth>
+"patch for `target-lexicon` in `https://github.com/rust-lang/crates.io-index` did not resolve to any crates"
+
+[11:35:20.000] <bbouvier>
+lth, yep, glandium overrode the dependencies :/
+
+[11:35:36.000] <lth>
+good grief
+
+[11:35:37.000] <bbouvier>
+https://searchfox.org/mozilla-central/source/.cargo/config.in#25-28
+
+[11:36:13.000] <bbouvier>
+lth, i tried to update target-lexicon in tree, but this requires an update of target-lexicon in Cranelift, which requires an update of faerie to the same version of target-lexicon, which requires a release by their maintainer...
+
+[11:36:14.000] <bbouvier>
+...
+
+[11:36:19.000] <bbouvier>
+... who didn't do it :/
+
+[11:36:33.000] <bbouvier>
+https://github.com/m4b/faerie/pull/73
+
+[11:37:49.000] <lth>
+/me thought that the fabulous cargo packaging system would take care of stupid problems like these
+
+[11:38:02.000] <bbouvier>
+nopenopenope
+
+[11:38:53.000] <lth>
+what kind of insanity is it to override this for the purpose of something ARMish anyway when cranelift doesn't support arm?
+
+[11:39:06.000] <lth>
+foo
+
+[11:39:45.000] <bbouvier>
+add to that that we were not warned about this change, so figuring it out in the first place took some time
+
+[11:40:25.000] <bbouvier>
+anyway, i expect we can just move to a fork of faerie if a new release of faerie isn't done soon
+
+[11:40:33.000] <bbouvier>
+it would be unfortunate, but that would unlock us
+
+[11:41:39.000] <lth>
+so what can i do right here right now to not be blocked by this?
+
+[11:43:12.000] <bbouvier>
+not sure
+
+[11:43:24.000] <bbouvier>
+there might be something to do with local linking (cranelift and faerie), but that's a mess
+
+[11:43:34.000] <lth>
+/me rebases to before glandium's change
+
+[11:43:45.000] <bbouvier>
+yeah, that works too :)
+
+
+2019-04-08
+[12:12:38.000] <sewardj>
+jandem: ping
+
+[12:12:52.000] <jandem>
+sewardj: pong
+
+[12:13:22.000] <sewardj>
+jandem: src/jit/Lowering.cpp: CanEmitCompareAtUses()
+
+[12:14:45.000] <sewardj>
+jandem: this loop is kinda hard to understand.  From mechanically transforming it, I think it means "there's only one use and it must satisfy isTest()", yes?
+
+[12:15:11.000] <sewardj>
+(specifically, is the "only one use" inference correct?)
+
+[12:16:59.000] <jandem>
+sewardj: yeah that seems correct 
+
+[12:17:54.000] <sewardj>
+jandem: would you mind if I replaced it with some more obvious code?  I have to mess with it anyway
+
+[12:18:08.000] <jandem>
+sewardj: what do you think would be more obvious?
+
+[12:20:00.000] <jandem>
+i'd suggest removing the loop and instead check if (iter != ins->usesEnd()) { return false; | at the end
+
+[12:20:33.000] <sewardj>
+https://paste.fedoraproject.org/paste/UBzUB-bviVsTGi6O~dE0Zw
+
+[12:21:20.000] <sewardj>
+jandem: that is derived by peeling off the first iteration of the loop and then doing constant propagation etc.  I'd need to re check it.
+
+[12:21:37.000] <jandem>
+sewardj: sounds good to me
+
+[12:21:47.000] <sewardj>
+it removes the loop and the boolean var
+
+[12:22:05.000] <sewardj>
+jandem: k, thx
+
+[12:24:13.000] <jandem>
+thanks for simplifying
+
+[16:05:07.000] <sewardj>
+Hmm, no audio here.
+
+[16:10:40.000] <lth>
+sewardj: you're spamming the channel with white noise
+
+[16:10:50.000] <sewardj>
+lth: still?
+
+[16:10:55.000] <lth>
+yes
+
+[16:11:19.000] <lth>
+better
+
+[16:11:23.000] <sewardj>
+ok
+
+[16:48:46.000] <sewardj>
+lth: what's the paper about regalloc, that you were referring to in the call?
+
+[16:49:13.000] <lth>
+http://www.rw.cdl.uni-saarland.de/~grund/papers/cc06-ra_ssa.pdf
+
+[17:15:02.000] <nbp>
+lth: interesting read, thanks for sharing.
+
+[17:15:06.000] <nbp>
+lth++ ^
+
+[17:15:37.000] <lth>
+bbouvier++ since he's the one who passed it to me :)
+
+[17:25:23.000] <nbp>
+I never understood why register allocators always considered spilling as a special case.
+
+[17:27:36.000] <nbp>
+A register allocator is also in charge of allocating the stack space. (which is just another form of memory, like registers)
+
+[17:28:55.000] <nbp>
+For example, why don't we spill to zmm registers ?!
+
+[17:29:48.000] <nbp>
+ok, this is non-addressable, but this is memory which might be easier to spill at once to the stack if needed.
+
+[17:33:17.000] <sewardj>
+nbp: gcc-8 on s390 spills int regs into FP regs :-/
+
+[17:33:37.000] <sewardj>
+(your useless fact for the day :)
+
+[17:34:04.000] <nbp>
+sewardj: I guess that's a good news, I won't have to invent it my-self then :)
+
+[17:35:55.000] <iain>
+IBM's Java JIT used to spill 32-bit values into the high half of registers when running 32-bit code on 64-bit s390 hardware, until it turned out to be more trouble than it was worth.
+
+[17:38:16.000] <nbp>
+clever people :)
+
+[17:38:44.000] <nbp>
+I wonder what "more trouble" means, and if this could have been solved with a better design.
+
+[17:40:28.000] <iain>
+Having spent time maintaining the register allocator afterwards, I can confidently say that there was plenty of room for better design.
+
+[17:42:41.000] <iain>
+My impression is that it added a lot of code complexity for very little performance gain, which went away when you ran 64-bit code.
+
+[17:43:49.000] <iain>
+Last I checked, the s390 hardware team still recommended spilling to vector registers, although I'm not aware of anybody who actually did so.
+
+
+2019-04-09
+[08:16:41.000] <sewardj>
+jandem: ping
+
+[08:20:12.000] <jandem>
+sewardj: pong
+
+[08:21:00.000] <sewardj>
+jandem: For MIR->LIR lowering, what do the useRegister* functions mean/do?
+
+[08:21:19.000] <sewardj>
+jandem: eg in  LWasmSelect(useRegisterAtStart(ins->trueExpr()), use(ins->falseExpr()), useRegister(ins->condExpr()));
+
+[08:21:54.000] <sewardj>
+jandem: I have to create a new LIR node, and I have to (I assume) wrap each operand with one of the use* functions
+
+[08:22:27.000] <sewardj>
+Do they describe how the node interacts with its assigned registers?
+
+[08:23:02.000] <jandem>
+sewardj: see https://searchfox.org/mozilla-central/source/js/src/jit/shared/Lowering-shared.h#92-107
+
+[08:23:54.000] <sewardj>
+jandem: oh (sorry) I did look for documentation, but didn't find that
+
+[08:24:45.000] <jandem>
+sewardj: np, I remembered reviewing bbouvier's patch adding that comment
+
+[08:25:10.000] <jandem>
+oh hm that was 5 years ago
+
+[08:26:27.000] <sewardj>
+jandem: so "atStart" is "reads this register for the last time before writing any others"
+
+[08:26:56.000] <jandem>
+before writing any defs/temps, but thosse are the only registers you should write to, so yes
+
+[08:27:00.000] <sewardj>
+and "not atStart" is "reads this reg, but others may have been written beforehand"
+
+[08:27:22.000] <sewardj>
+/me is reminded of gcc "earlyclobber" specs in inline assembly
+
+[08:27:42.000] <jandem>
+yeah, atStart means it's fine to use the same register for a def or temp
+
+[08:28:15.000] <sewardj>
+jandem: also .. defineReuseInput .. eg defineReuseInput(lir, ins, LWasmSelect::TrueExprIndex)
+
+[08:28:41.000] <sewardj>
+jandem: does that specify the output register to be the same as the specified input register?
+
+[08:30:20.000] <jandem>
+sewardj: yeah, it's useful for typical x86 instructions using same input/output for example
+
+[08:31:43.000] <sewardj>
+jandem: thanks.  I am still unclear of the (possibly many) ways I can create wrong code by giving wrong annotations here, but let's see :)
+
+[08:33:12.000] <jandem>
+:)
+
+[08:35:41.000] <sewardj>
+jandem: (sorry) and what's the difference between useRegister* and use* (iow, what does the Register part signify?)
+
+[08:37:57.000] <jandem>
+sewardj: if you use use() it could be a stack slot
+
+[08:38:14.000] <sewardj>
+ok, so useRegister forces the operand into a register, then 
+
+[08:38:43.000] <jandem>
+yeah
+
+[08:38:56.000] <sewardj>
+k
+
+
+2019-04-10
+[07:49:49.000] <jandem>
+djvj: review ping
+
+[08:22:18.000] <sewardj>
+jandem: ping
+
+[08:33:17.000] <jandem>
+sewardj: pong 
+
+[08:47:26.000] <sewardj>
+jandem: I'm trying to understand the division of work between {Lowering,CodeGenerator}-{x86,x64,x86-shared}.cpp
+
+[08:48:22.000] <sewardj>
+jandem: in particular .. the -shared- variants: is that to generate code that is the same on 32- vs 64-bit ?
+
+[08:48:38.000] <jandem>
+sewardj: best is to keep it in the generic files, CodeGenerator/Lowering.cpp
+
+[08:48:50.000] <jandem>
+if you need platform specific code consider hiding it in masm methods
+
+[08:49:04.000] <jandem>
+if that's still not sufficient, x86-shared is for x86 + x64 
+
+[08:49:17.000] <sewardj>
+jandem: yes but -- I am trying to understand the rationale for what exists already
+
+[08:49:25.000] <jandem>
+if you need different code on x86 and x64 uses the x86 and x64 files
+
+[08:55:24.000] <sewardj>
+jandem: so, writing stuff like "if (sizeof(void*)==8) {..} else {..}" to choose different paths for 32- vs 64-bit targets, is not allowed, correct?
+
+[08:56:08.000] <sewardj>
+And the different paths should instead go in x86 or x64-specific files, yes?
+
+[08:56:37.000] <jandem>
+sewardj: in general no. For your use case I suspect a masm method might work, then implement in MacroAssembler-*.h for different platforms
+
+[08:56:43.000] <jandem>
+right
+
+[09:00:15.000] <sewardj>
+jandem: ok
+
+[13:17:35.000] <djvj>
+jandem: sorry, must have missed this last one.
+
+[13:21:46.000] <jandem>
+djvj: np
+
+
+2019-04-12
+[10:04:17.000] <sewardj>
+jandem: ping
+
+[10:45:44.000] <jandem>
+sewardj: pong
+
+[10:46:10.000] <sewardj>
+jandem: it's a good question you ask.  
+
+[10:46:22.000] <sewardj>
+jandem: I think the Lowering can probably be unified
+
+[10:46:34.000] <sewardj>
+(and I wasn't sure why it wasn't already)
+
+[10:46:47.000] <sewardj>
+jandem: but the CodeGen might be a bit more difficult
+
+[10:47:12.000] <jandem>
+sewardj: can we use masm.cmp32move32 or something similar?
+
+[10:47:20.000] <sewardj>
+jandem: in particular, for your suggested masm.cmp32move32, I am unsure how that would work out for mips
+
+[10:47:30.000] <sewardj>
+because there are no condition codes there iiuc
+
+[10:47:40.000] <jandem>
+we don't support mips and are considering removing it, so don't worry about that
+
+[10:48:04.000] <sewardj>
+jandem: ok.
+
+[10:48:37.000] <sewardj>
+jandem: just so i'm clear .. masm.cmp32move32 doesn't currently exist, right?  I didn't find any such thing when grepping
+
+[10:49:08.000] <jandem>
+sewardj: https://searchfox.org/mozilla-central/source/js/src/jit/MacroAssembler.h#1627-1633
+
+[10:50:22.000] <sewardj>
+jandem: ok, good
+
+[10:50:44.000] <sewardj>
+jandem: my only concern is on x86-32 .. for my test cases, all 4 operands are in memory
+
+[10:50:58.000] <sewardj>
+and none of the generated insns is a simple "load"
+
+[10:51:29.000] <sewardj>
+Would using  cmp32Move32 require explicitly loading values from memory into registers beforehand?
+
+[10:53:14.000] <jandem>
+sewardj: there's a cmp32Move32 overload that takes the "rhs" as address at least.. the "lhs" and "dest" arguments need to be registers anyway, so the question is about the "src" value right?
+
+[10:54:53.000] <sewardj>
+jandem: hmm, I'm guessing here.  Let me try to get a test case with the existing patch ..
+
+[10:57:31.000] <sewardj>
+jandem: https://colle.delire.party/?877790dacfc5df24#MIukp1V/7F4/K6W5fwgpIAgJpki9GrMogJxS3aw1ko0=
+
+[10:58:24.000] <sewardj>
+jandem: given that this is a perf fix, I wouldn't want to generate code any worse than that
+
+[10:58:47.000] <jandem>
+ok so we could add a cmp32move32 overload that also has the src argument as Address
+
+[10:59:29.000] <jandem>
+and in CodeGenerator we can then call one of the overloads
+
+[11:00:02.000] <sewardj>
+jandem: wouldn't it need to have 3 of the 4 operands as Address?
+
+[11:00:05.000] <sewardj>
+/me looks again
+
+[11:00:34.000] <jandem>
+no because the lhs needs to be a Register for a cmp, and dest needs to be a Register too
+
+[11:01:06.000] <sewardj>
+yeah, I think I agree.  Ok.  I'll give it a try.  Thanks!
+
+[11:02:18.000] <jandem>
+sewardj: it's a bit annoying because there are 4 combinations of src/rhs Register/Address. Maybe some of them could call the same overload with an extra register load first
+
+[11:02:41.000] <jandem>
+another thought is that with Cranelift happening soonish, maybe doing the simple thing is good enough for now
+
+[11:05:51.000] <sewardj>
+jandem: commoning up the Lowering looks low risk; the CodeGen side is potentially more difficult
+
+[11:05:56.000] <sewardj>
+I'll try
+
+[11:06:45.000] <jandem>
+great, thanks
+
+[12:46:50.000] <nbp>
+For what is worth, I think we should generate the Lowering & CodeGenerator code out of a common code.  The Lowering is currently used as a register selection for the CodeGenerator, and therefore if we could infer what registers are expected then we could derive the LIR structure from the CodeGenerator code.
+
+[12:47:46.000] <nbp>
+This would also solve the issue for pre-selecting ABI allocations based on the CodeGen.
+
+[12:48:15.000] <nbp>
+and help move all conditions to the Lowering to make sure we do not have temp registers reserved while not being used.
+
+[17:49:59.000] <sewardj>
+jandem: still around?
+
+
+2019-04-15
+[14:58:54.000] <nbp>
+jandem: tcampbell: isn't the problem of TI that writting TI functions is hard?
+
+[14:59:20.000] <nbp>
+mostly because this implies going over all the checks and figuring out what could be altered from the context?
+
+[15:00:39.000] <jandem>
+nbp: a big part is that the invariants aren't super clear/obvious. This is where we think simplifying the interface and using the type system more will help
+
+[15:01:29.000] <nbp>
+jandem: From my point of view, the problem is that clear/obvious implies knowing JavaScript well.
+
+[15:01:36.000] <nbp>
+jandem: and I do not.
+
+[15:02:38.000] <nbp>
+I sugested to tcampbell that we should take a different approach to the clear/obvious problem.
+
+[15:03:10.000] <nbp>
+Currently TI is composed of tons of ""questions"" (functions) which would be moved to the TISnapshot.
+
+[15:05:01.000] <nbp>
+My suggestion is to have specific locations for asking questions, which literally are the sequence of CacheIR instruction which are composing any interpreter opcode.
+
+[15:07:44.000] <jandem>
+I think things like CacheIR => MIR is what we want long term, but the proposed refactoring would be improve things considerably short-term in a relatively low-risk way
+
+[15:07:51.000] <jandem>
+s/be //
+
+[15:31:30.000] <tcampbell>
+I think the hard part about writing TI functions is being unnecessarily clever. Having more ergonomic APIs goes a huge way. We can than use those APIs to replicate the clever perf tricks in more robust ways
+
+[15:32:18.000] <tcampbell>
+eg. if we use a transaction mechanism instead of manually peeking TI, we can get the code generated with far less maintainance risk
+
+[16:13:10.000] <nbp>
+tcampbell: the transaction aspect is one optimization aspect.
+
+[16:14:04.000] <nbp>
+tcampbell: My understanding is that you want to have some-kind of membrane through which objects are being manipulated such that all queries are recorded.
+
+[16:14:51.000] <nbp>
+My suggestion is always the same, we should not have to query complex things.
+
+[16:15:52.000] <nbp>
+My point is that all these questions are questions which already exists in some forms, and are lifted out of the generated code, or added as guards.
+
+[16:16:21.000] <nbp>
+Therefore, they should be materialized in the code as well. (even if they are 0-size structures)
+
+[16:16:54.000] <nbp>
+The semantic of the language does not change between the interpreter and IonMonkey.
+
+[16:17:38.000] <nbp>
+Thus, we should be able to follow the branches of the interpreter and unroll it based on lookup branches … and keep unroll & backtrack.
+
+
+2019-04-16
+[07:34:14.000] <sewardj>
+jandem: I think I have it working now.  It does require a 4-way choice in the code generator, though.
+
+[07:34:45.000] <sewardj>
+jandem: given the complexities of getting the register stuff right, are you happy to review it?
+
+[07:34:57.000] <sewardj>
+s/register/operand
+
+[07:41:02.000] <sewardj>
+/me -> errands, back around 11
+
+[07:49:35.000] <jandem>
+/me too late
+
+[13:01:45.000] <bbouvier>
+sewardj, hey, do you want to review https://github.com/CraneStation/cranelift/pull/737 ? This is a small readability change over code you've written in the past
+
+[13:04:44.000] <sewardj>
+bbouvier: yes, I can review if you want
+
+[13:50:23.000] <bbouvier>
+sewardj, yes please, that'd be nice
+
+[13:52:05.000] <sewardj>
+bbouvier: can you request review from me, then?
+
+[13:52:28.000] <bbouvier>
+oh yeah sure!
+
+[13:53:16.000] <bbouvier>
+sewardj, well, actually i can't select your username from the review field, i don't know why :/
+
+[13:56:58.000] <sewardj>
+bbouvier: "julian-seward1"
+
+[13:58:47.000] <bbouvier>
+sewardj, no, the problem is that Github won't allow me entering something else than one of the members of the CraneStation github team, it seems
+
+[13:58:56.000] <bbouvier>
+so i can't put your user name, or Lars' one, even
+
+[13:59:19.000] <bbouvier>
+sunfish, do you know how we can add new reviewers to Cranelift?
+
+[14:18:02.000] <sewardj>
+bbouvier: ah, i see
+
+[15:42:35.000] <sunfish>
+bbouvier: does github need them to be either "collaborators" or "team" members before they can review?
+
+[15:42:49.000] <sunfish>
+if so, that's totally doable
+
+[15:45:18.000] <bbouvier>
+sunfish, i think so
+
+
+2019-04-17
+[12:02:27.000] <sewardj>
+bbouvier: ping
+
+[12:02:36.000] <bbouvier>
+sewardj, hi
+
+[12:03:21.000] <sewardj>
+bbouvier: does the Cranelift pipeline (for wasm) support table.grow?  I suspect not, but thought I should ask ..
+
+[12:04:43.000] <bbouvier>
+sewardj, no indeed
+
+[12:05:00.000] <sewardj>
+bbouvier: k, thx
+
+[12:05:31.000] <bbouvier>
+sewardj, i'm curious why you ask: are you working on this?
+
+[12:11:32.000] <sewardj>
+bbouvier: no; I was just fixing a bug (1541357) to track a trivial specification change for table.grow, and I fixed the baseline and Ion pipes, but was wondering if I needed to fix the Crane one too
+
+
+2019-04-18
+[08:09:58.000] <sewardj>
+jandem: thanks for the review!
+
+[09:07:27.000] <jandem>
+sewardj: np! nice patch
+
+
+2019-04-22
+[15:45:11.000] <sewardj>
+/me confused about when the next wa call is.  Is it now, or next week?
+
+
+2019-04-23
+[06:10:38.000] <sewardj>
+lth: ping
+
+[06:11:53.000] <lth>
+sewardj: pong
+
+[06:12:52.000] <sewardj>
+lth: thanks for the table.grow-arg-swap review.  I also have a patch to implement table.fill in progress, and I have a question ..
+
+[06:13:02.000] <sewardj>
+lth: (bug 1507492)
+
+[06:13:04.000] <firebot>
+https://bugzil.la/1507492 — ASSIGNED, jseward⊙ao — Implement table.fill instruction and Table.fill JS API
+
+[06:13:14.000] <lth>
+yes...
+
+[06:13:38.000] <sewardj>
+lth: iiuc, the exception semantics are to be: check first (for out-of-bounds) before writing anything.
+
+[06:13:42.000] <sewardj>
+Is that right?
+
+[06:13:48.000] <lth>
+no
+
+[06:13:50.000] <sewardj>
+(as opposed to "do as much as you can")
+
+[06:13:57.000] <lth>
+that is, i don't think so
+
+[06:14:08.000] <lth>
+but perhaps i misread something in the spec
+
+[06:14:10.000] <lth>
+/me looks
+
+[06:14:29.000] <sewardj>
+I had difficulty building the spec doc and had to try and infer this from the diffs
+
+[06:15:31.000] <lth>
+https://github.com/WebAssembly/reference-types/blob/master/interpreter/exec/eval.ml#L219
+
+[06:15:40.000] <lth>
+two cases, base case and general case
+
+[06:16:14.000] <sewardj>
+/me looks
+
+[06:17:59.000] <lth>
+the fill, if it has work left to do, decays into a table.set and another fill with one less thing to do
+
+[06:18:03.000] <lth>
+the set performs bounds checking
+
+[06:19:01.000] <lth>
+on the other side, if the base case finds there's no more work to do *but* the index is greater than length (not greater-or-equal) then it too traps
+
+[06:19:28.000] <lth>
+this should be analogous to how memory.fill works now (it was rewritten to have this behavior recently)
+
+[06:19:41.000] <sewardj>
+Yes, so incremental checking
+
+[06:19:53.000] <sewardj>
+The ML is a bit confusing (to my inexperienced eye)
+
+[06:19:54.000] <lth>
+right
+
+[06:19:56.000] <sewardj>
+This list ..
+
+[06:19:57.000] <lth>
+no kidding
+
+[06:20:05.000] <sewardj>
+TableFill x, Num (I32 0l) :: Ref r :: Num (I32 i) :: vs' 
+
+[06:20:18.000] <sewardj>
+Is that intended to be the top few elements of the value stack?
+
+[06:20:23.000] <sewardj>
+Or the insn stream?
+
+[06:20:35.000] <sewardj>
+No, must be value stack(?)
+
+[06:21:06.000] <sewardj>
+oh, it's a pair (insn, top of value stack)
+
+[06:21:54.000] <lth>
+yes, the list value on the right is the value stack
+
+[06:22:20.000] <sewardj>
+ok.  The reason I was confused is that (at first glance) it shows the args the "wrong" way around.
+
+[06:22:24.000] <sewardj>
+But it makes sense now
+
+[06:22:44.000] <sewardj>
+k.  I will do that.  I have the C++ working but need to write a full set of test cases
+
+[06:23:11.000] <lth>
+ok
+
+[06:23:22.000] <lth>
+there should be a few in the proposal repo
+
+[06:23:42.000] <sewardj>
+oh, ok.  I'll check there
+
+[06:23:51.000] <lth>
+https://github.com/WebAssembly/reference-types/blob/master/test/core/table_fill.wast
+
+[06:24:26.000] <sewardj>
+ah, cool. thx.
+
+[06:25:26.000] <sewardj>
+lth: also, the dav1d (select code gen) thing, I am trying to land today.  It looked a bit orangey on try on Thursday so I didn't push it then.
+
+[06:25:45.000] <lth>
+cool
+
+[06:50:53.000] <sewardj>
+lth: in that test case, there are a bunch of "ref.host <N>", which I've never seen before -- I assume some way to create a constant ref?
+
+[06:50:59.000] <sewardj>
+Do we have anything equivalent?
+
+[06:51:13.000] <lth>
+/me looks
+
+[06:52:37.000] <lth>
+those are references to host objects
+
+[06:52:52.000] <lth>
+when these are rewritten for our harness they would just be distinct js objects i think
+
+[06:53:12.000] <sewardj>
+yes, afaics they just need to be distinct and support equality comparison
+
+[06:53:15.000] <lth>
+righto
+
+[06:53:44.000] <lth>
+with your new ml skillz you can perhaps dig into the reference interpreter in the worst case...
+
+[06:54:02.000] <sewardj>
+ha!  I avoided it like the plague when I was a grad student :)
+
+[06:54:08.000] <sewardj>
+but yes.
+
+[07:14:55.000] <jandem>
+djvj: review ping
+
+[07:38:20.000] <sewardj>
+jandem: (not important) do you know offhand, whether we do (generate code with) stack probes at 2048 bytes below the stack pointer?
+
+[07:40:51.000] <jandem>
+sewardj: https://searchfox.org/mozilla-central/rev/f46e2bf881d522a440b30cbf5cf8d76fc212eaf4/js/src/jit/MacroAssembler.cpp#3641
+
+[07:42:18.000] <sewardj>
+jandem: thx!
+
+[07:42:27.000] <jandem>
+np!
+
+[13:04:39.000] <jandem>
+nbp: just stumbled on bug 1446819 again. Should we go ahead and remove the workaround?
+
+[13:04:41.000] <firebot>
+https://bugzil.la/1446819 — ASSIGNED, nicolas.b.pierron⊙mc — Crash [@ mozalloc_abort] with UNIMPLEMENTED abort message and Debugger
+
+[13:05:46.000] <nbp>
+jandem: are you testing on ARM64?
+
+[13:06:34.000] <jandem>
+nbp: no, I mean I noticed this code and thought "why didn't we fix it properly yet?", then found the bug again :)
+
+[13:08:08.000] <nbp>
+oh ok.
+
+[13:08:25.000] <nbp>
+Yes, I was waiting on fuzzers feedback ar they were the one reporting it initially.
+
+[13:08:41.000] <nbp>
+I wanted to know if the issue still exists before removing the work-around.
+
+[13:09:17.000] <nbp>
+decoder: ^ When do you expect you will have time to test this revert patch?
+
+[13:09:39.000] <decoder>
+nbp: checking
+
+[13:11:39.000] <decoder>
+i will do it now. it is just very time consuming and expensive for us to test patches like this
+
+[13:11:55.000] <decoder>
+landing and waiting for the issue to pop up again is most of the time more useful
+
+[13:12:03.000] <nbp>
+decoder: I am fine if this comes later, and tested with other patches.
+
+[13:12:25.000] <nbp>
+decoder: ok, then I will ask for review, and land it.
+
+[13:12:31.000] <decoder>
+okay sgtm :)
+
+[13:49:36.000] <bbouvier>
+Mr Stack Maps, bring me a dream 🎵
+
+[13:50:54.000] <sewardj>
+/me is unsure what to make of that
+
+[13:51:43.000] <sewardj>
+Is there an official Stackmaps Song that I should be aware of?
+
+[13:53:26.000] <bbouvier>
+you have to sing it on the air of https://www.youtube.com/watch?v=CX45pYvxDiA
+
+[13:53:41.000] <bbouvier>
+(i thought of this when i read "mr stack maps" in a bug :))
+
+[13:54:41.000] <sewardj>
+bbouvier: nice!  I am afraid that exceeds my available skillz, though
+
+
+2019-04-24
+[08:19:45.000] <lth>
+/me goes to a cafe with a pile of papers, back in a while
+
+[08:49:32.000] <bbouvier>
+sewardj, gentle review ping on https://github.com/CraneStation/cranelift/pull/737 please? :)
+
+[08:49:49.000] <bbouvier>
+(it's mostly renaming)
+
+[08:52:36.000] <sewardj>
+bbouvier: hi, yes.  Will do today.
+
+[08:52:57.000] <bbouvier>
+thank you!
+
+[09:06:28.000] <bbouvier>
+lth, hi! (FYI) it seems that we don't even need to ask for reviews when we bump Cranelift versions in Spidermonkey, since there have been reviews on the github side
+
+[09:06:44.000] <bbouvier>
+lth, enjoy your coffee and papers!
+
+[09:33:54.000] <sewardj>
+It kinda sounds like something from a spy novel set in Vienna in 1907 :)
+
+[09:51:23.000] <jandem-away>
+nbp: ping
+
+[09:51:33.000] <nbp>
+jandem-away: pong
+
+[09:51:35.000] <nbp>
+jandem: ^
+
+[09:52:53.000] <jandem>
+nbp: hey I wanted to discuss code coverage in the interpreter.. I think the use for Ion we can only do in the compiler, the other uses are: shell tests/flag, browser coverage data, is that right?
+
+[09:54:00.000] <nbp>
+jandem: the code coverage for Ion is only the one collected by Baseline. When doing the code coverage builds / debugger instrumentation, then we have Interpreter + Baseline.
+
+[09:54:12.000] <nbp>
+jandem: and shell flag, yes.
+
+[09:54:44.000] <nbp>
+jandem: These are used to generate code coverage reports for our mochitest as well as our jsm.
+
+[09:55:36.000] <nbp>
+jandem: another solution would be to eagerly baseline compile if you do not want to bother with instrumenting the generated interpreter.
+
+[09:55:41.000] <jandem>
+nbp: ok, I'm interested in the code coverage builds and debugger. It would be unfortunate to emit code for it in all builds. How does the debugger use it? I was thinking about having an environment variable or API to set a "might use code coverage" flag early enough
+
+[09:56:59.000] <nbp>
+jandem: The debugger set a flag on the runtime/compartment that it is observing and that it require code coverage info. https://searchfox.org/mozilla-central/source/js/src/vm/Realm.cpp#828
+
+[09:57:05.000] <nbp>
+(realm)
+
+[09:58:24.000] <jandem>
+nbp: hm one option would be to have a patchable jump/call. I was hoping we could avoid it but sounds like we can't
+
+[09:58:52.000] <jandem>
+nbp: I don't want to eagerly baseline compile because Ion bailouts etc should eventually resume in the interpreter, so we have to support it somehow
+
+[10:01:54.000] <nbp>
+jandem: I wonder if making a call would have big perf impact.
+
+[10:02:43.000] <nbp>
+oh, if Ion bailout to baseline, then this might become a problem for detecting non-taken branches :/
+
+[10:03:36.000] <jandem>
+nbp: one option is a patchable jump/call to a trampoline where we check script->hasScriptCounts() inline and else do a callWithABI. I hope the perf hit will be ok considering it's opt-in
+
+[10:03:48.000] <nbp>
+jandem: ^ Ion has a FirstUse bailout which is used to bailout on non-taken branches. However, when we bailout we are expected to increment the block counter to prevent us from recompiling a FirstUse bailout in the next recompilation.
+
+[10:04:23.000] <nbp>
+jandem: That would be ok, as long as we do not stay too long in the interpreter.
+
+[10:05:22.000] <nbp>
+so, only the init would be conditional on hitting Baseline entry(s)
+
+[10:05:47.000] <nbp>
+and then the increment would be conditionned by having something to store anywhere.
+
+[10:06:37.000] <nbp>
+I guess I should revisit the Off-Thread-Code-Coverage collection idea. where the main thread is pushing in a circular buffer which is periodically flushed off-thread.
+
+[10:07:22.000] <nbp>
+Oh … and could trigger baseline / Ion compilation too, while remaining off-thread, sounds even more interesting now :)
+
+[10:07:43.000] <jandem>
+nbp: for patching we would need a single flag "is code coverage for debug enabled anywhere". I think I have to do refactoring for that
+
+[10:08:00.000] <jandem>
+not just the flag, also the point where we set/clear it
+
+[10:09:43.000] <nbp>
+jandem: look at the callee of https://searchfox.org/mozilla-central/source/js/src/vm/Realm.cpp#828 , these are your 3 flags.
+
+[10:10:16.000] <jandem>
+nbp: yeah but I want one flag on the runtime with a setter so I can toggle there :)
+
+[10:10:59.000] <jandem>
+nbp: hm, when the debugger is used we already need to handle breakpoints/stepping, maybe I can handle code coverage for jump targets there.. that would leave the code coverage builds, but those could disable all JITs or set an environment variable
+
+[10:24:13.000] <jandem>
+nbp: any thoughts on ^?
+
+[10:24:51.000] <jandem>
+problem is that we have an increasing number of things like {debugger, profiler, coverage, TL, WebRR} affecting behavior for 0.001% of users
+
+[10:25:05.000] <jandem>
+and I'm trying to not let those affect the 99.99% case
+
+[11:47:49.000] <nbp>
+jandem: I think this would be a bad idea, I first implemented it that way but the onStep mechanism is way too heavy to be executed permanently.
+
+[11:48:24.000] <jandem>
+nbp: it wouldn't use onStep, just the same "patchable call to trampoline"
+
+[11:48:51.000] <nbp>
+jandem: this would increase the overall dispatch cost.
+
+[11:49:01.000] <nbp>
+jandem: to be handled only for jump targets.
+
+[11:49:24.000] <nbp>
+jandem: I would much prefer a generic call on jump target instructions first.
+
+[11:49:26.000] <jandem>
+yeah but it's just for the debugger case.. I'm more concerned about overhead for the ~100% of people not using it
+
+[11:49:37.000] <nbp>
+no, this would also be for bailouts.
+
+[11:50:04.000] <nbp>
+if we do not bail to baseline.
+
+[11:50:08.000] <jandem>
+we'll have to find a different solution there I think, I don't want to have code coverage code enabled unconditionally
+
+[11:50:27.000] <nbp>
+it is already so in baseline.
+
+[11:50:42.000] <nbp>
+and I think we can optimize it.
+
+[11:51:44.000] <jandem>
+baseline is different, it has no runtime overhead other than an inc64
+
+[12:02:28.000] <jandem>
+nbp: the easiest fix for now is probably this: add a JSRuntime flag/counter with setter method for hasCoverageForDebug, then when we toggle that we toggle patchable calls for jump target ops to go to an "interpreter code coverage trampoline" where we can do a callWithABI, maybe with a fast path
+
+[12:04:23.000] <bbouvier>
+sewardj, thanks for the review!
+
+[12:04:42.000] <sewardj>
+bbouvier: np!  It's mostly aesthetics, but yes, it's an improvement!
+
+[12:43:24.000] <nbp>
+jandem: sounds good to me as a first step.
+
+[12:44:23.000] <nbp>
+jandem: we should probably discuss having a different approach for collecting code coverage as well as warm-up counters at whistler.
+
+[15:57:34.000] <bbouvier>
+lth, hi! i sent another patch to review for the cranelift bump; since Instructions are now generated per ISA target, some x86-specific opcodes are now unknown to non-x86, so we have to move some match cases in per-platform functions
+
+[15:58:01.000] <lth>
+hm ok
+
+
+2019-04-25
+[10:29:32.000] <jandem>
+nbp: ping
+
+[10:33:24.000] <jandem>
+nbp: unping
+
+[11:27:48.000] <nbp>
+jandem: pong?
+
+[11:45:18.000] <jandem>
+nbp: wanted to ask about a patch but I already posted it
+
+[12:57:02.000] <nbp>
+jandem: I am looking at the DebugTrapHandler, it might take a while to review, but thank you for doing that :)
+
+[12:58:25.000] <jandem>
+nbp: yeah we should try it for the other trampolines too :) Especially EnterJit is annoying because it has so many arguments
+
+[12:58:33.000] <jandem>
+we should change it to have a pointer-to-struct
+
+[12:58:40.000] <jandem>
+and then we could share the codegen maybe
+
+[12:59:08.000] <nbp>
+the most annoying one from my point of view is the unwinding one, which feels to me that it should have been implemented in C++.
+
+[12:59:24.000] <jandem>
+yeah that one's annoying when adding a new frame type
+
+[12:59:24.000] <nbp>
+and I agree for the pointer to struct of EnterJIT.
+
+[13:00:16.000] <jandem>
+nbp: note that the arm64 DebugTrapHandler was missing the profiler instrumentation
+
+[13:00:32.000] <jandem>
+but it only affects debugger doing forced return while profiling
+
+[13:00:46.000] <jandem>
+(so we're missing tests for it likely)
+
+[13:01:14.000] <nbp>
+let's not ask how we could make code coverage run on JIT code :P
+
+[13:18:55.000] <jandem>
+nbp: lol
+
+
+2019-04-26
+[09:22:20.000] <bbouvier>
+hah, just noticed "engineering a compiler" has a small paragraph at the end about SSA based register allocation
+
+[09:23:25.000] <bbouvier>
+it mentions the thesis of this (French! from Lyon even!) doctor who explored it in details, slightly more recently than Hack's http://florent.bouchez.free.fr/?download=papers/florent.bouchez.pdf
+
+[09:25:01.000] <lth>
+yeah, later works of Hack et al cite Bouchez several times
+
+[09:25:56.000] <bbouvier>
+lth, did you read the parallel motion copy, which he thinks would be useful in the JIT context?
+
+[09:26:27.000] <lth>
+bbouvier: haven't read Bouchez's work actually
+
+[09:26:46.000] <bbouvier>
+ok, me neither, just glanced at it yesterday
+
+[09:26:48.000] <lth>
+hack et al have a paper on copy coalescing that's more recent, i'm reading that now
+
+[09:26:53.000] <lth>
+complicated matter
+
+[09:27:14.000] <lth>
+and then there's also a more recent paper by braun & hack on live range splitting
+
+[09:27:26.000] <lth>
+that one's good
+
+[09:27:50.000] <lth>
+(compiler conference 2009)
+
+[09:28:34.000] <lth>
+/me goes for a quick lunch
+
+[09:42:01.000] <sewardj>
+yeah, nice paper, it looks like
+
+[11:24:23.000] <bbouvier>
+okay, i've got at least 6 tabs with papers open in front of me, maybe it's time to get one of them on a reading device and shut the computer
+
+[11:26:36.000] <lth>
++1
+
+[11:26:56.000] <lth>
+/me has a reading device called a "printer"
+
+[11:27:10.000] <lth>
+but don't print from the browser, or you'll be sorry...
+
+[11:27:58.000] <sewardj>
+technically speaking, isn't a "printer" actually a subclass of Writing-Device?
+
+[11:28:29.000] <lth>
+https://remarkable.com/
+
+[11:31:35.000] <bbouvier>
+lth, do you use this?
+
+[11:31:44.000] <lth>
+bbouvier: i have not used it
+
+[11:32:03.000] <lth>
+bbouvier: felix klock had a similar device from sony that he was completely dependent on
+
+[11:32:14.000] <lth>
+but that was hard to obtain and really very expensive
+
+[11:32:34.000] <lth>
+(not that this is cheap)
+
+[11:32:46.000] <bbouvier>
+well, this one is a bit expensive too
+
+[11:33:02.000] <lth>
+yes
+
+[11:33:45.000] <lth>
+i've been wanting one but it's slightly smaller than a full page so i've been a little hesitant - does it scale the text, does it just remove the margins so the text is the same size anyway, etc
+
+[11:33:50.000] <lth>
+too many things to investigate
+
+[11:36:37.000] <bbouvier>
+duh, now i want to try it too! :) thank you lth!
+
+[11:43:19.000] <bbouvier>
+https://support.remarkable.com/hc/en-us/articles/115004535649-5-12-Zoom
+
+[12:04:27.000] <lth>
+/me is incommunicado until monday afternoon
+
+
+2019-04-29
+[18:44:39.000] <lth>
+/me is incommunicado until thursday morning...
+
+
+2019-04-30
+[08:12:04.000] <bbouvier>
+it's probably just me staying too far from w3c meetings, but seems google is implementing host bindings in wasm? https://docs.google.com/document/d/1BOGEs1DAl0G366nTWE_qfWsISFhpFeU5nk4Jpu3wL74/edit
+
+[13:55:32.000] <bbouvier>
+sunfish, had one thought about Cranelift in Spidermonkey, namely with respect to bug 1547752: would it make sense that we implement our own CodeSink instead of using emit_code_to_memory, and then we can accumulate RO data into a vector, that is given back to C++ code?
+
+[13:55:34.000] <firebot>
+https://bugzil.la/1547752 — NEW, nobody⊙mo — Cranelift: Support jump tables
+
+[14:00:03.000] <bbouvier>
+sunfish, another way would be to have a ReadOnlyDataSink trait where to write the data
+
+[14:01:36.000] <sunfish>
+bbouvier: they are prototyping host-bindings, yes
+
+[14:03:45.000] <sunfish>
+I'm a little concerned about how many Sink things we have
+
+[14:04:23.000] <sunfish>
+code, traps, relocs
+
+[14:05:33.000] <sunfish>
+It sort of feels like there might be a unified interface trying to emerge, which looks like a really low-level Assembler
+
+[14:07:19.000] <bbouvier>
+we could have a super-trait Assembler that inherits from all the others
+
+[14:07:45.000] <bbouvier>
+sunfish, do you know why these traits were split in the first place?
+
+[14:08:14.000] <bbouvier>
+(also, for the RO data thing I'm talking about, this can stay in the CodeSink, and then Spidermonkey implements its own CodeSink as i suggested first)
+
+[14:39:13.000] <bbouvier>
+ohnoes i lost sunfish :}
+
+[14:51:00.000] <sunfish>
+bbouvier: they weren't split, they just kind of grew like that :-}
+
+[14:52:04.000] <sunfish>
+it made sense as we were adding them to add new sinks for new things, but in retrospect, i'm wondering if a more unified approach would be easier to work wtih
+
